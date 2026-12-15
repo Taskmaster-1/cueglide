@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod apps;
 mod editor;
 mod helper;
 #[cfg(test)]
@@ -24,6 +25,7 @@ enum Voice {
 
 #[derive(Default)]
 struct Cue {
+    desktop: apps::Desktop,
     editor: Editor,
     input: TextEdit,
     last: String,
@@ -49,6 +51,7 @@ impl Cue {
         self.editor.interrupt()
     }
     fn stop(&mut self) {
+        self.desktop.preview = None;
         self.speech = None;
         self.voice = Voice::Off;
         self.confirm = false;
@@ -66,8 +69,21 @@ impl Cue {
         let ticket = self.interrupt();
         self.last = value.into();
         self.notice.clear();
-        match parse(value) {
-            Command::Stop => self.stop(),
+        let parsed = parse(value);
+        if parsed == Command::Stop {
+            self.stop();
+            return;
+        }
+        if self.app_command(value) {
+            return;
+        }
+        if self.desktop.visible && parsed == Command::Unknown {
+            self.notice = "Try “Open Calculator” or “Show chart”.".into();
+            return;
+        }
+        self.desktop.visible = false;
+        match parsed {
+            Command::Stop => unreachable!(),
             Command::Reset => {
                 self.editor.reset();
                 self.last.clear();
@@ -177,6 +193,7 @@ impl Cue {
                 let clean = text.trim_matches(|c: char| !c.is_alphanumeric());
                 if clean.is_empty() || clean.eq_ignore_ascii_case("actually") {
                     self.interrupt();
+                    self.desktop.preview = None;
                     self.notice = "Waiting for your correction.".into();
                 } else {
                     self.command(&text, self.cloud);
@@ -189,7 +206,7 @@ impl Cue {
     fn tick(&mut self, now: f64) -> bool {
         let old_secs = self.remaining();
         self.now = now;
-        let mut changed = false;
+        let mut changed = self.poll_desktop();
         while let Some(event) = self.speech.as_ref().and_then(|s| s.events.try_recv().ok()) {
             self.speech_event(event);
             changed = true;
@@ -217,7 +234,9 @@ impl Cue {
         changed || old_secs != self.remaining()
     }
     fn remaining(&self) -> u32 {
-        if self.editor.pending.is_some() {
+        if let Some(preview) = self.desktop.preview {
+            (preview.until - self.now).ceil() as u32
+        } else if self.editor.pending.is_some() {
             (self.deadline - self.now).ceil() as u32
         } else {
             0
@@ -225,8 +244,12 @@ impl Cue {
     }
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let changed = self.tick(now);
-        if self.editor.pending.is_some() {
-            let next = self.deadline - now - (self.remaining() as f64 - 1.0);
+        if self.desktop.preview.is_some() || self.editor.pending.is_some() {
+            let end = self
+                .desktop
+                .preview
+                .map_or(self.deadline, |preview| preview.until);
+            let next = end - now - (self.remaining() as f64 - 1.0);
             tx.wake_after(Duration::from_secs_f64(next.max(0.001)));
         }
         changed
@@ -239,6 +262,7 @@ fn main() {
         setup: Some(|s: &mut Cue, w| s.wake = Some(w)),
         poll: Some(Cue::poll),
         scenes: &[
+            ("apps", |s| s.command("Open Calculator", false)),
             ("pending", |s| s.command(FIRST, false)),
             ("corrected", |s| {
                 s.command(FIRST, false);
