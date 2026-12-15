@@ -1,40 +1,46 @@
 # Cueglide
 
-Edit a chart by voice or ask to open a Mac app. Correct a request while it’s pending. Cueglide is a native macOS prototype built with Rust, [Rune](https://github.com/anomalyco/rune) and Swift. The sample chart uses fictional data.
+Dictate a note, fix a phrase by voice, then open the draft in TextEdit. Cueglide floats above your other Mac windows and transcribes English on your device.
 
-![Cueglide with the bar chart preserved and the legend moved to the right](docs/chart.png)
+<img src="docs/voice-panel.png" width="570" alt="Cueglide showing a sample draft after replacing Friday with Monday, with controls to dictate, undo, copy and open in TextEdit.">
 
-## Try it
+## Try one correction
 
-Use an Apple Silicon Mac with macOS 26 or later, full Xcode with the macOS 26 SDK or newer, rustup and Python 3. The build pins Rust 1.99.1. The first build downloads Cargo dependencies, the Moonshine SDK and its English speech model. The speech assets total about 297 MB. Downloads are checked against pinned SHA-256 digests and kept under `target/`.
+Click **Dictate** or press **⇧⌘D** with the panel active. Allow microphone access the first time. Wait for **Listening** and pause between phrases.
+
+| Say | Watch for |
+| --- | --- |
+| “Let’s meet on Friday.” | A live caption settles into the draft. |
+| “Replace Friday with Monday.” | Only the day changes. |
+| “Undo that.” | Friday comes back. |
+| “Stop.” | The microphone switches off. |
+
+Press **⌘↩** to open the text in a separate TextEdit document, or **⇧⌘C** to copy the whole draft. You can also type or paste text into the panel. The draft lives in memory until you quit. Save anything you want to keep in TextEdit.
+
+## Editing by voice
+
+- **“Actually, let’s meet at noon.”** replaces the last dictated phrase. A manual edit clears that target.
+- **“Replace … with …”** changes a single whole word or phrase. If two passages match, include more surrounding words.
+- **“New paragraph”** and **“new line”** add line breaks. **“Undo”** and **“redo”** share the editor’s history.
+- **“Type stop”** writes the word instead of ending the session.
+- **“Open in TextEdit”** turns off the microphone for review. Click **Open in TextEdit** or press **⌘↩** to confirm.
+
+The **Stop** button finishes the current phrase. **Esc** immediately discards unfinished speech and keeps the completed draft. Hiding or closing the panel stops listening.
+
+## Build on macOS
+
+This is a development build for Apple Silicon and macOS 26 or later. Install full Xcode with the macOS 26 SDK, rustup and Python 3. Rust 1.99.1 is pinned. The first build fetches Rust dependencies and about 297 MB of speech assets. The build checks the SDK and model against pinned SHA-256 digests.
 
 ```sh
 scripts/build-app
 open target/Cueglide.app
 ```
 
-1. Click **Start voice**, grant microphone access and wait for **Listening**. You can also type or click the two example commands without using a microphone.
-2. Say “Make this a bar chart and move the legend below.”
-3. While the countdown is visible, say “Actually, put the legend on the right.”
-4. The bars should stay in place and the legend should move straight to the right. Say “Stop,” click **Stop** or press **Esc** to end listening and cancel pending work.
+## What runs locally
 
-**Guided edits** gives you five seconds between a chart change and a legend move. Click that button to switch to **Instant edits**. You can also say “line chart,” “hide the legend,” “move the legend left,” “undo” or “reset.” Undo restores the previous edit. Reset restores the initial chart.
+[Rune](https://github.com/anomalyco/rune) draws the panel. A Swift helper reads microphone audio only on request and streams it through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Rust applies a small set of editing commands to completed phrases. The meter follows audio levels. Partial captions never edit the draft.
 
-## Open a Mac app
-
-Choose **Mac apps** or say “Open Calculator.” In the preview you can change your mind by saying “Actually, open Calendar.” Check the displayed name, then say “Open it” or click the confirmation button. The preview expires after 12 seconds. Click Cancel, press Esc or say “Stop” to discard it. Say “Show chart” to return to the editor.
-
-![Calculator selected with a time-limited confirmation button](docs/apps.png)
-
-This shortcut only opens Calculator, Calendar, Notes, Reminders, TextEdit or Music. Each name maps to a fixed system application. It cannot pass a URL, file, text or shell command to the target. Voice stops before the launch request. Stop cannot undo a launch that was already handed to macOS.
-
-## How voice works
-
-The app bundles [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6) with its integrated Silero voice detector. The Swift helper processes microphone audio on device. Detected speech interrupts pending work. Partial text appears while you speak and can trigger Stop. Only a completed phrase may change the chart. Each delayed step checks the current instruction and chart state again before applying the change.
-
-The microphone starts only on request. Closing the app or stopping the session releases it. Normal use writes no transcript, recording or screenshot files. The app has no screen capture or Accessibility permission requirement.
-
-Local chart commands need no account. **Try Terra** is an optional, session-only fallback for unrecognized chart phrases. The Mac apps page handles its requests locally. Launch the executable `target/Cueglide.app/Contents/MacOS/Cueglide` from a shell with `OPENAI_API_KEY` already set and confirm in the app. While enabled in Chart studio, unmatched typed commands or completed transcripts and the chart settings go to OpenAI’s Responses API using `gpt-6.1-terra`. API charges can apply. Audio stays local. Stop cancels outstanding edits but cannot retract API requests already sent.
+The packaged app needs no API key, screen capture or Accessibility access. It keeps no recording or transcript history on disk. Copy writes to the system clipboard. Opening in TextEdit passes the draft to macOS as plain text through `open -f`. macOS may create a temporary file, and TextEdit manages the document from there. Cueglide does not read or modify existing TextEdit documents.
 
 ## Check the build
 
@@ -44,6 +50,6 @@ scripts/build-app
 CUEGLIDE_TEST_HELPER=target/Cueglide.app/Contents/MacOS/cueglide-helper scripts/test-voice
 ```
 
-The first command runs formatting, Rust tests, Clippy and synthetic native checks. The build verifies the local ad hoc signature. The separate voice tests use macOS’s Samantha voice to create six audio fixtures under `target/voice-fixtures`. Two sessions exercise the bundled recognizer. One verifies the chart correction and Stop. The other checks that only the corrected app reaches the launcher. Tests use a simulated launcher and need no microphone, playback or API calls.
+The checks cover Rust formatting, tests, Clippy, native audio conversion and bundle signing. The voice script synthesizes eight local audio files with the macOS Samantha voice and replays three sessions through the model. It checks the Friday correction, spoken stop and undo, plus the two [Studio experiments](docs/studio.md). These tests use no microphone, playback or API calls. Test the microphone and TextEdit handoff manually with the steps above.
 
-The app is a development build. It supports the sample chart and six app shortcuts. A general desktop planner and screen understanding remain future work.
+The image shows sample text rendered by the packaged app. Reproduce it with `target/Cueglide.app/Contents/MacOS/Cueglide --scene draft --scale 2 --snap target/voice-panel.png`.

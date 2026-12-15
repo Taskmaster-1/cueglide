@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/common
 scripts/fetch-speech
-cargo build --locked
+cargo build --locked --bin cueglide
 cargo run --locked --quiet --example app_icon
 app=target/Cueglide.app
 bin="$app/Contents/MacOS"

@@ -10,4 +10,6 @@ say -v Samantha -o target/voice-fixtures/stop.aiff "Stop."
 say -v Samantha -o target/voice-fixtures/calculator.aiff "Open Calculator."
 say -v Samantha -o target/voice-fixtures/calendar.aiff "Actually, open Calendar."
 say -v Samantha -o target/voice-fixtures/confirm.aiff "Open it."
+say -v Samantha -o target/voice-fixtures/draft.aiff "Let's meet on Friday."
+say -v Samantha -o target/voice-fixtures/change.aiff "Replace Friday with Monday."
 cargo test --locked tests::synthetic_voice_ -- --ignored --test-threads=1 --nocapture

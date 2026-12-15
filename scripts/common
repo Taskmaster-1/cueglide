@@ -4,10 +4,13 @@ if ! command -v cargo >/dev/null && command -v rustup >/dev/null; then
     export PATH="$(dirname "$toolchain"):$PATH"
 fi
 
+# Only the separate studio experiment includes the optional chart planner.
 build_helper() {
+    local output="$1"
+    shift
     xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macos26.0" \
         -import-objc-header native/SpeechBridge.h -I target/moon/moonshine-voice-macos-arm64/include \
-        native/Voice.swift native/Streaming.swift native/Planner.swift \
+        native/Voice.swift native/Streaming.swift "$@" \
         target/moon/moonshine-voice-macos-arm64/lib/libmoonshine.a -lc++ -framework Accelerate -framework CoreML \
-        -o "$1"
+        -o "$output"
 }

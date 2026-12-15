@@ -3,6 +3,7 @@ name = "cueglide"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "cueglide"
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "aa81e3a7c68abbba6043c6735dde63c0686e14ef" }

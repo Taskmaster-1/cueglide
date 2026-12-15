@@ -69,7 +69,29 @@ final class Resampler: @unchecked Sendable {
   }
 }
 
-func listen(_ recognizer: EnglishStream) async throws {
+// Aggregate 50 ms of mono PCM per meter update. No samples leave the helper.
+struct Meter {
+  private var energy: Float = 0
+  private var count = 0
+
+  mutating func read(_ buffer: AVAudioPCMBuffer) -> Int? {
+    guard let samples = buffer.floatChannelData?[0] else { return nil }
+    for i in 0..<Int(buffer.frameLength) {
+      energy += samples[i] * samples[i]
+    }
+    count += Int(buffer.frameLength)
+    guard count >= 800 else { return nil }
+    defer {
+      energy = 0
+      count = 0
+    }
+    let rms = sqrt(energy / Float(count))
+    guard rms.isFinite else { return 0 }
+    return Int(min(100, max(0, 100 + 40 * log10(max(rms, 0.0001)))))
+  }
+}
+
+func listen(_ recognizer: EnglishStream, dictation: Bool) async throws {
   guard await AVCaptureDevice.requestAccess(for: .audio) else {
     emit("error", "Allow microphone access in System Settings › Privacy & Security.")
     return
@@ -82,6 +104,14 @@ func listen(_ recognizer: EnglishStream) async throws {
   else { throw StreamError.input }
   let (audio, queue) = AsyncThrowingStream<AVAudioPCMBuffer, Error>.makeStream(
     bufferingPolicy: .bufferingOldest(24))
+  DispatchQueue.global().async {
+    // EOF means the owner quit. Finish drains already captured speech only
+    // when the panel asked for it explicitly.
+    while let line = readLine() {
+      if dictation && line == "finish" { queue.finish() }
+    }
+    exit(0)
+  }
   input.installTap(onBus: 0, bufferSize: 1024, format: source) { buffer, _ in
     guard let copy = converter.copy(buffer) else { return }
     if case .dropped = queue.yield(copy) {
@@ -98,6 +128,9 @@ func listen(_ recognizer: EnglishStream) async throws {
   for try await buffer in audio {
     try recognizer.feed(buffer)
   }
+  engine.stop()
+  try recognizer.finish()
+  emit("done")
 }
 
 @main
@@ -107,38 +140,38 @@ struct Voice {
     guard let mode = args.dropFirst().first else { exit(2) }
     if mode == "--self-test" {
       Resampler.check()
+      #if STUDIO
       Planner.check()
+      #endif
       emit("ok")
       return
     }
+    #if STUDIO
     if mode == "--plan" {
       await Planner.run()
       return
     }
+    #endif
     let binary = URL(fileURLWithPath: args[0]).standardizedFileURL
     let base = binary.deletingLastPathComponent()
     let resource =
       base.lastPathComponent == "MacOS"
       ? base.deletingLastPathComponent().appendingPathComponent("Resources/English")
       : base.deletingLastPathComponent().appendingPathComponent("moon/medium")
-    if mode == "--listen" {
-      // Exiting the parent closes the pipe, including after an unexpected quit.
-      DispatchQueue.global().async {
-        while !FileHandle.standardInput.availableData.isEmpty {}
-        exit(0)
-      }
-    }
     do {
-      let recognizer = try EnglishStream(directory: resource)
+      let recognizer = try EnglishStream(
+        directory: resource, studio: mode == "--listen" || mode == "--file")
       switch mode {
       case "--probe": emit("installed")
-      case "--file" where args.count >= 3:
+      case "--file", "--draft-file":
+        guard args.count >= 3 else { exit(2) }
         emit("ready")
         for path in args.dropFirst(2) {
           try playFixture(path, into: recognizer)
         }
         try recognizer.finish()
-      case "--listen": try await listen(recognizer)
+        if mode == "--draft-file" { emit("done") }
+      case "--listen", "--dictate": try await listen(recognizer, dictation: mode == "--dictate")
       default: exit(2)
       }
     } catch StreamError.model {

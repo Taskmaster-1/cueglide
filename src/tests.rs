@@ -1,395 +1,237 @@
 use super::*;
-use editor::{Chart, Legend, Plot};
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{Env, Runtime};
 
-fn window(size: (f32, f32)) -> Runtime<Cue> {
+fn listening() -> Panel {
+    Panel {
+        mic: Mic::Listening,
+        ..Panel::default()
+    }
+}
+
+fn say(s: &mut Panel, value: &str) {
+    s.speech(Event::Onset);
+    s.speech(Event::Final(value.into()));
+}
+
+#[test]
+fn partial_speech_is_only_a_caption() {
+    let mut s = listening();
+    say(&mut s, "Lunch Friday.");
+    s.speech(Event::Onset);
+    s.speech(Event::Partial("Replace Friday with Tuesday.".into()));
+    assert_eq!(s.draft.input.text, "Lunch Friday.");
+    assert!(!s.ready());
+    s.speech(Event::Final("Replace Friday with Monday!".into()));
+    assert_eq!(s.draft.input.text, "Lunch Monday.");
+    assert!(s.ready());
+    assert!(s.caption.is_none());
+    s.speech(Event::Final("Duplicate final.".into()));
+    assert_eq!(s.draft.input.text, "Lunch Monday.");
+}
+
+#[test]
+fn a_correction_is_one_undoable_edit() {
+    let mut s = listening();
+    for phrase in [
+        "See you soon.",
+        "Friday?",
+        "Actually, Monday.",
+        "Actually.",
+        "Tuesday.",
+    ] {
+        say(&mut s, phrase);
+    }
+    assert_eq!(s.draft.input.text, "See you soon. Tuesday.");
+    say(&mut s, "Undo that.");
+    assert_eq!(s.draft.input.text, "See you soon. Monday.");
+    say(&mut s, "Redo.");
+    assert_eq!(s.draft.input.text, "See you soon. Tuesday.");
+}
+
+#[test]
+fn replacement_requires_a_unique_whole_phrase_and_respects_utf8() {
+    let mut s = listening();
+    say(&mut s, "☕ Café. Friday lunch, Friday drinks. Fridays off.");
+    let initial = s.draft.input.text.clone();
+    for spoken in [
+        "Replace Friday with Sunday",
+        "Replace fri with ice",
+        "Replace home with work",
+    ] {
+        say(&mut s, spoken);
+        assert_eq!(s.draft.input.text, initial);
+        assert!(!s.notice.is_empty());
+    }
+    say(&mut s, "replace friday drinks with monday dinner.");
+    say(&mut s, "Replace Café with éclair.");
+    assert_eq!(
+        s.draft.input.text,
+        "☕ Éclair. Friday lunch, Monday dinner. Fridays off."
+    );
+    s.undo();
+    s.undo();
+    assert_eq!(s.draft.input.text, initial);
+}
+
+#[test]
+fn only_exact_commands_control_the_panel() {
+    let mut s = listening();
+    for phrase in [
+        "Stop at the shop.",
+        "New paragraph.",
+        "Type stop.",
+        "New line",
+        "Open Calendar.",
+    ] {
+        say(&mut s, phrase);
+    }
+    assert_eq!(
+        s.draft.input.text,
+        "Stop at the shop.\n\nstop.\nOpen Calendar."
+    );
+    assert!(s.mic == Mic::Listening);
+    say(&mut s, "Open in Text Edit.");
+    assert!(s.mic == Mic::Off);
+    assert!(s.sending.is_none());
+    assert!(s.notice.contains("Review"));
+}
+
+#[test]
+fn manual_edits_invalidate_a_pending_correction() {
+    let mut s = listening();
+    say(&mut s, "A note.");
+    s.speech(Event::Onset);
+    s.speech(Event::Partial("Actually,".into()));
+    s.draft.input.insert(" User edit.");
+    s.manual_edit();
+    s.speech(Event::Final("Actually, replace everything.".into()));
+    say(&mut s, "Actually, keep it.");
+    assert_eq!(s.draft.input.text, "A note. User edit. Actually, keep it.");
+}
+
+#[test]
+fn stop_discards_pending_speech_but_finishing_accepts_the_last_phrase() {
+    let mut s = listening();
+    s.speech(Event::Onset);
+    s.speech(Event::Level(130));
+    assert_eq!(s.levels[26], 100);
+    s.stop();
+    s.speech(Event::Final("Do not use.".into()));
+    say(&mut s, "Late onset.");
+    assert!(s.draft.input.text.is_empty());
+    assert_eq!(s.levels, [0; 27]);
+    s.mic = Mic::Finishing;
+    say(&mut s, "Save this phrase.");
+    s.speech(Event::Done);
+    assert_eq!(s.draft.input.text, "Save this phrase.");
+    assert!(s.mic == Mic::Off);
+}
+
+fn panel() -> Runtime<Panel> {
     let mut rt = Runtime::new(
-        Cue::default(),
+        Panel::default(),
         ui::view,
-        size,
+        (510., 232.),
         Env {
             scale: 1.,
-            system_dark: false,
+            system_dark: true,
         },
     );
-    rt.poll = Some(Cue::poll);
+    rt.poll = Some(Panel::poll);
     rt.frame(0.);
     rt
 }
 
-fn click(rt: &mut Runtime<Cue>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+fn click(rt: &mut Runtime<Panel>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    assert!(
+        (0.0..510.).contains(&x) && (0.0..232.).contains(&y),
+        "{key} off screen at {x}, {y}"
+    );
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    advance(rt, 10);
-}
-fn advance(rt: &mut Runtime<Cue>, frames: u32) {
-    for _ in 0..frames {
-        rt.frame(1. / 30.);
-    }
+    rt.frame(0.1);
 }
 
 #[test]
-fn controls_correct_and_reset_at_minimum_size() {
-    let mut rt = window((900., 665.));
-    click(&mut rt, "first");
-    assert_eq!(rt.state.editor.chart.plot, Plot::Bar);
-    assert!(rt.state.editor.pending.is_some());
-    click(&mut rt, "correction");
-    advance(&mut rt, 180);
-    assert_eq!(
-        rt.state.editor.chart,
-        Chart {
-            plot: Plot::Bar,
-            legend: Legend::Right
-        }
-    );
-    click(&mut rt, "undo");
-    assert_eq!(rt.state.editor.chart.legend, Legend::Top);
-    click(&mut rt, "reset");
-    assert_eq!(rt.state.editor.chart, Chart::default());
-}
-
-#[test]
-fn text_entry_supersedes_work_before_return() {
-    let mut rt = window((1040., 730.));
-    click(&mut rt, "first");
-    click(&mut rt, "command");
-    rt.paste(CORRECTION);
-    advance(&mut rt, 180);
-    assert_eq!(rt.state.editor.chart.legend, Legend::Top);
-    assert_eq!(rt.state.input.text, CORRECTION);
+fn minimum_window_supports_multiline_edits_and_voice_undo() {
+    let mut rt = panel();
+    click(&mut rt, "draft");
+    rt.paste("Bring the prints.");
     rt.key(KeyEvent {
         key: Key::Enter,
         mods: Default::default(),
     });
-    advance(&mut rt, 5);
-    assert_eq!(rt.state.editor.chart.legend, Legend::Right);
-    assert!(rt.state.input.text.is_empty());
-}
-
-#[test]
-fn countdown_and_apply_now_change_legend_only_once() {
-    let mut rt = window((1040., 730.));
-    click(&mut rt, "first");
-    assert_eq!(rt.state.remaining(), 5);
-    advance(&mut rt, 150);
-    assert_eq!(rt.state.editor.chart.legend, Legend::Bottom);
-    click(&mut rt, "reset");
-    click(&mut rt, "first");
-    click(&mut rt, "apply");
-    assert_eq!(rt.state.editor.chart.legend, Legend::Bottom);
-    assert!(rt.state.editor.pending.is_none());
-}
-
-#[test]
-fn stop_preserves_completed_work_and_clears_pending() {
-    let mut rt = window((1040., 730.));
-    click(&mut rt, "first");
-    click(&mut rt, "stop");
-    advance(&mut rt, 180);
+    rt.paste("Friday afternoon.");
+    rt.frame(0.1);
     assert_eq!(
-        rt.state.editor.chart,
-        Chart {
-            plot: Plot::Bar,
-            legend: Legend::Top
-        }
+        rt.state.draft.input.text,
+        "Bring the prints.\nFriday afternoon."
     );
-    assert!(rt.state.editor.pending.is_none());
-}
-
-fn listening() -> Cue {
-    let mut s = Cue {
-        voice: Voice::Starting,
-        ..Cue::default()
-    };
-    s.speech_event(Event::Ready);
-    s
-}
-
-#[test]
-fn detection_cancels_before_the_first_transcribed_word() {
-    let mut s = listening();
-    s.speech_event(Event::Onset);
-    s.speech_event(Event::Final(FIRST.into()));
-    assert!(s.editor.pending.is_some());
-    s.tick(4.99);
-    s.speech_event(Event::Onset);
-    s.tick(5.1);
-    assert_eq!(s.editor.chart.legend, Legend::Top);
-    s.speech_event(Event::Partial("Actually".into()));
-    s.speech_event(Event::Final(CORRECTION.into()));
-    assert_eq!(
-        s.editor.chart,
-        Chart {
-            plot: Plot::Bar,
-            legend: Legend::Right
-        }
-    );
-    s.speech_event(Event::Onset);
-    s.speech_event(Event::Partial("stop".into()));
-    s.speech_event(Event::Ready);
-    s.speech_event(Event::Onset);
-    s.speech_event(Event::Final("Line chart".into()));
-    s.tick(12.);
-    assert!(s.voice == Voice::Off);
-    assert_eq!(s.editor.chart.plot, Plot::Bar);
-}
-
-#[test]
-fn partial_or_superseded_speech_never_commits() {
-    let mut s = listening();
-    s.speech_event(Event::Onset);
-    s.speech_event(Event::Partial(FIRST.into()));
-    s.tick(20.);
-    assert_eq!(s.editor.chart, Chart::default());
-    s.command(CORRECTION, false);
-    s.speech_event(Event::Final(FIRST.into()));
-    assert_eq!(
-        s.editor.chart,
-        Chart {
-            plot: Plot::Line,
-            legend: Legend::Right
-        }
-    );
-}
-
-#[test]
-fn instant_mode_applies_both_steps_and_preserves_undo() {
-    let mut rt = window((900., 665.));
-    click(&mut rt, "speed");
-    click(&mut rt, "first");
-    assert_eq!(
-        rt.state.editor.chart,
-        Chart {
-            plot: Plot::Bar,
-            legend: Legend::Bottom
-        }
-    );
-    assert!(rt.state.editor.pending.is_none());
+    rt.state.mic = Mic::Listening;
+    say(&mut rt.state, "Replace Friday with Monday.");
+    assert!(rt.state.draft.input.text.contains("Monday"));
+    rt.frame(0.1);
     click(&mut rt, "undo");
-    assert_eq!(rt.state.editor.chart, Chart::default());
+    assert_eq!(
+        rt.state.draft.input.text,
+        "Bring the prints.\nFriday afternoon."
+    );
+    assert!(rt.find("mic").is_some() && rt.find("send").is_some() && rt.find("copy").is_some());
 }
 
 #[test]
-fn interruption_timing_sweep() {
-    for step in 0..1000 {
-        let mut s = listening();
-        s.command(FIRST, false);
-        let late = s.editor.pending.unwrap();
-        s.tick(DELAY * step as f64 / 1000.);
-        s.speech_event(Event::Onset);
-        if step % 2 == 0 {
-            s.stop();
-        } else {
-            s.speech_event(Event::Final(CORRECTION.into()));
-        }
-        s.tick(20.);
-        assert!(!s.editor.finish(late));
-        assert_eq!(
-            s.editor.chart.legend,
-            if step % 2 == 0 {
-                Legend::Top
-            } else {
-                Legend::Right
-            }
+fn a_long_draft_keeps_the_controls_reachable() {
+    let mut rt = panel();
+    click(&mut rt, "draft");
+    rt.paste("A long section of notes.\n".repeat(200));
+    rt.frame(0.1);
+    for key in ["mic", "undo", "copy", "send"] {
+        let (x, y) = rt.find(key).unwrap();
+        assert!(
+            (0.0..510.).contains(&x) && (0.0..232.).contains(&y),
+            "{key} at {x}, {y}"
         );
     }
 }
 
 #[test]
-fn helper_protocol_accepts_optional_text_and_rejects_unknown_events() {
-    assert!(matches!(
-        serde_json::from_str::<Event>(r#"{"type":"ready"}"#),
-        Ok(Event::Ready)
-    ));
-    assert!(
-        matches!(serde_json::from_str::<Event>(r#"{"type":"partial","text":"stop"}"#),Ok(Event::Partial(s)) if s=="stop")
-    );
-    assert!(serde_json::from_str::<Event>(r#"{"type":"click"}"#).is_err());
-}
-
-fn recognize(names: [&str; 3]) -> Vec<Event> {
+#[ignore = "requires Moonshine and locally synthesized English audio"]
+fn synthetic_voice_draft() {
     let helper = std::env::var_os("CUEGLIDE_TEST_HELPER")
         .unwrap_or_else(|| "target/debug/cueglide-helper".into());
     let audio = std::process::Command::new(helper)
         .env_remove("OPENAI_API_KEY")
-        .arg("--file")
-        .args(names.map(|name| format!("target/voice-fixtures/{name}.aiff")))
+        .arg("--draft-file")
+        .args(["draft", "change", "stop"].map(|name| format!("target/voice-fixtures/{name}.aiff")))
         .output()
         .unwrap();
-    assert!(
-        audio.status.success(),
-        "{}",
-        String::from_utf8_lossy(&audio.stdout)
-    );
-    String::from_utf8(audio.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
-}
-
-// Run with scripts/test-voice after scripts/check. One real, warm model consumes
-// all three fixtures. Only the input source differs from microphone mode.
-#[test]
-#[ignore = "requires Moonshine and locally synthesized English audio"]
-fn synthetic_voice_session() {
-    let mut cue = Cue {
-        voice: Voice::Starting,
-        ..Cue::default()
+    assert!(audio.status.success());
+    let mut s = Panel {
+        mic: Mic::Starting,
+        ..Panel::default()
     };
-    let mut snapshots = Vec::new();
     let mut partials = 0;
-    for event in recognize(["first", "correction", "stop"]) {
-        let before = cue.editor.chart;
-        let partial = matches!(event, Event::Partial(_));
-        if partial {
+    let mut signal = false;
+    let mut spoken_stop = false;
+    for line in String::from_utf8(audio.stdout).unwrap().lines() {
+        let event: Event = serde_json::from_str(line).unwrap();
+        if matches!(event, Event::Partial(_)) {
             partials += 1;
         }
-        if let Event::Final(text) = &event {
-            println!("Recognized {text:?}");
+        if let Event::Final(t) = &event {
+            println!("Heard {t:?}");
         }
-        cue.speech_event(event);
-        if partial {
-            assert_eq!(before, cue.editor.chart);
+        signal |= matches!(event, Event::Level(1..=100));
+        if matches!(event, Event::Done) {
+            spoken_stop = s.mic == Mic::Off;
         }
-        if before != cue.editor.chart {
-            snapshots.push(cue.editor.chart);
-            if snapshots.len() == 1 {
-                assert_eq!(cue.editor.pending.unwrap().target, Legend::Bottom);
-            }
-        }
+        s.speech(event);
     }
+    assert!(spoken_stop && signal);
     assert!(partials > 0);
-    assert_eq!(
-        snapshots,
-        [
-            Chart {
-                plot: Plot::Bar,
-                legend: Legend::Top
-            },
-            Chart {
-                plot: Plot::Bar,
-                legend: Legend::Right
-            },
-        ]
-    );
-    assert!(cue.voice == Voice::Off);
-    cue.tick(30.);
-    assert_eq!(cue.editor.chart.legend, Legend::Right);
-    assert!(cue.editor.pending.is_none());
-}
-#[test]
-fn preview_expires_and_cannot_be_replayed() {
-    let mut s = Cue::default();
-    s.command("Open Calculator", false);
-    let stale = s.desktop.preview.unwrap();
-    s.tick(12.);
-    s.command("Open it", false);
-    s.confirm_app(stale);
-    assert!(s.desktop.dispatched.is_empty());
-    s.command("Open Calculator", false);
-    s.command("Actually, open Calendar instead.", false);
-    let current = s.desktop.preview.unwrap();
-    s.confirm_app(stale);
-    assert!(s.desktop.dispatched.is_empty());
-    s.confirm_app(current);
-    s.confirm_app(current);
-    assert_eq!(s.desktop.dispatched, [apps::App::Calendar]);
-}
-
-#[test]
-fn app_confirmation_requires_a_fresh_final_phrase() {
-    let mut s = listening();
-    s.speech_event(Event::Onset);
-    s.speech_event(Event::Final("Open Notes.".into()));
-    let p = s.desktop.preview.unwrap();
-    s.speech_event(Event::Onset);
-    s.speech_event(Event::Partial("Open it".into()));
-    s.confirm_app(p);
-    assert!(s.desktop.dispatched.is_empty());
-    s.speech_event(Event::Final("Open it.".into()));
-    assert_eq!(s.desktop.dispatched, [apps::App::Notes]);
-    assert!(s.voice == Voice::Off);
-    s.speech_event(Event::Partial("Open Music".into()));
-    assert!(s.desktop.preview.is_none());
-}
-
-#[test]
-fn app_surface_rejects_unknown_compound_and_path_requests() {
-    for command in [
-        "Open /tmp/Calculator.app",
-        "Open Notes and type hello",
-        "Open it",
-        "Launch stuff",
-        "Open https://example.org",
-        "Open Calculator; say hello",
-    ] {
-        let mut s = Cue::default();
-        s.command(command, true);
-        assert!(s.desktop.preview.is_none() && s.desktop.dispatched.is_empty());
-        assert!(s.planning.is_none());
-    }
-    for app in apps::APPS {
-        let mut s = Cue::default();
-        s.command(&format!("Open {}", app.name()), false);
-        assert_eq!(s.desktop.preview.unwrap().app, app);
-        assert!(app.path().starts_with("/System/Applications/"));
-        s.stop();
-        s.command("Open it", false);
-        assert!(s.desktop.dispatched.is_empty());
-    }
-}
-
-#[test]
-fn mac_apps_controls_work_at_minimum_size() {
-    let mut rt = window((900., 665.));
-    click(&mut rt, "first");
-    click(&mut rt, "apps-page");
-    assert!(rt.state.editor.pending.is_none());
-    click(&mut rt, "Calculator");
-    click(&mut rt, "cancel-open");
-    assert!(rt.state.desktop.dispatched.is_empty());
-    click(&mut rt, "Music");
-    click(&mut rt, "confirm-open");
-    assert_eq!(rt.state.desktop.dispatched, [apps::App::Music]);
-    click(&mut rt, "chart-page");
-    assert!(!rt.state.desktop.visible);
-    assert_eq!(rt.state.editor.chart.plot, Plot::Bar);
-}
-
-#[test]
-#[ignore = "requires Moonshine and locally synthesized English audio"]
-fn synthetic_voice_app_change() {
-    let mut cue = Cue {
-        voice: Voice::Starting,
-        ..Cue::default()
-    };
-    let mut previews = Vec::new();
-    for event in recognize(["calculator", "calendar", "confirm"]) {
-        let final_phrase = matches!(event, Event::Final(_));
-        if let Event::Final(text) = &event {
-            println!("Recognized {text:?}");
-        }
-        cue.speech_event(event);
-        if final_phrase && let Some(p) = cue.desktop.preview {
-            assert!(cue.desktop.dispatched.is_empty());
-            previews.push(p.app);
-        }
-    }
-    assert_eq!(previews, [apps::App::Calculator, apps::App::Calendar]);
-    assert_eq!(cue.desktop.dispatched, [apps::App::Calendar]);
-    assert!(cue.voice == Voice::Off);
-}
-
-#[test]
-fn pause_during_correction_cancels_the_old_preview() {
-    let mut cue = listening();
-    cue.command("Open Calculator", false);
-    cue.speech_event(Event::Onset);
-    cue.speech_event(Event::Final("Actually,".into()));
-    cue.speech_event(Event::Onset);
-    cue.speech_event(Event::Final("Open it".into()));
-    assert!(cue.desktop.dispatched.is_empty());
+    assert!(s.mic == Mic::Off);
+    assert_eq!(command(&s.draft.input.text), "Let's meet on Monday");
+    s.undo();
+    assert_eq!(command(&s.draft.input.text), "Let's meet on Friday");
 }
