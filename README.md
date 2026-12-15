@@ -1,23 +1,41 @@
 # Cueglide
 
-A voice-controlled desktop agent for macOS. Tell it what you want to do, watch the changes on screen, and correct it mid-task.
+Change a chart by voice and correct the next step while it’s still pending. Cueglide is a native macOS prototype built with Rust, [Rune](https://github.com/anomalyco/rune) and Swift. The sample chart uses fictional data.
 
-**Status** · Planning. There is no runnable app yet.
+![Cueglide with the bar chart preserved and the legend moved to the right](docs/chart.png)
 
-## First milestone
+## Try it
 
-Try one interaction in a sample chart editor.
+Use an Apple Silicon Mac with macOS 26 or later, full Xcode with the macOS 26 SDK or newer, rustup and Python 3. The build pins Rust 1.99.1. The first build downloads Cargo dependencies, the Moonshine SDK and its English speech model. The speech assets total about 297 MB. Downloads are checked against pinned SHA-256 digests and kept under `target/`.
 
-1. Say “Make this a bar chart and move the legend below.”
-2. While the chart changes, say “Actually, put the legend on the right.”
-3. Check that the chart stays a bar chart and the legend moves straight to the right.
+```sh
+scripts/build-app
+open target/Cueglide.app
+```
 
-The test passes when the correction cancels the pending move, a late response cannot put the legend below, and Stop prevents further actions.
+1. Click **Start voice**, grant microphone access and wait for **Listening**. You can also type or click the two example commands without using a microphone.
+2. Say “Make this a bar chart and move the legend below.”
+3. While the countdown is visible, say “Actually, put the legend on the right.”
+4. The bars should stay in place and the legend should move straight to the right. Say “Stop,” click **Stop** or press **Esc** to end listening and cancel pending work.
 
-## Design goals
+**Guided edits** gives you five seconds between a chart change and a legend move. Click that button to switch to **Instant edits**. You can also say “line chart,” “hide the legend,” “move the legend left,” “undo” or “reset.” Undo restores the previous edit. Reset restores the initial chart.
 
-- Make voice the primary input, with typing available when speaking is inconvenient.
-- Offer one recommended model and a simple setup.
-- Check the current screen and the latest instruction before acting.
-- Show when the microphone and screen are active. Keep the user in control of both.
-- Use fictional content in examples and tests.
+## How voice works
+
+The app bundles [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6) with its integrated Silero voice detector. The Swift helper processes microphone audio on device. Detected speech interrupts pending work. Partial text appears while you speak and can trigger Stop. Only a completed phrase may change the chart. Each delayed step checks the current instruction and chart state again before applying the change.
+
+The microphone starts only on request. Closing the app or stopping the session releases it. Normal use writes no transcript, recording or screenshot files. The app has no screen capture or Accessibility permission requirement.
+
+Local chart commands need no account. **Try Terra** is an optional, session-only fallback for unrecognized phrases. Launch the executable `target/Cueglide.app/Contents/MacOS/Cueglide` from a shell with `OPENAI_API_KEY` already set and confirm in the app. While enabled, unmatched typed commands or completed transcripts and the chart settings go to OpenAI’s Responses API using `gpt-6.1-terra`. API charges can apply. Audio stays local. Stop cancels outstanding edits but cannot retract API requests already sent.
+
+## Check the build
+
+```sh
+scripts/check
+scripts/build-app
+CUEGLIDE_TEST_HELPER=target/Cueglide.app/Contents/MacOS/cueglide-helper scripts/test-voice
+```
+
+The first command runs formatting, Rust tests, Clippy and synthetic native checks. The build verifies the local ad hoc signature. The separate speech test uses macOS’s Samantha voice to create three audio fixtures under `target/voice-fixtures` and feeds them through the bundled recognizer in one session. It checks the intermediate chart, correction, and Stop without recording, playback or API calls.
+
+The app is a development build. Its current task surface is the included chart. A general desktop planner and screen understanding remain future work.
