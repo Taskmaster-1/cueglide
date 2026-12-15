@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.key
+
+# Build outputs
+/target/
+.build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.app/
+*.dmg
+
+# Local session data
+/captures/
+/recordings/
+/sessions/
+*.log
