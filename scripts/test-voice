@@ -7,4 +7,7 @@ mkdir -p target/voice-fixtures
 say -v Samantha -o target/voice-fixtures/first.aiff "Make this a bar chart and move the legend below."
 say -v Samantha -o target/voice-fixtures/correction.aiff "Actually, put the legend on the right."
 say -v Samantha -o target/voice-fixtures/stop.aiff "Stop."
-cargo test --locked tests::synthetic_voice_session -- --ignored --exact --nocapture
+say -v Samantha -o target/voice-fixtures/calculator.aiff "Open Calculator."
+say -v Samantha -o target/voice-fixtures/calendar.aiff "Actually, open Calendar."
+say -v Samantha -o target/voice-fixtures/confirm.aiff "Open it."
+cargo test --locked tests::synthetic_voice_ -- --ignored --test-threads=1 --nocapture

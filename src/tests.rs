@@ -209,20 +209,13 @@ fn helper_protocol_accepts_optional_text_and_rejects_unknown_events() {
     assert!(serde_json::from_str::<Event>(r#"{"type":"click"}"#).is_err());
 }
 
-// Run with scripts/test-voice after scripts/check. One real, warm model consumes
-// all three fixtures. Only the input source differs from microphone mode.
-#[test]
-#[ignore = "requires Moonshine and locally synthesized English audio"]
-fn synthetic_voice_session() {
+fn recognize(names: [&str; 3]) -> Vec<Event> {
     let helper = std::env::var_os("CUEGLIDE_TEST_HELPER")
         .unwrap_or_else(|| "target/debug/cueglide-helper".into());
     let audio = std::process::Command::new(helper)
         .env_remove("OPENAI_API_KEY")
         .arg("--file")
-        .args(
-            ["first", "correction", "stop"]
-                .map(|name| format!("target/voice-fixtures/{name}.aiff")),
-        )
+        .args(names.map(|name| format!("target/voice-fixtures/{name}.aiff")))
         .output()
         .unwrap();
     assert!(
@@ -230,14 +223,25 @@ fn synthetic_voice_session() {
         "{}",
         String::from_utf8_lossy(&audio.stdout)
     );
+    String::from_utf8(audio.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+// Run with scripts/test-voice after scripts/check. One real, warm model consumes
+// all three fixtures. Only the input source differs from microphone mode.
+#[test]
+#[ignore = "requires Moonshine and locally synthesized English audio"]
+fn synthetic_voice_session() {
     let mut cue = Cue {
         voice: Voice::Starting,
         ..Cue::default()
     };
     let mut snapshots = Vec::new();
     let mut partials = 0;
-    for line in String::from_utf8(audio.stdout).unwrap().lines() {
-        let event: Event = serde_json::from_str(line).unwrap();
+    for event in recognize(["first", "correction", "stop"]) {
         let before = cue.editor.chart;
         let partial = matches!(event, Event::Partial(_));
         if partial {
@@ -275,4 +279,117 @@ fn synthetic_voice_session() {
     cue.tick(30.);
     assert_eq!(cue.editor.chart.legend, Legend::Right);
     assert!(cue.editor.pending.is_none());
+}
+#[test]
+fn preview_expires_and_cannot_be_replayed() {
+    let mut s = Cue::default();
+    s.command("Open Calculator", false);
+    let stale = s.desktop.preview.unwrap();
+    s.tick(12.);
+    s.command("Open it", false);
+    s.confirm_app(stale);
+    assert!(s.desktop.dispatched.is_empty());
+    s.command("Open Calculator", false);
+    s.command("Actually, open Calendar instead.", false);
+    let current = s.desktop.preview.unwrap();
+    s.confirm_app(stale);
+    assert!(s.desktop.dispatched.is_empty());
+    s.confirm_app(current);
+    s.confirm_app(current);
+    assert_eq!(s.desktop.dispatched, [apps::App::Calendar]);
+}
+
+#[test]
+fn app_confirmation_requires_a_fresh_final_phrase() {
+    let mut s = listening();
+    s.speech_event(Event::Onset);
+    s.speech_event(Event::Final("Open Notes.".into()));
+    let p = s.desktop.preview.unwrap();
+    s.speech_event(Event::Onset);
+    s.speech_event(Event::Partial("Open it".into()));
+    s.confirm_app(p);
+    assert!(s.desktop.dispatched.is_empty());
+    s.speech_event(Event::Final("Open it.".into()));
+    assert_eq!(s.desktop.dispatched, [apps::App::Notes]);
+    assert!(s.voice == Voice::Off);
+    s.speech_event(Event::Partial("Open Music".into()));
+    assert!(s.desktop.preview.is_none());
+}
+
+#[test]
+fn app_surface_rejects_unknown_compound_and_path_requests() {
+    for command in [
+        "Open /tmp/Calculator.app",
+        "Open Notes and type hello",
+        "Open it",
+        "Launch stuff",
+        "Open https://example.org",
+        "Open Calculator; say hello",
+    ] {
+        let mut s = Cue::default();
+        s.command(command, true);
+        assert!(s.desktop.preview.is_none() && s.desktop.dispatched.is_empty());
+        assert!(s.planning.is_none());
+    }
+    for app in apps::APPS {
+        let mut s = Cue::default();
+        s.command(&format!("Open {}", app.name()), false);
+        assert_eq!(s.desktop.preview.unwrap().app, app);
+        assert!(app.path().starts_with("/System/Applications/"));
+        s.stop();
+        s.command("Open it", false);
+        assert!(s.desktop.dispatched.is_empty());
+    }
+}
+
+#[test]
+fn mac_apps_controls_work_at_minimum_size() {
+    let mut rt = window((900., 665.));
+    click(&mut rt, "first");
+    click(&mut rt, "apps-page");
+    assert!(rt.state.editor.pending.is_none());
+    click(&mut rt, "Calculator");
+    click(&mut rt, "cancel-open");
+    assert!(rt.state.desktop.dispatched.is_empty());
+    click(&mut rt, "Music");
+    click(&mut rt, "confirm-open");
+    assert_eq!(rt.state.desktop.dispatched, [apps::App::Music]);
+    click(&mut rt, "chart-page");
+    assert!(!rt.state.desktop.visible);
+    assert_eq!(rt.state.editor.chart.plot, Plot::Bar);
+}
+
+#[test]
+#[ignore = "requires Moonshine and locally synthesized English audio"]
+fn synthetic_voice_app_change() {
+    let mut cue = Cue {
+        voice: Voice::Starting,
+        ..Cue::default()
+    };
+    let mut previews = Vec::new();
+    for event in recognize(["calculator", "calendar", "confirm"]) {
+        let final_phrase = matches!(event, Event::Final(_));
+        if let Event::Final(text) = &event {
+            println!("Recognized {text:?}");
+        }
+        cue.speech_event(event);
+        if final_phrase && let Some(p) = cue.desktop.preview {
+            assert!(cue.desktop.dispatched.is_empty());
+            previews.push(p.app);
+        }
+    }
+    assert_eq!(previews, [apps::App::Calculator, apps::App::Calendar]);
+    assert_eq!(cue.desktop.dispatched, [apps::App::Calendar]);
+    assert!(cue.voice == Voice::Off);
+}
+
+#[test]
+fn pause_during_correction_cancels_the_old_preview() {
+    let mut cue = listening();
+    cue.command("Open Calculator", false);
+    cue.speech_event(Event::Onset);
+    cue.speech_event(Event::Final("Actually,".into()));
+    cue.speech_event(Event::Onset);
+    cue.speech_event(Event::Final("Open it".into()));
+    assert!(cue.desktop.dispatched.is_empty());
 }
