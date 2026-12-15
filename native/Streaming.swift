@@ -11,11 +11,13 @@ final class EnglishStream {
   let model: Int32
   let stream: Int32
   static let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+  private var meter: Meter?
   private var current: UInt64?
   private var previous: String = ""
 
-  init(directory: URL) throws {
-    model = cue_load_speech(directory.path)
+  init(directory: URL, studio: Bool) throws {
+    meter = studio ? nil : Meter()
+    model = cue_load_speech(directory.path, studio ? 1 : 0)
     guard model >= 0 else { throw StreamError.model }
     stream = moonshine_create_stream(model, 0)
     guard stream >= 0, moonshine_start_stream(model, stream) == 0 else {
@@ -33,6 +35,9 @@ final class EnglishStream {
   func feed(_ buffer: AVAudioPCMBuffer) throws {
     guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else {
       throw StreamError.input
+    }
+    if let level = meter?.read(buffer) {
+      FileHandle.standardOutput.write(Data("{\"type\":\"level\",\"text\":\(level)}\n".utf8))
     }
     guard
       moonshine_transcribe_add_audio_to_stream(

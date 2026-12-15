@@ -10,6 +10,8 @@ use std::{
 #[serde(tag = "type", content = "text", rename_all = "lowercase")]
 pub enum Event {
     Ready,
+    Level(u8),
+    Done,
     Partial(String),
     Final(String),
     Onset,
@@ -25,6 +27,14 @@ pub struct Helper {
 }
 
 impl Helper {
+    pub fn finish(&mut self) -> io::Result<()> {
+        self.child
+            .stdin
+            .as_mut()
+            .ok_or(io::ErrorKind::BrokenPipe)?
+            .write_all(b"finish\n")
+    }
+
     pub fn start(mode: &str, input: Option<&str>, wake: Waker) -> io::Result<Self> {
         let path = std::env::current_exe()?.with_file_name("cueglide-helper");
         let mut command = Command::new(path);
