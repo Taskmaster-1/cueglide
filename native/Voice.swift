@@ -1,0 +1,152 @@
+@preconcurrency import AVFoundation
+import Foundation
+
+func emit(_ type: String, _ text: String = "") {
+  var message = ["type": type]
+  if !text.isEmpty || type == "final" { message["text"] = text }
+  guard var data = try? JSONEncoder().encode(message) else { return }
+  data.append(10)
+  FileHandle.standardOutput.write(data)
+}
+
+// AVAudioEngine serializes calls to this tap. Never send the original tap
+// buffer out of that callback, as the engine can reuse it immediately.
+final class Resampler: @unchecked Sendable {
+  private let converter: AVAudioConverter
+  private let target: AVAudioFormat
+  init?(from source: AVAudioFormat, to target: AVAudioFormat) {
+    guard let converter = AVAudioConverter(from: source, to: target) else { return nil }
+    self.converter = converter
+    self.target = target
+    converter.primeMethod = .none
+  }
+
+  func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    let frames = ceil(Double(buffer.frameLength) * target.sampleRate / buffer.format.sampleRate)
+    guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: UInt32(frames) + 32) else {
+      return nil
+    }
+    var offset: AVAudioFrameCount = 0
+    var error: NSError?
+    let state = converter.convert(to: out, error: &error) { packets, status in
+      let count = min(packets, buffer.frameLength - offset)
+      guard count > 0,
+        let slice = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: count)
+      else {
+        status.pointee = .noDataNow
+        return nil
+      }
+      slice.frameLength = count
+      let stride = Int(buffer.format.streamDescription.pointee.mBytesPerFrame)
+      for (src, dst) in zip(
+        UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList),
+        UnsafeMutableAudioBufferListPointer(slice.mutableAudioBufferList))
+      {
+        memcpy(dst.mData!, src.mData!.advanced(by: Int(offset) * stride), Int(count) * stride)
+      }
+      offset += count
+      status.pointee = .haveData
+      return slice
+    }
+    return state == .error || out.frameLength == 0 ? nil : out
+  }
+
+  static func check() {
+    let source = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+    let target = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: 16000,
+      channels: 1, interleaved: false)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 4800)!
+    buffer.frameLength = 4800
+    for channel in 0..<2 {
+      for i in 0..<4800 { buffer.floatChannelData![channel][i] = 0.2 * sin(Float(i) / 8) }
+    }
+    let resampler = Resampler(from: source, to: target)!
+    let converted = resampler.copy(buffer)!
+    precondition((1500...1650).contains(converted.frameLength))
+    precondition((0..<1000).contains { converted.int16ChannelData![0][$0] > 50 })
+    precondition(resampler.copy(buffer) != nil)
+  }
+}
+
+func listen(_ recognizer: EnglishStream) async throws {
+  guard await AVCaptureDevice.requestAccess(for: .audio) else {
+    emit("error", "Allow microphone access in System Settings › Privacy & Security.")
+    return
+  }
+  let engine = AVAudioEngine()
+  let input = engine.inputNode
+  let source = input.outputFormat(forBus: 0)
+  guard source.sampleRate > 0, source.channelCount > 0,
+    let converter = Resampler(from: source, to: EnglishStream.format)
+  else { throw StreamError.input }
+  let (audio, queue) = AsyncThrowingStream<AVAudioPCMBuffer, Error>.makeStream(
+    bufferingPolicy: .bufferingOldest(24))
+  input.installTap(onBus: 0, bufferSize: 1024, format: source) { buffer, _ in
+    guard let copy = converter.copy(buffer) else { return }
+    if case .dropped = queue.yield(copy) {
+      // Never act on a phrase after losing an unknown section of speech.
+      queue.finish(throwing: StreamError.overflow)
+    }
+  }
+  defer {
+    input.removeTap(onBus: 0)
+    engine.stop()
+  }
+  try engine.start()
+  emit("ready")
+  for try await buffer in audio {
+    try recognizer.feed(buffer)
+  }
+}
+
+@main
+struct Voice {
+  static func main() async {
+    let args = CommandLine.arguments
+    guard let mode = args.dropFirst().first else { exit(2) }
+    if mode == "--self-test" {
+      Resampler.check()
+      Planner.check()
+      emit("ok")
+      return
+    }
+    if mode == "--plan" {
+      await Planner.run()
+      return
+    }
+    let binary = URL(fileURLWithPath: args[0]).standardizedFileURL
+    let base = binary.deletingLastPathComponent()
+    let resource =
+      base.lastPathComponent == "MacOS"
+      ? base.deletingLastPathComponent().appendingPathComponent("Resources/English")
+      : base.deletingLastPathComponent().appendingPathComponent("moon/medium")
+    if mode == "--listen" {
+      // Exiting the parent closes the pipe, including after an unexpected quit.
+      DispatchQueue.global().async {
+        while !FileHandle.standardInput.availableData.isEmpty {}
+        exit(0)
+      }
+    }
+    do {
+      let recognizer = try EnglishStream(directory: resource)
+      switch mode {
+      case "--probe": emit("installed")
+      case "--file" where args.count >= 3:
+        emit("ready")
+        for path in args.dropFirst(2) {
+          try playFixture(path, into: recognizer)
+        }
+        try recognizer.finish()
+      case "--listen": try await listen(recognizer)
+      default: exit(2)
+      }
+    } catch StreamError.model {
+      emit("error", "English speech model unavailable. Rebuild the app.")
+      exit(1)
+    } catch {
+      emit("error", "Speech stopped. Check the audio input and try again.")
+      exit(1)
+    }
+  }
+}

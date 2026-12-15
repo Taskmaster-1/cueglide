@@ -1,0 +1,13 @@
+# Shared by the build and check scripts from the repository root.
+if ! command -v cargo >/dev/null && command -v rustup >/dev/null; then
+    toolchain="$(rustup which cargo)"
+    export PATH="$(dirname "$toolchain"):$PATH"
+fi
+
+build_helper() {
+    xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macos26.0" \
+        -import-objc-header native/SpeechBridge.h -I target/moon/moonshine-voice-macos-arm64/include \
+        native/Voice.swift native/Streaming.swift native/Planner.swift \
+        target/moon/moonshine-voice-macos-arm64/lib/libmoonshine.a -lc++ -framework Accelerate -framework CoreML \
+        -o "$1"
+}

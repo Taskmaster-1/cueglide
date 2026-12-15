@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/common
+scripts/fetch-speech
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+plutil -lint native/Info.plist
+build_helper target/debug/cueglide-helper
+target/debug/cueglide-helper --self-test

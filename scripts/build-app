@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/common
+scripts/fetch-speech
+cargo build --locked
+cargo run --locked --quiet --example app_icon
+app=target/Cueglide.app
+bin="$app/Contents/MacOS"
+resources="$app/Contents/Resources"
+mkdir -p "$bin" "$resources"
+iconutil -c icns target/Cueglide.iconset -o "$resources/Cueglide.icns"
+cp native/Info.plist "$app/Contents/Info.plist"
+cp target/debug/cueglide "$bin/Cueglide"
+build_helper "$bin/cueglide-helper"
+mkdir -p "$resources/English"
+while read -r hash name; do
+    cp "target/moon/medium/$name" "$resources/English/$name"
+done < native/English.sha256
+cp target/moon/LICENSE "$resources/Moonshine-LICENSE.txt"
+codesign --force --sign - "$bin/cueglide-helper"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+echo "$PWD/$app"
