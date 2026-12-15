@@ -6,6 +6,7 @@ publish = false
 default-run = "cueglide"
 
 [dependencies]
+base64 = "0.22"
 rune = { git = "https://github.com/anomalyco/rune", rev = "aa81e3a7c68abbba6043c6735dde63c0686e14ef" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

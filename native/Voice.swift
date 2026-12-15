@@ -138,8 +138,13 @@ struct Voice {
   static func main() async {
     let args = CommandLine.arguments
     guard let mode = args.dropFirst().first else { exit(2) }
+    if mode == "--apps" {
+      await Applications.run()
+      return
+    }
     if mode == "--self-test" {
       Resampler.check()
+      Applications.check()
       #if STUDIO
       Planner.check()
       #endif

@@ -235,3 +235,254 @@ fn synthetic_voice_draft() {
     s.undo();
     assert_eq!(command(&s.draft.input.text), "Let's meet on Friday");
 }
+
+use crate::apps::Apps;
+use cueglide::helper::Application;
+
+fn app(name: &str, running: bool) -> Application {
+    Application {
+        name: name.into(),
+        identifier: format!("org.sample.{name}"),
+        aliases: vec![],
+        folder: "/Applications".into(),
+        running,
+    }
+}
+
+fn commands(list: Vec<Application>) -> Panel {
+    let mut apps = Apps::default();
+    apps.load(list);
+    Panel {
+        apps: Some(apps),
+        ..listening()
+    }
+}
+
+#[test]
+fn app_names_and_aliases_come_from_the_current_catalog() {
+    let mut custom = app("Fjord Sketch β", false);
+    custom.aliases.push("FjordSketch".into());
+    let mut s = commands(vec![custom]);
+    say(&mut s, "Open Calendar");
+    assert!(s.apps.as_ref().unwrap().selection().is_none());
+    say(&mut s, "Please open Fjord Sketch.");
+    assert_eq!(
+        s.apps.as_ref().unwrap().target().unwrap().name,
+        "Fjord Sketch β"
+    );
+    say(&mut s, "Open it.");
+    assert_eq!(
+        s.apps.as_ref().unwrap().dispatched.as_deref(),
+        Some("open 0")
+    );
+    assert!(s.mic == Mic::Off);
+}
+
+#[test]
+fn switch_only_targets_running_instances() {
+    let mut s = commands(vec![app("Canvas", false), app("Canvas Studio", true)]);
+    say(&mut s, "Switch to Canvas.");
+    assert!(s.apps.as_ref().unwrap().selection().is_none());
+    say(&mut s, "Open it.");
+    assert!(s.apps.as_ref().unwrap().dispatched.is_none());
+    say(&mut s, "Switch to Canvas Studio.");
+    say(&mut s, "Switch to it.");
+    assert_eq!(
+        s.apps.as_ref().unwrap().dispatched.as_deref(),
+        Some("switch 1")
+    );
+}
+
+#[test]
+fn corrections_revoke_old_approvals_and_dispatch_once() {
+    let mut s = commands(vec![app("One", false), app("Two", false)]);
+    say(&mut s, "Open One.");
+    let old = s.apps.as_ref().unwrap().selection().unwrap();
+    s.speech(Event::Onset);
+    s.speech(Event::Partial("Open it".into()));
+    s.confirm_app(old, false);
+    assert!(s.apps.as_ref().unwrap().dispatched.is_none());
+    s.speech(Event::Final("Actually".into()));
+    s.confirm_app(old, false);
+    assert!(s.apps.as_ref().unwrap().selection().is_none());
+    say(&mut s, "Actually, open Two instead.");
+    s.confirm_app(old, false);
+    assert!(s.apps.as_ref().unwrap().dispatched.is_none());
+    let current = s.apps.as_ref().unwrap().selection().unwrap();
+    say(&mut s, "Open it.");
+    assert_eq!(
+        s.apps.as_ref().unwrap().dispatched.as_deref(),
+        Some("open 1")
+    );
+    s.apps.as_mut().unwrap().dispatched = None;
+    s.confirm_app(current, false);
+    assert!(s.apps.as_ref().unwrap().dispatched.is_none());
+}
+
+#[test]
+fn ambiguous_names_need_a_manual_choice() {
+    let mut s = commands(vec![app("Paper", false), app("Paper", true)]);
+    say(&mut s, "Open Paper");
+    say(&mut s, "Open it");
+    let apps = s.apps.as_mut().unwrap();
+    assert!(apps.dispatched.is_none());
+    assert_eq!(apps.count(), 2);
+    let old = apps.selection().unwrap();
+    apps.step(1);
+    let selected = apps.selection().unwrap();
+    s.confirm_app(old, false);
+    assert!(s.apps.as_ref().unwrap().dispatched.is_none());
+    s.confirm_app(selected, false);
+    assert_eq!(
+        s.apps.as_ref().unwrap().dispatched.as_deref(),
+        Some("switch 1")
+    );
+}
+
+#[test]
+fn commands_never_interpret_paths_urls_arguments_or_partial_names() {
+    for phrase in [
+        "Open /tmp/Sky.app",
+        "Open https://example.org",
+        "Open Sky --help",
+        "Open Sky; date",
+        "Open Sk",
+        "Open Sky and open it",
+    ] {
+        let mut s = commands(vec![app("Sky", false)]);
+        say(&mut s, "Open Sky");
+        say(&mut s, phrase);
+        say(&mut s, "Open it");
+        let a = s.apps.as_ref().unwrap();
+        assert!(a.target().is_none() && a.dispatched.is_none(), "{phrase}");
+    }
+}
+
+#[test]
+fn cancel_returns_the_untouched_draft_and_drops_late_speech() {
+    let mut s = commands(vec![app("Cloud", true)]);
+    s.draft.dictate("Original draft.");
+    say(&mut s, "Open Cloud");
+    say(&mut s, "Cancel.");
+    say(&mut s, "Open it");
+    assert!(s.apps.is_none() && s.mic == Mic::Off);
+    assert_eq!(s.draft.input.text, "Original draft.");
+}
+
+#[test]
+fn keyboard_search_preempts_an_inflight_phrase() {
+    let mut s = commands(vec![app("Stream", false), app("Studio", false)]);
+    s.speech(Event::Onset);
+    s.apps.as_mut().unwrap().search = rune::TextEdit::new("stu");
+    s.typed();
+    s.speech(Event::Final("Open Stream".into()));
+    say(&mut s, "Open it.");
+    let a = s.apps.as_ref().unwrap();
+    assert_eq!(a.target().unwrap().name, "Studio");
+    assert!(a.dispatched.is_none());
+}
+
+#[test]
+fn apps_controls_work_at_minimum_size() {
+    let mut rt = Runtime::new(
+        commands(vec![app("North", false), app("North Gate", true)]),
+        ui::view,
+        (510., 232.),
+        Env {
+            scale: 1.,
+            system_dark: true,
+        },
+    );
+    rt.frame(0.);
+    click(&mut rt, "search");
+    rt.paste("nor");
+    rt.frame(0.1);
+    click(&mut rt, "next");
+    assert_eq!(
+        rt.state.apps.as_ref().unwrap().target().unwrap().name,
+        "North Gate"
+    );
+    click(&mut rt, "confirm-app");
+    assert_eq!(
+        rt.state.apps.as_ref().unwrap().dispatched.as_deref(),
+        Some("switch 1")
+    );
+}
+
+#[test]
+#[ignore = "requires the native catalog helper and synthetic audio"]
+fn synthetic_voice_app_change() {
+    let helper = std::env::var_os("CUEGLIDE_TEST_HELPER")
+        .unwrap_or_else(|| "target/debug/cueglide-helper".into());
+    // Discover real targets, then disconnect the native helper before replay.
+    let catalog = std::process::Command::new(&helper)
+        .env_remove("OPENAI_API_KEY")
+        .arg("--apps")
+        .output()
+        .unwrap();
+    assert!(catalog.status.success());
+    let Event::Catalog(apps) = serde_json::from_slice(&catalog.stdout).unwrap() else {
+        panic!("missing catalog")
+    };
+    let mut s = commands(apps);
+    let audio = std::process::Command::new(helper)
+        .env_remove("OPENAI_API_KEY")
+        .arg("--draft-file")
+        .args(
+            ["calculator", "calendar", "confirm"]
+                .map(|n| format!("target/voice-fixtures/{n}.aiff")),
+        )
+        .output()
+        .unwrap();
+    assert!(audio.status.success());
+    let mut previews = vec![];
+    for line in String::from_utf8(audio.stdout).unwrap().lines() {
+        let event: Event = serde_json::from_str(line).unwrap();
+        let finished = matches!(event, Event::Final(_));
+        if let Event::Final(t) = &event {
+            println!("Heard {t:?}");
+        }
+        s.speech(event);
+        let apps = s.apps.as_ref().unwrap();
+        if finished
+            && !apps.pending
+            && let Some(app) = apps.target()
+        {
+            previews.push(app.identifier.clone());
+        }
+    }
+    assert_eq!(previews, ["com.apple.calculator", "com.apple.iCal"]);
+    let apps = s.apps.as_ref().unwrap();
+    assert!(apps.pending && apps.dispatched.is_some() && s.mic == Mic::Off);
+    assert_eq!(apps.target().unwrap().identifier, "com.apple.iCal");
+}
+
+#[test]
+fn return_confirms_only_when_search_has_focus() {
+    for cancel in [false, true] {
+        let mut rt = Runtime::new(
+            commands(vec![app("Oak", false)]),
+            ui::view,
+            (510., 232.),
+            Env {
+                scale: 1.,
+                system_dark: true,
+            },
+        );
+        rt.frame(0.);
+        click(&mut rt, "search");
+        rt.paste("Oak");
+        rt.frame(0.1);
+        if cancel {
+            rt.update(|_, tx| tx.focus("cancel", true));
+            rt.frame(0.1);
+        }
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Default::default(),
+        });
+        rt.frame(0.1);
+        let sent = rt.state.apps.as_ref().and_then(|a| a.dispatched.as_deref());
+        assert_eq!(sent, if cancel { None } else { Some("open 0") });
+    }
+}

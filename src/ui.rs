@@ -1,4 +1,4 @@
-use crate::{Mic, Panel};
+use crate::{Mic, Panel, apps::Apps};
 use rune::{
     Color, Cx, El, Icon, ScrollSpec, Spring, TextStyle, col, el, icon, row, text, text_input,
 };
@@ -40,12 +40,16 @@ const OPEN: Icon = Icon {
     view: 24.,
     body: r#"<path d="M6 18 18 6M6 6h12v12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#,
 };
-const LOCK: Icon = Icon {
-    name: "cue-lock",
+const GRID: Icon = Icon {
+    name: "cue-apps",
     view: 24.,
-    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.9"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></g>"#,
+    body: r#"<g stroke="currentColor" fill="none" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></g>"#,
 };
-
+const SEARCH: Icon = Icon {
+    name: "cue-find",
+    view: 24.,
+    body: r#"<g stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5"/></g>"#,
+};
 fn c(hex: &str) -> Color {
     rune::color::hex(hex).unwrap()
 }
@@ -72,29 +76,53 @@ fn header(s: &Panel) -> El {
             );
         }
         wave
+    } else if s.apps.is_some() {
+        button("back", "Back to draft", true)
+            .h(26.)
+            .px(9.)
+            .child(label("←  Draft", 13., 520., SUB))
+            .on_press(Panel::back)
     } else {
-        row()
+        let shortcut = if s.shortcut_unavailable {
+            ""
+        } else {
+            "⌃⌥Space"
+        };
+        button("apps", "Search Mac apps", true)
+            .h(27.)
+            .px(7.)
             .gap(5.)
-            .center_y()
-            .child(icon(&LOCK, 13.).color(c(SUB)))
-            .child(label("On device", 12., 500., SUB))
+            .child(icon(&GRID, 14.).color(c(ACCENT)))
+            .child(label("Apps", 12.5, 540., TEXT))
+            .child(label(shortcut, 11., 480., SUB))
+            .help("Find apps on this Mac")
+            .on_press(Panel::show_apps)
     };
     row()
         .h(48.)
         .w_full()
         .center_y()
         .window_drag()
-        .child(el().w(110.))
+        .child(el().w(124.))
         .child(space())
         .child(
             row()
                 .gap(8.)
                 .center_y()
                 .child(icon(&WAVE, 19.).color(c(if live { MINT } else { ACCENT })))
-                .child(label("Cueglide", 14.5, 620., TEXT)),
+                .child(label(
+                    if s.apps.is_some() {
+                        "Mac apps"
+                    } else {
+                        "Cueglide"
+                    },
+                    14.5,
+                    620.,
+                    TEXT,
+                )),
         )
         .child(space())
-        .child(row().w(110.).center_y().child(space()).child(right))
+        .child(row().w(124.).center_y().child(space()).child(right))
 }
 
 fn button(key: &'static str, title: &'static str, enabled: bool) -> El {
@@ -115,36 +143,45 @@ fn button(key: &'static str, title: &'static str, enabled: bool) -> El {
     }
 }
 
-fn controls(s: &Panel) -> El {
+fn microphone(s: &Panel) -> El {
     let (title, tint) = match s.mic {
-        Mic::Off => ("Dictate", ACCENT),
+        Mic::Off => (if s.apps.is_some() { "Speak" } else { "Dictate" }, ACCENT),
         Mic::Starting => ("Starting…", MINT),
         Mic::Listening => ("Stop", MINT),
         Mic::Finishing => ("Finishing…", MINT),
     };
     let off = s.mic == Mic::Off;
-    let speak = button(
+    button(
         "mic",
         if off {
-            "Start dictation"
+            "Start listening"
         } else {
-            "Stop dictation"
+            "Stop listening"
         },
         true,
     )
     .px(14.)
     .fill(c(tint))
     .hover(c(if off { "#D5CBFF" } else { "#AEF4DC" }))
-    .on_press(Panel::toggle)
+    .on_press(|s: &mut Panel, tx: &mut rune::Tx| {
+        s.toggle();
+        if s.apps.is_some() {
+            tx.focus("search", false)
+        }
+    })
     .child(icon(if off { &MIC } else { &STOP }, 17.).color(c(BG)))
-    .child(label(title, 14., 620., BG));
+    .child(label(title, 14., 620., BG))
+}
+
+fn controls(s: &Panel) -> El {
+    let off = s.mic == Mic::Off;
     let ready = s.ready();
     let send = ready && s.sending.is_none();
     row()
         .w_full()
         .center_y()
         .gap(7.)
-        .child(speak)
+        .child(microphone(s))
         .child(label(if off { " ⇧⌘D" } else { " esc" }, 12.5, 510., SUB))
         .child(space())
         .child(
@@ -223,7 +260,205 @@ fn status(s: &Panel) -> El {
     }
 }
 
+fn app_result(apps: &Apps) -> El {
+    let mut result = row().w_full().center_y().gap(12.);
+    if let Some(app) = apps.target() {
+        let glyph = if let Some(pixels) = &apps.icon {
+            el().pixels(pixels).size(46., 46.)
+        } else {
+            row()
+                .size(46., 46.)
+                .center()
+                .child(icon(&GRID, 26.).color(c(ACCENT)))
+        };
+        let detail = if apps.count() > 1 {
+            &app.folder
+        } else if app.running {
+            "Running"
+        } else {
+            "Installed on this Mac"
+        };
+        result = result.child(glyph).child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(3.)
+                .child(
+                    label(&app.name, 18., 580., TEXT)
+                        .truncate_fade()
+                        .help(&app.identifier),
+                )
+                .child(label(detail, 12.5, 420., SUB).truncate_fade()),
+        );
+        if apps.count() > 1 {
+            result = result
+                .child(
+                    button("previous", "Previous match", true)
+                        .w(28.)
+                        .child(label("↑", 16., 500., TEXT))
+                        .on_press(|s: &mut Panel| s.apps.as_mut().unwrap().step(-1)),
+                )
+                .child(label(
+                    &format!("{} / {}", apps.number(), apps.count()),
+                    12.,
+                    510.,
+                    SUB,
+                ))
+                .child(
+                    button("next", "Next match", true)
+                        .w(28.)
+                        .child(label("↓", 16., 500., TEXT))
+                        .on_press(|s: &mut Panel| s.apps.as_mut().unwrap().step(1)),
+                );
+        }
+    } else {
+        let summary = apps.summary();
+        let (title, detail) = if apps.loading() {
+            ("Finding your apps…", "Reading application names from macOS")
+        } else if apps.search.text.is_empty() {
+            (
+                summary.as_str(),
+                "Say “open” or “switch to” followed by an app name.",
+            )
+        } else {
+            ("No matching app", "Check the name or type part of it.")
+        };
+        result = result
+            .child(
+                row()
+                    .size(46., 46.)
+                    .center()
+                    .child(icon(&GRID, 26.).color(c(ACCENT))),
+            )
+            .child(
+                col()
+                    .gap(3.)
+                    .grow(1.)
+                    .min_w(0.)
+                    .child(label(title, 16., 550., TEXT))
+                    .child(label(detail, 13., 430., SUB).truncate_fade()),
+            );
+    }
+    result
+}
+
+fn apps_view(s: &Panel, apps: &Apps) -> El {
+    let selected = apps.selection();
+    let action = if apps.target().is_some_and(|t| t.running) {
+        "Switch"
+    } else {
+        "Open"
+    };
+    let can_confirm = selected.is_some()
+        && !apps.pending
+        && s.caption.is_none()
+        && matches!(s.mic, Mic::Listening | Mic::Off);
+    let (message, tint) = if apps.pending {
+        ("Waiting for macOS…", SUB)
+    } else if !s.error.is_empty() {
+        (s.error.as_str(), "#FFB29F")
+    } else if let Some(partial) = &s.caption {
+        (
+            if partial.is_empty() {
+                "Listening…"
+            } else {
+                partial.as_str()
+            },
+            MINT,
+        )
+    } else if s.mic == Mic::Starting {
+        ("Preparing the microphone…", SUB)
+    } else if !apps.hint.is_empty() {
+        (
+            if s.mic == Mic::Off && apps.count() == 1 {
+                "Press Return to confirm."
+            } else {
+                apps.hint
+            },
+            ACCENT,
+        )
+    } else if s.mic == Mic::Listening {
+        ("Listening  ·  Say “cancel” to go back", MINT)
+    } else {
+        ("On device  ·  Your draft stays in Cueglide", SUB)
+    };
+    col()
+        .w_full()
+        .h_full()
+        .fill(c(BG))
+        .px(20.)
+        .child(header(s))
+        .child(
+            row()
+                .h(40.)
+                .w_full()
+                .px(12.)
+                .center_y()
+                .gap(10.)
+                .fill(c(SURFACE))
+                .radius(10.)
+                .child(icon(&SEARCH, 18.).color(c(SUB)))
+                .child(
+                    text_input(&apps.search, TextStyle::new(16., 430.))
+                        .key("search")
+                        .label("Find an app")
+                        .grow(1.)
+                        .min_w(0.)
+                        .single_line()
+                        .color(c(TEXT))
+                        .disabled(apps.pending)
+                        .placeholder("Search this Mac…", c(SUB))
+                        .on_edit(|s: &mut Panel| &mut s.apps.as_mut().unwrap().search)
+                        .on_input_change(|s: &mut Panel, _| s.typed())
+                        .on_submit(move |s: &mut Panel, _| {
+                            if let Some(choice) = selected {
+                                s.confirm_app(choice, false)
+                            }
+                        }),
+                ),
+        )
+        .child(space())
+        .child(app_result(apps))
+        .child(space())
+        .child(
+            label(message, 13., 450., tint)
+                .truncate_fade()
+                .help_when_truncated(message),
+        )
+        .child(el().h(12.))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(9.)
+                .child(microphone(s).disabled(apps.pending))
+                .child(space())
+                .child(
+                    button("cancel", "Cancel", !apps.pending)
+                        .px(12.)
+                        .on_press(Panel::back)
+                        .child(label("Cancel", 13.5, 490., SUB)),
+                )
+                .child(
+                    button("confirm-app", action, can_confirm)
+                        .px(16.)
+                        .fill(c(SURFACE))
+                        .on_press(move |s: &mut Panel| {
+                            if let Some(selection) = selected {
+                                s.confirm_app(selection, false)
+                            }
+                        })
+                        .child(label(action, 14., 580., TEXT))
+                        .child(label("↵", 15., 540., SUB)),
+                ),
+        )
+        .child(el().h(16.))
+}
+
 pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
+    if let Some(apps) = &s.apps {
+        return apps_view(s, apps);
+    }
     let (_, height) = cx.window_size();
     let editor_height = height - 166.;
     col()

@@ -5,8 +5,7 @@ use std::{
 
 pub fn open(text: &str) -> io::Result<()> {
     let mut open = Command::new("/usr/bin/open");
-    open.args(["-a", "/System/Applications/TextEdit.app", "-f"])
-        .env_remove("OPENAI_API_KEY");
+    open.args(["-e", "-f"]).env_remove("OPENAI_API_KEY");
     pipe(&mut open, text)
 }
 
