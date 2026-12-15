@@ -1,6 +1,5 @@
 use crate::{
     CORRECTION, Cue, FIRST, Voice,
-    apps::{APPS, App},
     editor::{Chart, Legend, Plot},
 };
 use rune::{
@@ -101,26 +100,8 @@ fn header(s: &Cue) -> El {
                 .color(c(INK)),
         )
         .child(label("  /  ", 15., 490., GRAY))
-        .child(
-            button("chart-page", "Chart studio", |s| {
-                if s.desktop.visible {
-                    s.switch_page()
-                }
-            })
-            .fill(c(if s.desktop.visible { BG } else { WHITE })),
-        )
-        .child(
-            button("apps-page", "Mac apps", |s| {
-                if !s.desktop.visible {
-                    s.switch_page()
-                }
-            })
-            .fill(c(if s.desktop.visible { WHITE } else { BG })),
-        )
+        .child(label("Chart studio", 15., 540., GRAY))
         .child(space());
-    if s.desktop.visible {
-        return bar.child(label("Local shortcuts", 13., 560., GRAY));
-    }
     bar = bar.child(
         button(
             "speed",
@@ -416,8 +397,6 @@ fn status(s: &Cue) -> El {
         &s.phrase
     } else if !s.last.is_empty() {
         &s.last
-    } else if s.desktop.visible {
-        "Which app would you like to open?"
     } else {
         "What would you like to change?"
     };
@@ -513,7 +492,7 @@ fn deck(s: &Cue, w: f32) -> El {
         .child(icon(&STOP, 16.).color(c("#BA3452")))
         .child(label("Stop", 14., 640., "#A72848"))
         .child(label("Esc", 12., 510., "#A72848"));
-    let privacy = if s.cloud && !s.desktop.visible {
+    let privacy = if s.cloud {
         "Unmatched commands sent to OpenAI"
     } else {
         "Moonshine on device"
@@ -551,15 +530,13 @@ fn deck(s: &Cue, w: f32) -> El {
                     .grow(1.)
                     .truncate(),
                 )
-                .child(if s.desktop.visible {
-                    label("Local only", 13., 590., INDIGO)
-                } else {
+                .child(
                     action("mode", mode, Cue::toggle_cloud)
                         .h(28.)
                         .px(9.)
                         .hover(c(TINT))
-                        .child(label(mode, 13., 590., INDIGO))
-                }),
+                        .child(label(mode, 13., 590., INDIGO)),
+                ),
         )
 }
 
@@ -575,128 +552,12 @@ pub fn view(s: &Cue, cx: &mut Cx<Cue>) -> El {
         .py(24.)
         .gap(18.)
         .child(header(s))
-        .child(if s.desktop.visible {
-            apps_page(s, w, h)
-        } else {
+        .child(
             row()
                 .size(w, h)
                 .gap(18.)
                 .child(chart(s, w - 314., h))
-                .child(guide(s, h))
-        })
+                .child(guide(s, h)),
+        )
         .child(deck(s, w))
-}
-fn app_badge(app: App, size: f32) -> El {
-    let (tint, mark) = match app {
-        App::Calculator => ("#353752", "±"),
-        App::Calendar => ("#DD4B58", "31"),
-        App::Notes => ("#CB8816", "≡"),
-        App::Music => ("#C83574", "♫"),
-        App::TextEdit => ("#2877D1", "Aa"),
-        App::Reminders => ("#0B8E84", "✓"),
-    };
-    row()
-        .size(size, size)
-        .radius(size * 0.27)
-        .center()
-        .fill(c(tint))
-        .child(label(mark, size * 0.49, 680., WHITE))
-}
-
-fn apps_page(s: &Cue, w: f32, h: f32) -> El {
-    let left = w - 314.;
-    let mut grid = panel()
-        .size(left, h)
-        .padding(24.)
-        .gap(14.)
-        .child(label("Open a Mac app", 22., 680., INK))
-        .child(label(
-            "Say “Open Calculator” or choose an app to preview.",
-            14.,
-            460.,
-            GRAY,
-        ));
-    for group in APPS.chunks(3) {
-        let mut line = row().gap(12.);
-        for &app in group {
-            let selected = s.desktop.preview.is_some_and(|p| p.app == app);
-            let tile = action(app.name(), app.name(), move |s| {
-                s.command(&format!("Open {}", app.name()), false)
-            })
-            .size((left - 72.) / 3., (h - 140.) / 2.)
-            .radius(15.)
-            .px(0.)
-            .fill(c(if selected { TINT } else { BG }))
-            .hover(c("#E8E6FF"))
-            .border(1.5, c(if selected { PURPLE } else { BG }))
-            .child(
-                col()
-                    .center()
-                    .gap(10.)
-                    .child(app_badge(app, 46.))
-                    .child(label(
-                        app.name(),
-                        15.,
-                        600.,
-                        if selected { INDIGO } else { INK },
-                    )),
-            );
-            line = line.child(tile);
-        }
-        grid = grid.child(line);
-    }
-    let mut card =
-        panel()
-            .size(296., h)
-            .padding(22.)
-            .gap(14.)
-            .child(label("Action preview", 18., 660., INK));
-    if let Some(preview) = s.desktop.preview {
-        let title = format!("Open {}", preview.app.name());
-        let can_dispatch =
-            !s.in_phrase && s.voice != Voice::Starting && s.input.text.trim().is_empty();
-        card = card
-            .child(app_badge(preview.app, 45.))
-            .child(label(format!("{title}?"), 20., 680., INK))
-            .child(
-                label(
-                    "Say “Open it” or confirm below. Listening stops before the app opens.",
-                    14.,
-                    470.,
-                    GRAY,
-                )
-                .w(250.)
-                .wrap(),
-            )
-            .child(space())
-            .child(label(
-                format!("Expires in {}s", s.remaining()),
-                13.,
-                560.,
-                GRAY,
-            ))
-            .child(if can_dispatch {
-                action("confirm-open", &title, move |s| s.confirm_app(preview))
-                    .h(42.)
-                    .w_full()
-                    .fill(c(INDIGO))
-                    .hover(c("#4636C7"))
-                    .child(label(title, 14., 650., WHITE))
-            } else {
-                row()
-                    .w_full()
-                    .h(42.)
-                    .center()
-                    .radius(10.)
-                    .fill(c(BG))
-                    .child(label("Waiting for input", 14., 540., GRAY))
-            })
-            .child(button("cancel-open", "Cancel", Cue::stop).w_full());
-    } else {
-        card=card.child(label("Nothing queued",15.,600.,INDIGO))
-            .child(label("Choose a different app to replace a preview. Press Esc or say “Stop” to cancel.",14.,470.,GRAY).w(248.).wrap())
-            .child(space())
-            .child(label("Only these six apps can open. No screen access is needed.",13.,490.,GRAY).w(248.).wrap());
-    }
-    row().size(w, h).gap(18.).child(grid).child(card)
 }

@@ -7,6 +7,15 @@ use std::{
 };
 
 #[derive(Deserialize, Debug)]
+pub struct Application {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub identifier: String,
+    pub running: bool,
+    pub folder: String,
+}
+
+#[derive(Deserialize, Debug)]
 #[serde(tag = "type", content = "text", rename_all = "lowercase")]
 pub enum Event {
     Ready,
@@ -17,6 +26,8 @@ pub enum Event {
     Onset,
     Error(String),
     Plan(String),
+    Catalog(Vec<Application>),
+    AppIcon { index: usize, pixels: String },
 }
 
 // Each helper owns a separate channel. Dropping it revokes the session,
@@ -28,11 +39,15 @@ pub struct Helper {
 
 impl Helper {
     pub fn finish(&mut self) -> io::Result<()> {
+        self.write_line("finish")
+    }
+
+    pub fn write_line(&mut self, message: &str) -> io::Result<()> {
         self.child
             .stdin
             .as_mut()
             .ok_or(io::ErrorKind::BrokenPipe)?
-            .write_all(b"finish\n")
+            .write_all(format!("{message}\n").as_bytes())
     }
 
     pub fn start(mode: &str, input: Option<&str>, wake: Waker) -> io::Result<Self> {

@@ -1,0 +1,191 @@
+import AppKit
+
+// Only labels and positions in this session's catalog cross the pipe.
+// Application URLs and running process identities stay with this helper.
+@MainActor
+enum Applications {
+  private struct Label: Encodable {
+    let name: String
+    let aliases: [String]
+    let identifier: String
+    let running: Bool
+    let folder: String
+  }
+
+  private struct Target {
+    let label: Label
+    let url: URL
+    let fileID: NSObject
+    let running: NSRunningApplication?
+  }
+
+  private struct Icon: Encodable {
+    let index: Int
+    let pixels: Data
+  }
+
+  private static func send<T: Encodable>(_ type: String, _ value: T) {
+    guard let data = try? JSONEncoder().encode(value) else { return }
+    var message = Data("{\"type\":\"\(type)\",\"text\":".utf8)
+    message.append(data)
+    message.append(Data("}\n".utf8))
+    FileHandle.standardOutput.write(message)
+  }
+
+  // Ask Foundation for the local, user and system application roots. This
+  // includes OS-mounted applications. Don't descend into packages or links.
+  private static func installed() -> Set<URL> {
+    let files = FileManager.default
+    let roots = files.urls(
+      for: .applicationDirectory,
+      in: [.userDomainMask, .localDomainMask, .systemDomainMask])
+    var urls = Set<URL>()
+    for root in roots {
+      guard
+        let items = files.enumerator(
+          at: root.resolvingSymlinksInPath(),
+          includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey],
+          options: [.skipsHiddenFiles, .skipsPackageDescendants])
+      else { continue }
+      for case let url as URL in items {
+        guard
+          let values = try? url.resourceValues(forKeys: [
+            .isDirectoryKey, .isSymbolicLinkKey, .isPackageKey,
+          ]),
+          values.isDirectory == true, values.isSymbolicLink != true
+        else { continue }
+        if url.pathExtension.lowercased() == "app" {
+          items.skipDescendants()
+          urls.insert(url.resolvingSymlinksInPath())
+        } else if values.isPackage == true {
+          items.skipDescendants()
+        }
+      }
+    }
+    return urls
+  }
+
+  private static func target(_ url: URL, running: NSRunningApplication?) -> Target? {
+    guard
+      let fileID = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey])
+        .fileResourceIdentifier as? NSObject,
+      let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+      info["CFBundlePackageType"] as? String == "APPL" || running != nil,
+      let identifier = info["CFBundleIdentifier"] as? String,
+      !identifier.isEmpty, identifier != "io.github.taskmaster-1.cueglide",
+      (info["LSUIElement"] as? NSNumber)?.boolValue != true,
+      (info["LSBackgroundOnly"] as? NSNumber)?.boolValue != true
+    else { return nil }
+    let names = [
+      running?.localizedName, info["CFBundleDisplayName"] as? String,
+      url.deletingPathExtension().lastPathComponent, info["CFBundleName"] as? String,
+    ]
+    .compactMap { $0 }.filter {
+      !$0.isEmpty && $0.rangeOfCharacter(from: .controlCharacters) == nil && !$0.contains("$(")
+    }
+    guard let name = names.first else { return nil }
+    let label = Label(
+      name: name, aliases: Array(Set(names.dropFirst()).subtracting([name])).sorted(),
+      identifier: identifier, running: running != nil,
+      folder: (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath)
+    return Target(label: label, url: url, fileID: fileID, running: running)
+  }
+
+  private static func catalog() -> [Target] {
+    var running = [URL: NSRunningApplication]()
+    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+      if let url = app.bundleURL, url.pathExtension.lowercased() == "app" {
+        running[url.resolvingSymlinksInPath()] = app
+      }
+    }
+    return installed().union(running.keys).compactMap { target($0, running: running[$0]) }
+      .sorted { $0.label.name.localizedStandardCompare($1.label.name) == .orderedAscending }
+  }
+
+  private static func current(_ entry: Target) -> Bool {
+    let url = entry.url
+    guard url.resolvingSymlinksInPath().path == url.path,
+      let fresh = target(url, running: entry.running)
+    else { return false }
+    return fresh.label.identifier == entry.label.identifier && fresh.fileID == entry.fileID
+  }
+
+  private static func icon(for entry: Target, index: Int) {
+    let side = 96
+    let image = NSWorkspace.shared.icon(forFile: entry.url.path)
+    image.size = NSSize(width: side, height: side)
+    guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+      let bitmap = CGContext(
+        data: nil, width: side, height: side, bitsPerComponent: 8,
+        bytesPerRow: side * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+      let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self)
+    else {
+      send("appicon", Icon(index: index, pixels: Data()))
+      return
+    }
+    bitmap.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+    // Rune expects straight alpha.
+    for i in stride(from: 0, to: side * side * 4, by: 4) {
+      let a = Int(bytes[i + 3])
+      if a == 0 || a == 255 { continue }
+      for j in i...i + 2 { bytes[j] = UInt8(clamping: Int(bytes[j]) * 255 / a) }
+    }
+    send("appicon", Icon(index: index, pixels: Data(bytes: bytes, count: side * side * 4)))
+  }
+
+  private static func perform(_ action: String, on entry: Target) async {
+    guard current(entry) else {
+      emit("error", "This app changed. Reopen Apps to refresh.")
+      return
+    }
+    if action == "switch" || entry.running != nil {
+      guard let app = entry.running, !app.isTerminated,
+        app.bundleIdentifier == entry.label.identifier,
+        app.bundleURL?.resolvingSymlinksInPath().path == entry.url.path,
+        app.activate(options: [])
+      else {
+        emit("error", "Couldn’t switch. Check that the app is still running.")
+        return
+      }
+    } else {
+      do {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        _ = try await NSWorkspace.shared.openApplication(at: entry.url, configuration: config)
+      } catch {
+        emit("error", "macOS couldn’t open the selected app.")
+        return
+      }
+    }
+    emit("done")
+  }
+
+  static func check() {
+    let apps = catalog()
+    precondition(!apps.isEmpty)
+    precondition(Set(apps.map { $0.url.path }).count == apps.count)
+    precondition(apps.contains { current($0) })
+  }
+
+  static func run() async {
+    let apps = catalog()
+    send("catalog", apps.map(\.label))
+    while let line = await Task.detached(operation: { readLine() }).value {
+      let parts = line.split(separator: " ")
+      guard parts.count == 2, let index = Int(parts[1]), apps.indices.contains(index) else {
+        emit("error", "Choose an app again.")
+        return
+      }
+      switch parts[0] {
+      case "icon": icon(for: apps[index], index: index)
+      case "open", "switch":
+        await perform(String(parts[0]), on: apps[index])
+        return
+      default:
+        emit("error", "Unsupported app request.")
+        return
+      }
+    }
+  }
+}

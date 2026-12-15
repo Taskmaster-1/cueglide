@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod apps;
 mod draft;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,9 @@ enum Mic {
 #[derive(Default)]
 struct Panel {
     draft: Draft,
+    apps: Option<apps::Apps>,
+    handle: Option<rune::AppHandle<Panel>>,
+    shortcut_unavailable: bool,
     mic: Mic,
     helper: Option<Helper>,
     wake: Option<Waker>,
@@ -40,6 +44,9 @@ struct Panel {
 
 impl Panel {
     fn toggle(&mut self) {
+        if self.apps.as_ref().is_some_and(|apps| apps.pending) {
+            return;
+        }
         match self.mic {
             Mic::Off => {
                 let Some(wake) = self.wake.clone() else {
@@ -110,6 +117,10 @@ impl Panel {
             }
             Event::Partial(text) if self.caption.is_some() => self.caption = Some(text),
             Event::Final(text) if self.caption.take().is_some() => {
+                if self.apps.is_some() {
+                    self.app_phrase(&text);
+                    return;
+                }
                 match command(&text).to_ascii_lowercase().as_str() {
                     "stop" | "stop listening" | "stop dictation" => self.stop(),
                     "open in textedit" | "open in text edit" => {
@@ -134,7 +145,13 @@ impl Panel {
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
-        let mut changed = false;
+        let mut changed = self.poll_apps(tx);
+        if let Some(handle) = &self.handle
+            && !handle.take_shortcut_errors().is_empty()
+        {
+            self.shortcut_unavailable = true;
+            changed = true;
+        }
         while let Some(event) = self.helper.as_ref().and_then(|h| h.events.try_recv().ok()) {
             self.speech(event);
             changed = true;
@@ -166,7 +183,8 @@ impl Panel {
     }
 
     fn ready(&self) -> bool {
-        self.caption.is_none()
+        self.apps.is_none()
+            && self.caption.is_none()
             && matches!(self.mic, Mic::Off | Mic::Listening)
             && !self.draft.input.text.trim().is_empty()
     }
@@ -204,7 +222,14 @@ impl Panel {
 
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if event.key == Key::Escape {
-            self.stop();
+            self.back();
+        } else if let Some(apps) = &mut self.apps {
+            match event.key {
+                Key::Up => apps.step(-1),
+                Key::Down => apps.step(1),
+                _ if event.is_command('d') && event.mods.shift && !apps.pending => self.toggle(),
+                _ => return false,
+            }
         } else if event.is_command('d') && event.mods.shift {
             self.toggle();
         } else if event.is_command('c') && event.mods.shift {
@@ -241,16 +266,22 @@ fn main() {
         ],
         ..AppSpec::new("Cueglide", (570., 266.), Panel::default, ui::view)
     };
-    rune::App::new(spec)
+    let app = rune::App::new(spec)
         .window_options(rune::WindowOptions::default().always_on_top(true))
         .titlebar(rune::Titlebar::new(48.).traffic_lights(18., 17.))
-        .on_close(|s, _| s.stop())
-        .on_quit(|s, _| s.stop())
+        .global_shortcut("ctrl+alt+space", Panel::shortcut)
+        .on_close(|s, _| s.back())
+        .on_quit(|s, _| s.back())
         .on_visibility(|s, visible, _| {
             if !visible {
-                s.stop()
+                s.back()
             }
         })
-        .on_key_capture(Panel::key)
-        .run();
+        .on_key_capture(Panel::key);
+    let handle = app.handle();
+    app.init(move || Panel {
+        handle: Some(handle),
+        ..Panel::default()
+    })
+    .run();
 }
