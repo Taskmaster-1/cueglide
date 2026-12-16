@@ -1,0 +1,439 @@
+//! A voice turn owns its own pipes. Closing them discards late speech,
+// model output, and approvals together. The idle helper has no audio tap.
+use crate::{Event, Helper, Mic, Panel, command};
+use rune::Tx;
+use std::time::{Duration, Instant};
+
+pub const SMALL: (f32, f32) = (54., 54.);
+pub const EDITOR: (f32, f32) = (570., 266.);
+
+#[derive(Default, Debug, PartialEq)]
+pub enum State {
+    #[default]
+    Idle,
+    Listening,
+    Thinking,
+    Review(String),
+    Applying,
+    Done,
+    Notice(String),
+}
+
+#[derive(Default)]
+pub struct Companion {
+    pub compact: bool,
+    pub state: State,
+    standby: Option<Helper>,
+    control: Option<Helper>,
+    until: Option<Instant>,
+    size: Option<(f32, f32)>,
+    #[cfg(test)]
+    commands: Vec<String>,
+}
+
+impl Companion {
+    pub fn size(&self) -> (f32, f32) {
+        if !self.compact {
+            return EDITOR;
+        }
+        match &self.state {
+            State::Review(text) if text.contains('\n') || text.chars().count() > 62 => (368., 178.),
+            State::Review(_) => (364., 92.),
+            State::Notice(_) => (354., 84.),
+            _ => SMALL,
+        }
+    }
+
+    fn enter(&mut self, state: State, millis: u64) {
+        self.state = state;
+        self.until = Some(Instant::now() + Duration::from_millis(millis));
+    }
+}
+
+impl Panel {
+    pub fn warm(&mut self) {
+        if self.agent.standby.is_none()
+            && self.helper.is_none()
+            && let Some(wake) = self.wake.clone()
+        {
+            self.agent.standby = Helper::start("--standby", None, wake).ok();
+        }
+    }
+
+    fn listen_once(&mut self) -> Result<(), ()> {
+        #[cfg(test)]
+        if self.wake.is_none() {
+            self.mic = Mic::Listening;
+            return Ok(());
+        }
+        self.warm();
+        let mut helper = self.agent.standby.take().ok_or(())?;
+        helper.write_line("listen").map_err(|_| ())?;
+        self.helper = Some(helper);
+        self.mic = Mic::Starting;
+        Ok(())
+    }
+
+    pub fn collapse(&mut self) {
+        self.back();
+        self.agent.compact = true;
+        self.agent.control = None;
+        self.agent.state = State::Idle;
+        self.agent.until = None;
+    }
+
+    pub fn feedback(&mut self, text: impl Into<String>) {
+        self.collapse();
+        self.agent.enter(State::Notice(text.into()), 4800);
+        self.warm();
+    }
+
+    pub fn editor(&mut self) {
+        self.collapse();
+        self.agent.compact = false;
+        self.agent.standby = None;
+    }
+
+    pub fn engage(&mut self) {
+        if !matches!(
+            self.agent.state,
+            State::Idle | State::Done | State::Notice(_)
+        ) {
+            self.collapse();
+            self.warm();
+            return;
+        }
+        self.collapse();
+        // Snapshot the frontmost application before recognition begins.
+        if let Some(wake) = self.wake.clone() {
+            self.agent.control = Helper::start("--control", None, wake).ok();
+        }
+        let ready = self.agent.control.is_some() || (cfg!(test) && self.wake.is_none());
+        if !ready || self.listen_once().is_err() {
+            self.feedback("Voice is unavailable. Rebuild Cueglide.");
+            return;
+        }
+        self.agent.enter(State::Listening, 20_000);
+    }
+
+    pub fn approve(&mut self) {
+        if !matches!(self.agent.state, State::Review(_)) || self.expired() {
+            return;
+        }
+        self.stop();
+        self.agent.enter(State::Applying, 6000);
+        self.tell_control("confirm");
+    }
+
+    fn tell_control(&mut self, line: &str) {
+        #[cfg(test)]
+        if self.agent.control.is_none() {
+            self.agent.commands.push(line.to_string());
+            return;
+        }
+        if !self
+            .agent
+            .control
+            .as_mut()
+            .is_some_and(|h| h.write_line(line).is_ok())
+        {
+            self.feedback("The task ended. Try again.");
+        }
+    }
+
+    fn expired(&self) -> bool {
+        self.agent.until.is_some_and(|t| Instant::now() >= t)
+    }
+
+    pub fn voice_command(&mut self, raw: &str) {
+        if self.expired() {
+            self.collapse();
+            return;
+        }
+        let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = command(&text).to_lowercase();
+        if words.is_empty() {
+            return;
+        }
+        if matches!(
+            words.as_str(),
+            "stop" | "stop listening" | "cancel" | "never mind" | "nevermind"
+        ) {
+            self.collapse();
+            self.warm();
+            return;
+        }
+        if matches!(self.agent.state, State::Review(_)) {
+            if matches!(words.as_str(), "confirm" | "apply it" | "apply" | "do it") {
+                self.approve();
+            } else {
+                self.feedback("Cancelled. Start again to change your request.");
+            }
+            return;
+        }
+        if self.agent.state != State::Listening {
+            return;
+        }
+        match words.as_str() {
+            "actually" | "please" | "hey" | "um" | "uh" => return,
+            "show draft" | "open draft" | "show editor" | "start dictation" => {
+                self.editor();
+                if words == "start dictation" {
+                    self.toggle()
+                }
+                return;
+            }
+            "confirm" | "apply it" | "apply" | "do it" => {
+                self.feedback("Nothing is waiting for confirmation.");
+                return;
+            }
+            _ => {}
+        }
+        self.stop();
+        self.agent.enter(State::Thinking, 15_000);
+        self.tell_control(&text);
+        self.warm();
+    }
+
+    fn control_event(&mut self, event: Event) {
+        match event {
+            Event::Review(message) if self.agent.state == State::Thinking => {
+                self.agent.enter(State::Review(message), 20_000);
+                // Only audio captured *after* the proposal can approve it.
+                if self.listen_once().is_err() {
+                    self.feedback("Couldn’t start confirmation. Nothing applied.");
+                }
+            }
+            Event::Done if matches!(self.agent.state, State::Thinking | State::Applying) => {
+                self.collapse();
+                self.agent.enter(State::Done, 650);
+            }
+            Event::Error(message) => self.feedback(message),
+            _ => self.feedback("Unexpected task response."),
+        }
+    }
+
+    pub fn poll_companion(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if self.expired() {
+            if matches!(self.agent.state, State::Thinking | State::Applying) {
+                self.feedback("Timed out. Check the current app.");
+            } else {
+                self.collapse();
+                self.warm();
+            }
+            changed = true;
+        }
+        while let Some(event) = self
+            .agent
+            .control
+            .as_ref()
+            .and_then(|job| job.events.try_recv().ok())
+        {
+            self.control_event(event);
+            changed = true;
+        }
+        if let Some(deadline) = self.agent.until {
+            tx.wake_after(deadline.saturating_duration_since(Instant::now()));
+        }
+        let size = self.agent.size();
+        if self.agent.size != Some(size) {
+            self.agent.size = Some(size);
+            tx.resize_window_instant(size);
+            changed = true;
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    fn listener() -> Panel {
+        let mut s = Panel::default();
+        s.agent.compact = true;
+        s.agent.enter(State::Listening, 20_000);
+        s.mic = Mic::Listening;
+        s
+    }
+
+    fn phrase(s: &mut Panel, words: &str) {
+        s.speech(Event::Onset);
+        s.speech(Event::Final(words.to_owned()));
+    }
+
+    #[test]
+    fn exactly_one_final_phrase_per_turn() {
+        let mut s = listener();
+        s.speech(Event::Onset);
+        s.speech(Event::Partial("click submit".into()));
+        assert!(s.agent.commands.is_empty());
+        s.speech(Event::Final("scroll down".into()));
+        phrase(&mut s, "click submit");
+        assert_eq!(s.agent.commands, ["scroll down"]);
+        assert!(s.mic == Mic::Off);
+        assert_eq!(s.agent.state, State::Thinking);
+        assert!(s.draft.input.text.is_empty());
+        s.control_event(Event::Done);
+        assert_eq!(s.agent.state, State::Done);
+        assert_eq!(s.agent.size(), SMALL);
+    }
+
+    #[test]
+    fn confirmation_requires_a_new_turn_and_expires() {
+        for timeout in [false, true] {
+            let mut s = listener();
+            phrase(&mut s, "Click Send");
+            phrase(&mut s, "Confirm");
+            assert_eq!(s.agent.commands.len(), 1);
+            s.control_event(Event::Review("Click Send?".into()));
+            assert!(s.agent.size().0 > SMALL.0);
+            if timeout {
+                s.agent.until = Some(Instant::now() - Duration::from_secs(1));
+            }
+            phrase(&mut s, "Confirm.");
+            if timeout {
+                assert_eq!(s.agent.state, State::Idle);
+                assert_eq!(s.agent.commands, ["Click Send"]);
+            } else {
+                assert_eq!(s.agent.state, State::Applying);
+                s.approve();
+                assert_eq!(s.agent.commands, ["Click Send", "confirm"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_correction_never_approves_a_stale_target() {
+        for response in ["Cancel", "Actually no", "do it later", "don't confirm"] {
+            let mut s = listener();
+            phrase(&mut s, "click Start");
+            s.control_event(Event::Review("Click Start?".into()));
+            phrase(&mut s, response);
+            phrase(&mut s, "confirm");
+            assert_eq!(s.agent.commands, ["click Start"]);
+            assert!(s.mic == Mic::Off);
+        }
+    }
+
+    #[test]
+    fn click_starts_and_cancels_while_dragging_never_listens() {
+        let mut idle = Panel::default();
+        idle.agent.compact = true;
+        let mut rt = Runtime::new(
+            idle,
+            crate::ui::view,
+            SMALL,
+            Env {
+                scale: 1.,
+                system_dark: true,
+            },
+        );
+        rt.frame(0.);
+        assert!(rt.find("draft").is_none() && rt.find("apps").is_none());
+        let (x, y) = rt.find("logo").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 10., y + 2.);
+        rt.pointer_up(x + 10., y + 2.);
+        rt.frame(0.1);
+        assert_eq!(rt.state.agent.state, State::Idle);
+        assert!(rt.state.mic == Mic::Off);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert_eq!(rt.state.agent.state, State::Listening);
+        assert!(rt.state.mic == Mic::Listening);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.3);
+        assert_eq!(rt.state.agent.state, State::Idle);
+        assert_eq!(rt.state.agent.size(), SMALL);
+    }
+
+    #[test]
+    fn draft_stays_available_without_polluting_commands() {
+        let mut s = listener();
+        s.draft.dictate("Keep me.");
+        phrase(&mut s, "Show draft.");
+        assert_eq!(s.agent.size(), EDITOR);
+        s.collapse();
+        assert_eq!(s.agent.size(), SMALL);
+        assert_eq!(s.draft.input.text, "Keep me.");
+    }
+
+    #[test]
+    fn idle_timeout_drops_audio_without_executing() {
+        let mut s = listener();
+        s.agent.until = Some(Instant::now() - Duration::from_secs(1));
+        phrase(&mut s, "Open Calendar");
+        assert_eq!(s.agent.state, State::Idle);
+        assert!(s.agent.commands.is_empty());
+        assert!(s.mic == Mic::Off);
+    }
+
+    #[test]
+    #[ignore = "requires the speech model and generated audio fixtures"]
+    fn synthetic_voice_logo() {
+        let path = std::env::var_os("CUEGLIDE_TEST_HELPER")
+            .unwrap_or_else(|| "target/debug/cueglide-helper".into());
+        let run = |args: &[&str]| {
+            let result = std::process::Command::new(&path)
+                .args(args)
+                .env_remove("OPENAI_API_KEY")
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            String::from_utf8(result.stdout)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str::<Event>(l).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(run(&["--standby"]).as_slice(), [Event::Warm]));
+        for fixture in ["room", "noisy"] {
+            let mut s = listener();
+            for event in run(&[
+                "--command-file",
+                &format!("target/voice-fixtures/{fixture}.wav"),
+            ]) {
+                s.speech(event);
+            }
+            if fixture == "room" {
+                assert!(s.agent.commands.is_empty());
+            } else {
+                assert_eq!(s.agent.commands.len(), 1);
+                assert_eq!(
+                    command(&s.agent.commands[0]).to_lowercase(),
+                    "open calculator"
+                );
+            }
+        }
+
+        // Use separate speech streams on either side of the review.
+        // The test records requests instead of sending them to macOS.
+        for response in ["approve", "cancel"] {
+            let mut s = listener();
+            for event in run(&["--command-file", "target/voice-fixtures/click.aiff"]) {
+                s.speech(event);
+            }
+            assert_eq!(s.agent.commands.len(), 1);
+            assert_eq!(command(&s.agent.commands[0]).to_lowercase(), "click export");
+            s.control_event(Event::Review("Click Export?".into()));
+            for event in run(&[
+                "--command-file",
+                &format!("target/voice-fixtures/{response}.aiff"),
+            ]) {
+                s.speech(event);
+            }
+            if response == "approve" {
+                assert_eq!(s.agent.commands.get(1).map(String::as_str), Some("confirm"));
+                assert_eq!(s.agent.state, State::Applying);
+            } else {
+                assert_eq!(s.agent.commands.len(), 1);
+                assert_eq!(s.agent.state, State::Idle);
+            }
+        }
+    }
+}

@@ -12,6 +12,6 @@
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Dictate a draft or request a Mac app when you turn on the microphone. Speech is transcribed on this Mac.</string>
+    <string>Speak a command, confirm an action or dictate a draft when you turn on the microphone. Speech is transcribed on this Mac.</string>
 </dict>
 </plist>

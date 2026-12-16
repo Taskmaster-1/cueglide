@@ -139,6 +139,7 @@ enum Applications {
       emit("error", "This app changed. Reopen Apps to refresh.")
       return
     }
+    let activated: NSRunningApplication
     if action == "switch" || entry.running != nil {
       guard let app = entry.running, !app.isTerminated,
         app.bundleIdentifier == entry.label.identifier,
@@ -148,17 +149,44 @@ enum Applications {
         emit("error", "Couldn’t switch. Check that the app is still running.")
         return
       }
+      activated = app
     } else {
       do {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
-        _ = try await NSWorkspace.shared.openApplication(at: entry.url, configuration: config)
+        activated = try await NSWorkspace.shared.openApplication(
+          at: entry.url, configuration: config)
       } catch {
         emit("error", "macOS couldn’t open the selected app.")
         return
       }
     }
-    emit("done")
+    for _ in 0..<24 {
+      if NSWorkspace.shared.frontmostApplication == activated {
+        emit("done")
+        return
+      }
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    emit("error", "macOS didn’t confirm the app came to the front.")
+  }
+
+  static func command(_ request: Request) async throws {
+    let normalized = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
+    let name = normalized(request.value)
+    let matches = catalog().filter { app in
+      ([app.label.name] + app.label.aliases).contains { normalized($0) == name }
+    }
+    guard !matches.isEmpty else { throw TaskFailure("No exact app match. Say the full name.") }
+    guard matches.count == 1, let app = matches.first else {
+      throw TaskFailure("Several apps match. Use Apps to choose.")
+    }
+    let onlyRunning = request.intent == .activate
+    if onlyRunning && app.running == nil { throw TaskFailure("That app isn’t running.") }
+    if request.inferred {
+      try await Computer.review("\(onlyRunning ? "Switch to" : "Open") \(app.label.name)?")
+    }
+    await perform(onlyRunning ? "switch" : "open", on: app)
   }
 
   static func check() {

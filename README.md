@@ -1,73 +1,91 @@
-# Cueglide
+<p align="center">
+  <img src="docs/logo.png" width="54" alt="Cueglide's floating voice button">
+</p>
 
-Find a Mac app by voice or dictate a note while you work. Cueglide floats above your other windows and transcribes English on your Mac.
+<h1 align="center">Cueglide</h1>
+<p align="center"><strong>Click once. Say what to do. Watch it happen on your Mac.</strong></p>
 
-<img src="docs/voice-panel.png" width="570" alt="Cueglide showing a sample draft after replacing Friday with Monday, with controls to dictate, undo, copy and open in TextEdit.">
+Cueglide sits at the edge of your screen. Click the logo or press **Control + Option + Space**, then speak one English command. When the bars turn mint, the microphone is listening. Pause after your request. The logo shows dots while Cueglide works and a check when the action finishes.
 
-## Open or switch apps
+<p align="center">
+  <img src="docs/listening.png" width="54" alt="Mint bars show microphone activity">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/review.png" width="364" alt="A short confirmation asks whether to click Export">
+</p>
 
-Press **Control + Option + Space** while Cueglide is running to bring up **Apps** and start listening. You can also click **Apps** to search with the keyboard and choose **Speak** when you want the microphone.
+## Try it
 
-<img src="docs/apps-panel.png" width="570" alt="Cueglide showing Calculator’s macOS icon and a preview awaiting confirmation.">
-
-1. Say **“Open Calculator.”** Check the name and icon.
-2. Change your mind with **“Actually, open Calendar.”** Pause for the new preview.
-3. Say **“Open it”** or click **Open**. Cueglide stops listening before handing the request to macOS. **“Cancel”** or **Esc** returns to your draft.
-
-**“Switch to”** only selects a running app. A spoken request needs an exact name or an alternate name supplied by the app. The preview expires after 15 seconds. For partial names or multiple matches, type a few letters, use **↑** and **↓** to choose, then press **Return** in the search field. In the draft editor, “Open Calendar” is ordinary dictation.
-
-### How discovery works
-
-Each time you enter Apps, Cueglide asks macOS for the system, local and user Applications folders. It checks nested folders, skips hidden entries and package contents, and adds regular running apps from other locations. Reopen Apps after installing or quitting an app to refresh the list. An app stored elsewhere may need to be running to appear.
-
-The catalog and icons stay on your Mac. The native helper receives an operation and an index into its own list, rechecks the selected bundle and only then requests the launch or switch. The command never supplies a file, URL, shell script or draft to the target. **Open in TextEdit** is a separate action that explicitly passes your draft.
-
-## Try one correction
-
-Click **Dictate** or press **⇧⌘D** with the panel active. Allow microphone access the first time. Wait for **Listening** and pause between phrases.
-
-| Say | Watch for |
+| Say | What happens |
 | --- | --- |
-| “Let’s meet on Friday.” | A live caption settles into the draft. |
-| “Replace Friday with Monday.” | Only the day changes. |
-| “Undo that.” | Friday comes back. |
-| “Stop.” | The microphone switches off. |
+| “Open Calculator” | Opens an exact match from the apps on your Mac. |
+| “Switch to Calendar” | Brings the running app forward and checks that it became active. |
+| “Scroll down” | Sends a scroll to the center of the active window. |
+| “Click Export” | Finds a matching control in the window and asks before pressing it. |
+| “Choose New Tab” | Finds a named menu item in the active app and asks before choosing it. |
+| “Type see you tomorrow” | Previews the text to insert at the cursor or replace the selection. |
+| “Make this shorter” | Rewrites selected text locally and shows the proposed replacement. |
 
-Press **⌘↩** to open the text in a separate TextEdit document, or **⇧⌘C** to copy the whole draft. You can also type or paste text into the panel. The draft lives in memory until you quit. Save anything you want to keep in TextEdit.
+Clear app and scroll commands run immediately. Clicks, menu choices, edits and any action inferred by the local language model need confirmation. Review the target or wording, then say **“confirm”** or click **Confirm**. Say **“cancel”** to dismiss it. The review expires after 20 seconds.
 
-## Editing by voice
+Click the logo or use the shortcut again to stop listening. Actions already sent to macOS can’t be recalled. Drag the logo to move it. Right-click for the optional editor, app search and **Quit**.
 
-- **“Actually, let’s meet at noon.”** replaces the last dictated phrase. A manual edit clears that target.
-- **“Replace … with …”** changes a single whole word or phrase. If two passages match, include more surrounding words.
-- **“New paragraph”** and **“new line”** add line breaks. **“Undo”** and **“redo”** share the editor’s history.
-- **“Type stop”** writes the word instead of ending the session.
-- **“Open in TextEdit”** turns off the microphone for review. Click **Open in TextEdit** or press **⌘↩** to confirm.
+## What Cueglide can reach
 
-The **Stop** button finishes the current phrase. **Esc** immediately discards unfinished speech and keeps the completed draft. Hiding or closing the panel stops listening.
+- **Microphone** is requested when you start listening. The speech model loads in advance with the microphone off. Each command and confirmation gets its own audio stream.
+- **Accessibility** is needed for scrolling, controls and text in other apps. Enable Cueglide in **System Settings → Privacy & Security → Accessibility** for those actions. App discovery, switching and the built-in draft work without it.
+- **Apple Intelligence** handles less predictable phrasing and rewrites when the on-device model is available. Common commands work without it. This build handles one action per request.
+- **App support** depends on the app’s macOS Accessibility interface. Use an exact, unique name for a control. Focus a standard editable text field first for typing, or select a short passage for a rewrite. Protected fields are excluded. Some custom views, web content and menus expose too little information to act on.
+
+Cueglide checks the foreground app and window again before a click or edit. A changed control or selection cancels the request. After editing, it tries to read the replacement back. If the app can’t verify the edit, check the field before retrying. A scroll or button press can be accepted even if the visible page doesn’t change.
+
+<details>
+<summary><strong>Dictate and correct a draft</strong></summary>
+
+Right-click the logo or say **“show draft”**. Click **Dictate** or press **⇧⌘D** with the editor active. You can also say **“start dictation”** from the logo.
+
+<img src="docs/voice-panel.png" width="570" alt="A dictated note after replacing Friday with Monday">
+
+- Say “Let’s meet on Friday”, pause, then “Replace Friday with Monday”. Use “undo” or “redo” to step through edits.
+- “Actually, let’s meet at noon” replaces the last dictated phrase. A manual edit clears that target.
+- “New paragraph” and “new line” add line breaks. “Type stop” writes the word. “Stop” ends dictation.
+- **⇧⌘C** copies the whole draft. **⌘↩** opens a new TextEdit document. The draft stays in memory until you quit. Click **−** to return to the logo.
+
+</details>
+
+<details>
+<summary><strong>Find an app by typing</strong></summary>
+
+Right-click the logo and choose **Apps**. Type part of the name, use **↑** and **↓** to choose a match, then press **Return**. In this view, **Speak** lets you preview a request, correct it and say **“open it”**.
+
+<img src="docs/apps-panel.png" width="570" alt="Local app search showing Calculator and its macOS icon">
+
+Cueglide searches the system, local and user Applications folders, including nested folders, and adds regular running apps from other locations. Reopen **Apps** to refresh the list. The native helper rechecks the bundle before launching or switching. Spoken names come from the app and its aliases.
+
+</details>
 
 ## Build on macOS
 
-This is a development build for Apple Silicon and macOS 26 or later. Install full Xcode with the macOS 26 SDK, rustup and Python 3. Rust 1.99.1 is pinned. The first build fetches Rust dependencies and about 297 MB of speech assets. The build checks the SDK and model against pinned SHA-256 digests.
+This development build targets Apple Silicon and macOS 26 or later. Install full Xcode with the macOS 26 SDK, rustup and Python 3. Rust 1.99.1 is pinned. The first build downloads Rust dependencies and about 297 MB of speech assets. The SDK and speech model are verified against pinned SHA-256 digests.
 
-```sh
+~~~sh
 scripts/build-app
 open target/Cueglide.app
-```
+~~~
 
-## What runs locally
+## Local processing
 
-[Rune](https://github.com/anomalyco/rune) draws the panel. A Swift helper reads microphone audio only on request and streams it through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Rust applies a small set of editing commands to completed phrases. The meter follows audio levels. Partial captions never edit the draft.
+[Rune](https://github.com/anomalyco/rune) draws the floating control. A Swift helper streams audio through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Command audio passes through a high-pass filter for rumble and a soft gate for quiet background noise. Other voices can still be recognized. Only a completed phrase can trigger a task. The language model can propose a supported action, and the native helper resolves the target.
 
-The packaged app needs no API key, screen capture or Accessibility access. It keeps no recording or transcript history on disk. Copy writes to the system clipboard. Opening in TextEdit passes the draft to macOS as plain text through `open -e -f`. macOS may create a temporary file, and TextEdit manages the document from there. Cueglide does not read or modify existing TextEdit documents.
+The packaged app uses no API key or screen recording. It keeps no recording or transcript history on disk. Editing in another app uses Accessibility directly. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
 
 ## Check the build
 
-```sh
+~~~sh
 scripts/check
 scripts/build-app
 CUEGLIDE_TEST_HELPER=target/Cueglide.app/Contents/MacOS/cueglide-helper scripts/test-voice
-```
+~~~
 
-The checks cover Rust formatting, tests, Clippy, native app discovery, audio conversion and bundle signing. The voice script generates eight files with the macOS Samantha voice. It replays a draft correction, a change of app and a [chart edit](docs/studio.md). The app test reads the actual local catalog and disconnects the launcher before replay. Tests use no microphone, playback or API calls.
+The checks cover Rust formatting, tests, Clippy, native command routing, selection checks, app discovery, audio conversion and signing. The voice tests synthesize English speech to files and replay it without a microphone or external app actions. They include a command mixed with hum and hiss, noise alone, a draft correction, a change of app and a [chart edit](docs/studio.md).
 
-For a manual check, launch Cueglide and use the global shortcut from another app. Confirm that “Switch to” brings a running app forward, and that “Cancel” keeps the previous draft intact. The screenshots above were rendered from the packaged app with sample text and a local search.
+For a manual test, open a disposable document. Select a sentence, say “make this shorter” and review the proposal. Change the selection before confirming and verify that the original text stays intact. Repeat without changing the selection and verify the replacement.

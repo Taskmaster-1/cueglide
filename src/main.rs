@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod apps;
+mod companion;
 mod draft;
+mod logo;
 #[cfg(test)]
 mod tests;
 mod textedit;
@@ -26,10 +28,10 @@ enum Mic {
 
 #[derive(Default)]
 struct Panel {
+    agent: companion::Companion,
     draft: Draft,
     apps: Option<apps::Apps>,
     handle: Option<rune::AppHandle<Panel>>,
-    shortcut_unavailable: bool,
     mic: Mic,
     helper: Option<Helper>,
     wake: Option<Waker>,
@@ -117,6 +119,10 @@ impl Panel {
             }
             Event::Partial(text) if self.caption.is_some() => self.caption = Some(text),
             Event::Final(text) if self.caption.take().is_some() => {
+                if self.agent.compact {
+                    self.voice_command(&text);
+                    return;
+                }
                 if self.apps.is_some() {
                     self.app_phrase(&text);
                     return;
@@ -134,6 +140,7 @@ impl Panel {
                     _ => self.notice = self.draft.dictate(&text),
                 }
             }
+            Event::Error(message) if self.agent.compact => self.feedback(message),
             Event::Error(message) => {
                 self.stop();
                 self.error = message;
@@ -149,13 +156,14 @@ impl Panel {
         if let Some(handle) = &self.handle
             && !handle.take_shortcut_errors().is_empty()
         {
-            self.shortcut_unavailable = true;
+            self.feedback("Shortcut unavailable. Click the logo to speak.");
             changed = true;
         }
         while let Some(event) = self.helper.as_ref().and_then(|h| h.events.try_recv().ok()) {
             self.speech(event);
             changed = true;
         }
+        changed |= self.poll_companion(tx);
         if let Some(end) = self.finish_deadline {
             if now >= end {
                 self.stop();
@@ -221,8 +229,23 @@ impl Panel {
     }
 
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if event.key == Key::Escape {
-            self.back();
+        if event.is_command('q') {
+            tx.quit();
+        } else if event.key == Key::Escape {
+            if self.apps.is_some() {
+                self.back();
+            } else {
+                self.collapse();
+                self.warm();
+            }
+        } else if self.agent.compact {
+            if event.key == Key::Enter && matches!(self.agent.state, companion::State::Review(_)) {
+                self.approve();
+            } else if event.key == Key::Enter || event.is_command('d') && event.mods.shift {
+                self.engage();
+            } else {
+                return false;
+            }
         } else if let Some(apps) = &mut self.apps {
             match event.key {
                 Key::Up => apps.step(-1),
@@ -252,36 +275,81 @@ impl Panel {
 
 fn main() {
     let spec = AppSpec {
-        min_size: Some((510., 232.)),
+        min_size: Some(companion::SMALL),
         setup: Some(|s: &mut Panel, w| s.wake = Some(w)),
         poll: Some(Panel::poll),
         scenes: &[
             ("idle", |_| {}),
+            ("listening", |s| {
+                s.agent.state = companion::State::Listening;
+                s.mic = Mic::Listening;
+                s.levels[22..].copy_from_slice(&[12, 60, 84, 33, 20]);
+            }),
+            ("review", |s| {
+                s.agent.state =
+                    companion::State::Review("Click “Export” in the current app?".into());
+            }),
             ("draft", |s| {
+                s.agent.compact = false;
                 s.draft.dictate("Let's meet on Friday at the studio.");
                 s.draft
                     .dictate("I'll bring the prints and the new paper samples.");
                 s.notice = s.draft.dictate("Replace Friday with Monday.");
             }),
         ],
-        ..AppSpec::new("Cueglide", (570., 266.), Panel::default, ui::view)
+        ..AppSpec::new("Cueglide", companion::SMALL, Panel::default, ui::view)
     };
     let app = rune::App::new(spec)
-        .window_options(rune::WindowOptions::default().always_on_top(true))
-        .titlebar(rune::Titlebar::new(48.).traffic_lights(18., 17.))
-        .global_shortcut("ctrl+alt+space", Panel::shortcut)
-        .on_close(|s, _| s.back())
-        .on_quit(|s, _| s.back())
+        .accessory()
+        .window_options(
+            rune::WindowOptions::default()
+                .borderless(true)
+                .transparent(true)
+                .always_on_top(true)
+                .resizable(false)
+                .macos(|m| {
+                    m.nonactivating_panel(true)
+                        .accepts_first_mouse(true)
+                        .shadow(false)
+                        .collection_behavior(1 | (1 << 8))
+                }),
+        )
+        .resize_anchor(rune::ResizeAnchor::BottomRight)
+        .global_shortcut("ctrl+alt+space", |s, _| {
+            if let Some(handle) = &s.handle {
+                handle.show();
+            }
+            s.engage();
+        })
+        .on_close(|s, _| s.collapse())
+        .on_quit(|s, _| s.collapse())
         .on_visibility(|s, visible, _| {
             if !visible {
-                s.back()
+                s.collapse();
             }
         })
         .on_key_capture(Panel::key);
     let handle = app.handle();
-    app.init(move || Panel {
-        handle: Some(handle),
-        ..Panel::default()
+    let start = handle.clone();
+    app.init(move || {
+        let mut s = Panel {
+            handle: Some(handle),
+            ..Panel::default()
+        };
+        s.agent.compact = true;
+        s
+    })
+    .on_ready(move |_| {
+        start.place(
+            rune::DisplayTarget::Primary,
+            rune::OverlayPlacement::Edge {
+                edge: rune::ScreenEdge::Right,
+                margin: 22.,
+                align: rune::Align::Center,
+                inset: 0.,
+            },
+        );
+        start.update(|s, _| s.warm());
     })
     .run();
 }
