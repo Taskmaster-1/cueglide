@@ -83,18 +83,12 @@ fn header(s: &Panel) -> El {
             .child(label("←  Draft", 13., 520., SUB))
             .on_press(Panel::back)
     } else {
-        let shortcut = if s.shortcut_unavailable {
-            ""
-        } else {
-            "⌃⌥Space"
-        };
         button("apps", "Search Mac apps", true)
             .h(27.)
             .px(7.)
             .gap(5.)
             .child(icon(&GRID, 14.).color(c(ACCENT)))
             .child(label("Apps", 12.5, 540., TEXT))
-            .child(label(shortcut, 11., 480., SUB))
             .help("Find apps on this Mac")
             .on_press(Panel::show_apps)
     };
@@ -103,7 +97,31 @@ fn header(s: &Panel) -> El {
         .w_full()
         .center_y()
         .window_drag()
-        .child(el().w(124.))
+        .child(
+            row()
+                .w(124.)
+                .center_y()
+                .gap(4.)
+                .child(
+                    button("collapse", "Return to logo", true)
+                        .h(27.)
+                        .px(7.)
+                        .no_window_drag()
+                        .child(label("−", 18., 600., TEXT))
+                        .on_press(|s: &mut Panel| {
+                            s.collapse();
+                            s.warm()
+                        }),
+                )
+                .child(
+                    button("quit", "Quit Cueglide", true)
+                        .h(27.)
+                        .px(7.)
+                        .no_window_drag()
+                        .child(label("Quit", 12., 500., SUB))
+                        .on_press(|_: &mut Panel, tx: &mut rune::Tx| tx.quit()),
+                ),
+        )
         .child(space())
         .child(
             row()
@@ -385,6 +403,7 @@ fn apps_view(s: &Panel, apps: &Apps) -> El {
     col()
         .w_full()
         .h_full()
+        .radius(18.)
         .fill(c(BG))
         .px(20.)
         .child(header(s))
@@ -456,14 +475,19 @@ fn apps_view(s: &Panel, apps: &Apps) -> El {
 }
 
 pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
+    if s.agent.compact {
+        return crate::logo::view(s, cx.env().scale);
+    }
     if let Some(apps) = &s.apps {
-        return apps_view(s, apps);
+        return apps_view(s, apps).key("app-search");
     }
     let (_, height) = cx.window_size();
-    let editor_height = height - 166.;
+    let editor_height = (height - 166.).max(0.);
     col()
+        .key("editor")
         .w_full()
         .h_full()
+        .radius(18.)
         .fill(c(BG))
         .px(20.)
         .child(header(s))

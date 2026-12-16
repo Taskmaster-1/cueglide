@@ -229,20 +229,6 @@ impl Panel {
         self.clear_status();
     }
 
-    pub fn shortcut(&mut self, tx: &mut Tx) {
-        if let Some(handle) = &self.handle {
-            handle.open();
-        }
-        if self.apps.is_some() && self.mic != Mic::Off {
-            self.back();
-        } else if !self.apps.as_ref().is_some_and(|a| a.pending) {
-            self.show_apps(tx);
-            if self.apps.is_some() {
-                self.toggle()
-            }
-        }
-    }
-
     pub fn typed(&mut self) {
         self.caption = None;
         self.clear_status();
@@ -318,10 +304,8 @@ impl Panel {
                     }
                 }
                 Event::Done if apps.pending => {
-                    self.back();
-                    if let Some(handle) = &self.handle {
-                        handle.hide();
-                    }
+                    self.collapse();
+                    self.warm();
                     return true;
                 }
                 Event::Error(message) => {

@@ -138,24 +138,30 @@ struct Voice {
   static func main() async {
     let args = CommandLine.arguments
     guard let mode = args.dropFirst().first else { exit(2) }
+    if mode == "--control" {
+      await Computer.run()
+      return
+    }
     if mode == "--apps" {
       await Applications.run()
       return
     }
     if mode == "--self-test" {
       Resampler.check()
+      SpeechFilter.check()
       Applications.check()
+      Computer.check()
       #if STUDIO
-      Planner.check()
+        Planner.check()
       #endif
       emit("ok")
       return
     }
     #if STUDIO
-    if mode == "--plan" {
-      await Planner.run()
-      return
-    }
+      if mode == "--plan" {
+        await Planner.run()
+        return
+      }
     #endif
     let binary = URL(fileURLWithPath: args[0]).standardizedFileURL
     let base = binary.deletingLastPathComponent()
@@ -165,17 +171,33 @@ struct Voice {
       : base.deletingLastPathComponent().appendingPathComponent("moon/medium")
     do {
       let recognizer = try EnglishStream(
-        directory: resource, studio: mode == "--listen" || mode == "--file")
+        directory: resource, studio: mode == "--listen" || mode == "--file",
+        command: mode == "--standby" || mode == "--command-file")
       switch mode {
       case "--probe": emit("installed")
-      case "--file", "--draft-file":
+      case "--standby":
+        // Park the loaded model behind a pipe. Microphone access is
+        // requested only after an explicit user gesture sends "listen".
+        emit("warm")
+        guard readLine() == "listen" else { return }
+        try await listen(recognizer, dictation: true)
+      case "--file", "--draft-file", "--command-file":
         guard args.count >= 3 else { exit(2) }
+        var paths = args.dropFirst(2)
+        var frames: AVAudioFrameCount = 1024
+        if mode == "--command-file" && paths.first == "--frames" {
+          guard paths.count >= 3, let size = AVAudioFrameCount(args[3]),
+            (128...4096).contains(size)
+          else { exit(2) }
+          frames = size
+          paths = paths.dropFirst(2)
+        }
         emit("ready")
-        for path in args.dropFirst(2) {
-          try playFixture(path, into: recognizer)
+        for path in paths {
+          try playFixture(path, into: recognizer, frames: frames)
         }
         try recognizer.finish()
-        if mode == "--draft-file" { emit("done") }
+        if mode != "--file" { emit("done") }
       case "--listen", "--dictate": try await listen(recognizer, dictation: mode == "--dictate")
       default: exit(2)
       }

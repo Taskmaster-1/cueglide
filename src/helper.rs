@@ -18,6 +18,8 @@ pub struct Application {
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type", content = "text", rename_all = "lowercase")]
 pub enum Event {
+    Warm,
+    Review(String),
     Ready,
     Level(u8),
     Done,
