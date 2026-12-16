@@ -19,6 +19,7 @@ func observe<T>(
 }
 
 struct ComputerTask {
+  static let maxSteps = 12
   let steps: [Request]
 
   // Parse the entire utterance before touching an app. Once literal dictation
@@ -40,7 +41,7 @@ struct ComputerTask {
         continue
       }
       result.append(clause)
-      guard result.count < 5 else { throw TaskFailure("Try five steps or fewer.") }
+      guard result.count < maxSteps else { throw TaskFailure("Try \(maxSteps) steps or fewer.") }
       start = range.upperBound
     }
     result.append(String(text[start...]))

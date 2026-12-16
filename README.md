@@ -25,13 +25,24 @@ Try **“Open Notes and create a new note with Meeting agenda”**. Cueglide loo
 | “Do the same here” | Applies the most recent rewrite instruction to a new selection. |
 | “Actually, type Friday afternoon” | During review, cancels the pending request and starts a fresh one. |
 
-Click the logo for each follow-up. Edit context lasts up to **60 seconds** and clears on cancellation, failure or an unrelated command.
+By default, click the logo for each follow-up. Edit context lasts up to **60 seconds** and clears on cancellation, failure or an unrelated command.
+
+### Stay hands-free
+
+Click once, say **“keep listening”** and pause. When the mint ring appears, say your first request. Cueglide returns to listening after each successful task. Say **“actually, …”** to replace a request in progress or **“stop”** to end the session. You can also click the logo or use the shortcut to stop immediately. Speech recognition takes time and actions already sent to an app stay in place.
+
+The microphone stays available while Cueglide works in this mode. Each review starts a fresh audio stream, so wait for the review before saying “confirm”. A session closes after **12 seconds** waiting for a new request, a failed task or **two minutes** total. Repeating “keep listening” does not extend that two-minute limit.
+
+### Find something on screen
+
+- **“Point to New Card”** briefly outlines a matching accessible control. The outline lets clicks pass through and leaves the pointer in place.
+- **“Look on screen for Project Atlas”** is a separate, optional visual lookup. It needs macOS Screen Recording access and asks before reading one image of the active window. Apple Vision checks for a unique, exact English text line on this Mac. Recognized text stays out of the planner and lookup never clicks the match. The feature stops if the window changes or it cannot isolate a single window.
 
 ## Name the steps yourself
 
 Try **“Focus Search then type summer holidays”** in an app with a field named Search. Cueglide finds the field, checks it has focus, and shows the proposed text. Say **“confirm”** to insert it. The text stays in the field for you to review or submit.
 
-Say up to five steps in one phrase, using **“then”** between steps. For example, **“Switch to Calendar then scroll down”** brings a running app forward and scrolls its active window. Use a name that matches what your Mac shows. Typing and rewriting finish the sequence. Everything after **“type”** is literal text, including words like **“then click”**.
+Say up to twelve steps in one phrase, using **“then”** between steps. For example, **“Switch to Calendar then scroll down”** brings a running app forward and scrolls its active window. Use a name that matches what your Mac shows. Typing and rewriting finish the sequence. Everything after **“type”** is literal text, including words like **“then click”**.
 
 | Say | What happens |
 | --- | --- |
@@ -52,16 +63,16 @@ Click the logo or use the shortcut again to stop a task. Actions already sent to
 
 ## What Cueglide can reach
 
-- **Microphone** is requested when you start listening. The speech model loads in advance with the microphone off. Each command and confirmation gets its own audio stream.
+- **Microphone** is requested when you start listening. The speech model loads in advance with the microphone off. Single-command mode closes the microphone while working. Hands-free mode also listens for interruptions.
 - **Accessibility** is needed for scrolling, controls and text in other apps. Enable Cueglide in **System Settings → Privacy & Security → Accessibility** for those actions. App discovery, switching and the built-in draft work without it.
 - **Apple Intelligence** handles less predictable phrasing and rewrites when the on-device model is available. Common commands work without it.
 - **App support** depends on the app’s macOS Accessibility interface. Use an exact, unique name for a control. Focus a standard editable text field first for typing, or select a short passage for a rewrite. Protected fields are excluded. Some custom views, web content and menus expose too little information to act on.
 
 ### How a task proceeds
 
-Cueglide inspects the foreground window through macOS Accessibility, without screenshots. Direct commands and exact creation or search matches skip model generation. App switching uses the live process list. The helper caches installed app paths for 15 seconds and rechecks the bundle before activation.
+Ordinary actions use macOS Accessibility and require no screen capture. Direct commands and exact creation or search matches skip model generation. App switching uses the live process list. The helper caches installed app paths for 15 seconds and rechecks the bundle before activation.
 
-For open-ended tasks, start with **“Help me…”**. The on-device planner considers up to 32 controls at a time, using their labels, roles and states. It can request a menu inspection, wait briefly, or propose a single action. Cueglide validates the control against the current window. Text for a planned insertion must occur in your request. The planner receives no document body or text field values. Each new decision uses a fresh observation. A task has a five-step budget including any initial app switch. The model can misunderstand a goal or finish early, so check the proposed action and result.
+For open-ended tasks, start with **“Help me…”**. The on-device planner considers up to 32 controls at a time, using their labels, roles and states. It can request a menu inspection, wait briefly, or propose a single action. Cueglide validates the control against the current window. Text for a planned insertion must occur in your request. The planner receives no document body or text field values. Each new decision uses a fresh observation. A task has a twelve-step budget including any initial app switch. On crowded screens, matching labels and the focused field get priority. If a decision stalls while the interface loads, Cueglide can inspect again and reconsider when the available controls change. The planner permits up to four verified scrolls in one direction and stops if it tries to reverse direction. The model can misunderstand a goal or finish early, so check the proposed action and result.
 
 Each step checks its result before continuing. After a click, Cueglide looks for a changed button state, window, window title or newly focused field. Those are signs that the app responded. They cannot prove a downstream operation finished. An edit gets read back. A scroll needs an observable vertical scrollbar. On a slow interface, Cueglide checks again briefly and never repeats the action automatically.
 
@@ -107,7 +118,7 @@ open target/Cueglide.app
 
 [Rune](https://github.com/anomalyco/rune) draws the floating control. A Swift helper streams audio through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Command audio passes through a high-pass filter for rumble and a soft gate for quiet background noise. Other voices can still be recognized. Only a completed phrase can trigger a task. The language model can propose a supported action, and the native helper resolves the target.
 
-The packaged app uses no API key or screen recording. It keeps no recording or transcript history on disk. Native text edits use Accessibility directly. A successful turn can keep a helper idle for up to one minute with the microphone off. Follow-ups use a field and window reference, a range, a character count, a digest of the verified text and the last rewrite instruction. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
+The packaged app uses no API key. Only an explicit visual lookup can capture the current window. Cueglide keeps no screen image, audio recording or transcript history on disk. Native text edits use Accessibility directly. A successful turn can keep a helper idle for up to one minute with the microphone off. Follow-ups use a field and window reference, a range, a character count, a digest of the verified text and the last rewrite instruction. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
 
 ## Check the build
 
@@ -117,7 +128,7 @@ scripts/build-app
 CUEGLIDE_TEST_HELPER=target/Cueglide.app/Contents/MacOS/cueglide-helper scripts/test-voice
 ~~~
 
-The checks cover Rust formatting, tests, Clippy, native command routing, selection checks, app discovery, audio conversion and signing. The native task tests use a simulated app to check delayed controls, changed selections, ambiguous labels, checkbox state and unverified clicks. The voice tests synthesize English speech to files and replay it without a microphone or external app actions. They include a two-step request and confirmation, a command mixed with hum and hiss, noise alone, a draft correction, a change of app and a [chart edit](docs/studio.md).
+The checks cover Rust formatting, tests, Clippy, native command routing, selection checks, app discovery, audio conversion and signing. The native task tests use a simulated app to check delayed controls, changed selections, ambiguous labels, checkbox state and unverified clicks. The voice tests synthesize English speech to files and replay it without a microphone or external app actions. They include a hands-free session with a spoken interruption, a two-step request and confirmation, a command mixed with hum and hiss, noise alone, a draft correction, a change of app and a [chart edit](docs/studio.md).
 
 ### Live checks on a development Mac
 
@@ -126,10 +137,11 @@ Build the app first and allow Accessibility. These opt-in tests bring temporary 
 ~~~sh
 scripts/test-desktop
 scripts/test-desktop --model
+scripts/test-desktop --vision
 scripts/test-desktop --typing
 ~~~
 
-The first run switches between two temporary apps, scrolls, changes a checkbox and fills Search. It feeds synthesized speech through the packaged recognizer and replaces a button during review. It checks for fresh approval, one created card and the exact dictated text. The model run requires Apple Intelligence and checks the live planner and both rewrite follow-ups. Results can vary with model and OS versions. The typing run measures verified native field edits at 15 and 60 seconds.
+The first run switches between two temporary apps, scrolls, changes a checkbox and fills Search. It feeds synthesized speech through the packaged recognizer and replaces a button during review. It checks for fresh approval, one created card and the exact dictated text. The model run requires Apple Intelligence and checks the live planner and both rewrite follow-ups. Results can vary with model and OS versions. The vision run checks exact recognition and coordinate mapping on a generated image, then tries the temporary test window only if Screen Recording access is already available. The typing run measures verified native field edits at 15 and 60 seconds.
 
 The browser test uses Node.js and Playwright Core only to host and inspect a local page in an isolated offline Chromium window. The built Cueglide helper sends the characters. The timed run measures accepted characters in the first 15 seconds and verifies the full passage.
 

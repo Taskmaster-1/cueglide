@@ -20,8 +20,12 @@ fn mark(s: &Panel, scale: f32) -> El {
     let (tint, help) = match s.agent.state {
         State::Idle => ("#C5B7FF", "Click to speak · Right-click for your draft"),
         State::Listening if s.mic == Mic::Starting => ("#FAE6AB", "Starting · Click to cancel"),
+        State::Listening if s.agent.live() => ("#87F4CF", "Hands-free · Say stop to finish"),
         State::Listening => ("#87F4CF", "Listening · Click to cancel"),
         State::Review(_) => ("#FBE1A1", "Say confirm or cancel"),
+        State::Thinking | State::Applying if s.agent.live() => {
+            ("#EDDBFF", "Working · Say stop or actually to interrupt")
+        }
         State::Thinking | State::Applying => ("#EDDBFF", "Working · Click to stop waiting"),
         State::Done => ("#87F4CF", "Done"),
         State::Notice(_) => ("#F9B8A4", "Click to try again"),
@@ -59,7 +63,9 @@ fn mark(s: &Panel, scale: f32) -> El {
         .hover(c("#282636"))
         .border(
             1.4,
-            c(if s.mic == Mic::Listening {
+            c(if s.agent.live() && s.mic == Mic::Listening {
+                "#87F4CF"
+            } else if s.mic == Mic::Listening {
                 tint
             } else {
                 "#4A4659"

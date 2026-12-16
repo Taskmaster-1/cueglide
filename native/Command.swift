@@ -6,7 +6,7 @@ import FoundationModels
 @Generable
 enum Intent {
   case open, activate, scrollDown, scrollUp, click, menu, focus, check, uncheck, insert, rewrite,
-    goal, unsupported
+    goal, locate, visualLookup, unsupported
 }
 
 @Generable
@@ -55,6 +55,7 @@ struct Request {
       return Request(intent: .scrollUp, value: "")
     }
     let patterns: [(String, Intent)] = [
+      ("point to ", .locate), ("where is ", .locate), ("look on screen for ", .visualLookup),
       ("switch to ", .activate), ("bring up ", .open), ("pull up ", .open),
       ("open ", .open), ("launch ", .open), ("click on ", .click), ("click ", .click),
       ("focus on ", .focus), ("focus ", .focus), ("put my cursor in ", .focus),
@@ -102,6 +103,9 @@ enum LocalModel {
       guard !value.isEmpty, text.localizedCaseInsensitiveContains(value) else {
         throw TaskFailure("Say the name or text explicitly.")
       }
+    case .locate, .visualLookup:
+      // No model output may authorize capturing the active window.
+      throw TaskFailure("Say “point to” followed by the control name.")
     case .goal: return Request(intent: .goal, value: text, inferred: true)
     case .rewrite: return Request(intent: .rewrite, value: text, inferred: true)
     default: break
@@ -230,7 +234,8 @@ enum Computer {
         context = surface
         if request.intent == .goal {
           try await surface.pursueLive(
-            request.value, limit: 6 - plan.steps.count, advance: advance, review: review)
+            request.value, limit: ComputerTask.maxSteps + 1 - plan.steps.count, advance: advance,
+            review: review)
           return
         }
         if !repeated && plan.steps.count == 1 && request.intent == .rewrite {
@@ -243,6 +248,8 @@ enum Computer {
   }
 
   static func check() {
+    precondition(Request.direct("Look on screen for Project Name")?.intent == .visualLookup)
+    precondition(Request.direct("Where is Search?")?.intent == .locate)
     precondition(Request.direct("Please open My Editor.")?.value == "My Editor")
     precondition(Request.direct("Can you scroll down?")?.intent == .scrollDown)
     precondition(Request.direct("Click on Save.")?.value == "Save")

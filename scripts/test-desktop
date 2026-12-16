@@ -58,7 +58,7 @@ def run(helper, target, phrase, approvals=(), switch=True, swap=False):
     print("begin", file=helper.stdin, flush=True)
     start = time.perf_counter()
     reviews = []
-    for _ in range(12):
+    for _ in range(26):
         event = exchange(helper, msg)
         if event["type"] == "done":
             if len(reviews) != len(approvals):
@@ -89,6 +89,7 @@ def test_typing():
                     "native/Command.swift", "native/Access.swift", "native/WebTyping.swift",
                     "native/ComputerTask.swift", "native/Applications.swift", "native/FocusedWindow.swift",
                     "native/Goal.swift", "native/GoalLoop.swift", "native/LivePlanner.swift",
+                    "native/WindowText.swift", "native/Locate.swift",
                     "-o", runner], check=True)
     with window("--typing") as (name, fixture):
         subprocess.run([runner, str(fixture.pid), name], check=True, timeout=75)
@@ -136,8 +137,9 @@ def test_desktop(model):
             else:
                 run(helper, primary, "check Spelling", ["Spelling"])
             assert not exchange(secondary[1], "state")["active"]
+            run(helper, primary, "point to New Card")
             run(helper, primary, "search for summer holidays", ["summer holidays"])
-            run(helper, primary, "scroll down")
+            run(helper, primary, "scroll down then scroll up then scroll down then scroll up then scroll down then focus Search")
             body = "Meeting agenda"
             if model:
                 run(helper, primary, "help me make a new card and put Meeting agenda in the Body field",
@@ -153,6 +155,9 @@ def test_desktop(model):
             print(state)
             assert state == dict(cards=1, body=body, search="summer holidays",
                                  checked=True, scrolled=True, active=True)
+            # Confirm the overlay left the helper able to change apps.
+            run(helper, secondary, "focus Search")
+            assert exchange(secondary[1], "state")["active"]
             if model:
                 context(helper, secondary)
         finally:
@@ -161,5 +166,24 @@ def test_desktop(model):
 
 if sys.argv[1:] == ["--typing"]:
     test_typing()
+elif sys.argv[1:] == ["--vision"]:
+    reader = root / "read-label"
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", "native/WindowText.swift",
+                    "tests/desktop/ReadLabel.swift", "-o", reader], check=True)
+    subprocess.run([reader], check=True, timeout=25)
+    # Exercise the packaged window-only capture if the Mac already permits
+    # it. Never ask for OS permission or approve a different window.
+    with window() as target, subprocess.Popen([binary, "--session"], text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
+        try:
+            run(helper, target, "look on screen for New Card",
+                [f"active {target[0]} window to locate “New Card”"])
+        except RuntimeError as error:
+            event = error.args[0]
+            if not isinstance(event, dict) or "needs Screen Recording access" not in event.get("text", ""):
+                raise
+            print("Window capture unavailable. Verified the permission check stopped lookup.")
+        finally:
+            helper.stdin.close()
 else:
     test_desktop(sys.argv[1:] == ["--model"])
