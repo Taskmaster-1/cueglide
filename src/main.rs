@@ -116,8 +116,18 @@ impl Panel {
             Event::Onset => {
                 self.clear_status();
                 self.caption = Some(String::new());
+                if self.agent.compact {
+                    self.command_onset();
+                }
             }
-            Event::Partial(text) if self.caption.is_some() => self.caption = Some(text),
+            Event::Partial(text) if self.caption.is_some() => {
+                if self.agent.compact {
+                    self.voice_partial(&text);
+                }
+                if self.caption.is_some() {
+                    self.caption = Some(text);
+                }
+            }
             Event::Final(text) if self.caption.take().is_some() => {
                 if self.agent.compact {
                     self.voice_command(&text);

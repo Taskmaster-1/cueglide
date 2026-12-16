@@ -55,7 +55,7 @@ extension LocalModel {
         Use enter on an empty text field to focus and fill it with text explicitly dictated by the user.
         Use focus only if the user wants the cursor there. Use inspectMenus to look for a missing command.
         Stop for unrelated requests, negations, uncertainty, or missing information. Never invent content.
-        A verified action in history has already happened. Never repeat it. Return done if the verified
+        A verified action in history has already happened. Only repeat a scroll if further movement is needed. Return done if the verified
         actions and current controls satisfy the entire goal. If blocked return stop.
         """)
     let encoder = JSONEncoder()
@@ -97,11 +97,38 @@ extension FocusedWindow {
     else { throw Replaced() }
   }
 
+  // Bring relevant labels into the bounded model input even in a crowded
+  // window. Keep the app's original order among equally relevant controls.
+  static func shortlist(_ items: [Control], goal: String, focus: AXUIElement?) -> [Control] {
+    guard items.count > 32 else { return items }
+    let words = Set(Goal.key(goal).components(separatedBy: " ").filter { $0.count > 1 })
+    return items.map { item in
+      let label = Set(Goal.key(item.label).components(separatedBy: " "))
+      let score = 2 * label.intersection(words).count + (item.node == focus ? 1 : 0)
+      return (score, item)
+    }.sorted { $0.0 > $1.0 }.prefix(32).map { $0.1 }
+  }
+
+  private func snapshot(_ goal: String, menu: Bool) throws -> ([Control], [VisibleControl]) {
+    let focus = focused
+    let available = try controls(menu: menu).filter {
+      ($0.isField || !$0.label.isEmpty) && $0.label.utf8.count <= 96
+        && $0.label.rangeOfCharacter(from: .controlCharacters.union(.illegalCharacters)) == nil
+    }
+    let items = Self.shortlist(available, goal: goal, focus: focus)
+    return (
+      items,
+      items.enumerated().map {
+        describe($0.element, id: $0.offset + 1, focus: focus)
+      }
+    )
+  }
+
   func pursueLive(
     _ goal: String, limit: Int, advance: () async throws -> Void,
     review: Review, decide: NextStep = LocalModel.next
   ) async throws {
-    guard (1...5).contains(limit), (1...800).contains(goal.count) else {
+    guard (1...ComputerTask.maxSteps).contains(limit), (1...800).contains(goal.count) else {
       throw TaskFailure("Try a shorter goal.")
     }
     var history: [String] = []
@@ -110,22 +137,28 @@ extension FocusedWindow {
     var inspectedMenus = false
     var waits = 0
     var attempts = 0
+    var recovered = false
+    var scrolls: [LiveAction] = []
     for _ in 0..<(limit + 5) {
       try Task.checkCancellation()
       try checkFocus()
-      let focus = focused
-      let candidates = try controls(menu: menu).filter {
-        ($0.isField || !$0.label.isEmpty) && $0.label.utf8.count <= 96
-          && $0.label.rangeOfCharacter(from: .controlCharacters.union(.illegalCharacters)) == nil
-      }
-      let visible = candidates.prefix(32).enumerated().map {
-        describe($0.element, id: $0.offset + 1, focus: focus)
-      }
+      let (candidates, visible) = try snapshot(goal, menu: menu)
       let step = try await decide(goal, visible, history)
       try Task.checkCancellation()
       try checkFocus()
       if step.action == .done && !history.isEmpty { return }
       guard attempts < limit else { throw TaskFailure("Step limit reached. Check the app.") }
+      // A loading view can be empty by the time a decision arrives.
+      // Only retry the decision if a read-only rescan shows real change.
+      if step.action == .stop && !recovered {
+        recovered = true
+        try await observe("No clear next step. Try naming a control.", timeout: 0.65) {
+          () -> Void? in
+          let (_, current) = try snapshot(goal, menu: menu)
+          return current != visible ? () : nil
+        }
+        continue
+      }
       if step.action == .inspectMenus && !inspectedMenus {
         menu = true
         inspectedMenus = true
@@ -140,7 +173,14 @@ extension FocusedWindow {
       var target: Control?
       var observed: VisibleControl?
       var summary = String(describing: step.action)
-      if step.action == .scrollDown || step.action == .scrollUp {
+      let scrolling = step.action == .scrollDown || step.action == .scrollUp
+      if scrolling {
+        // The previous page movement has been verified by the scrollbar.
+        // Permit bounded progress, but reject oscillation.
+        guard scrolls.count < 4, scrolls.allSatisfy({ $0 == step.action }) else {
+          throw TaskFailure("Scrolling stopped. Try naming a visible control.")
+        }
+        scrolls.append(step.action)
         request = Request(
           intent: step.action == .scrollDown ? .scrollDown : .scrollUp,
           value: "", inferred: true)
@@ -172,7 +212,7 @@ extension FocusedWindow {
         request = Request(
           intent: intent, value: intent == .insert ? step.text : item.label, inferred: true)
       }
-      guard !history.contains(summary) else {
+      guard scrolling || !history.contains(summary) else {
         throw TaskFailure("Already tried that action. Task stopped.")
       }
       attempts += 1

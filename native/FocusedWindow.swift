@@ -469,6 +469,7 @@ final class FocusedWindow {
     case .click, .menu, .focus, .check, .uncheck:
       try await namedAction(request, review: review)
     case .scrollDown, .scrollUp: try await scroll(request, review: review)
+    case .locate, .visualLookup: try await locate(request, review: review)
     case .insert, .rewrite: try await edit(request, review: review)
     default: throw TaskFailure("Unsupported operation.")
     }

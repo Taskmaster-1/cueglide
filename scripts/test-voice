@@ -12,6 +12,7 @@ say -v Samantha -o target/voice-fixtures/calendar.aiff "Actually, open Calendar.
 say -v Samantha -o target/voice-fixtures/confirm.aiff "Open it."
 say -v Samantha -o target/voice-fixtures/draft.aiff "Let's meet on Friday."
 say -v Samantha -o target/voice-fixtures/change.aiff "Replace Friday with Monday."
+say -v Samantha -o target/voice-fixtures/live.aiff "Keep listening."
 say -v Samantha -o target/voice-fixtures/click.aiff "Click Export."
 say -v Samantha -o target/voice-fixtures/task.aiff "Focus search then type summer holidays."
 say -v Samantha -o target/voice-fixtures/approve.aiff "Confirm."

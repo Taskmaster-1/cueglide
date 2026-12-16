@@ -149,14 +149,17 @@ enum Applications {
       throw TaskFailure("This app changed. Reopen Apps to refresh.")
     }
     let activated: NSRunningApplication
+    let initial = NSWorkspace.shared.frontmostApplication
     if action == "switch" || entry.running != nil {
       guard let app = entry.running, !app.isTerminated,
         app.bundleIdentifier == entry.label.identifier,
-        app.bundleURL?.resolvingSymlinksInPath().path == entry.url.path,
-        NSWorkspace.shared.frontmostApplication == app || app.activate(options: [])
+        app.bundleURL?.resolvingSymlinksInPath().path == entry.url.path
       else {
         throw TaskFailure("Couldn’t switch. Check that the app is still running.")
       }
+      // Activation is asynchronous. Send one request, then rely on the
+      // observed foreground identity even during an in-flight transition.
+      if NSWorkspace.shared.frontmostApplication != app { _ = app.activate(options: []) }
       activated = app
     } else {
       do {
@@ -168,11 +171,19 @@ enum Applications {
         throw TaskFailure("macOS couldn’t open the selected app.")
       }
     }
+    var observed = initial == activated
     return try await observe("macOS didn’t confirm the app came to the front.") {
       guard !activated.isTerminated, activated.bundleIdentifier == entry.label.identifier,
         activated.bundleURL?.resolvingSymlinksInPath().path == entry.url.path
       else { throw TaskFailure("The app changed during launch.") }
-      return NSWorkspace.shared.frontmostApplication == activated ? activated : nil
+      guard NSWorkspace.shared.frontmostApplication == activated, activated.isActive else {
+        observed = false
+        return nil
+      }
+      // Confirm focus again on the next poll after an actual switch.
+      if observed { return activated }
+      observed = true
+      return nil
     }
   }
 

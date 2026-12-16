@@ -256,17 +256,82 @@ enum ComputerTests {
     }
   }
 
+  private static func recovery() async throws {
+    let app = SampleApp()
+    app.hiddenReads = 1
+    app.selected = ""
+    app.position = 0.1
+    app.showFieldAfterPress = true
+    let surface = try FocusedWindow(access: app)
+    let items =
+      (0..<50).map {
+        FocusedWindow.Control(node: app.button, role: kAXButtonRole, label: "Option \($0)")
+      } + [FocusedWindow.Control(node: app.checkbox, role: kAXCheckBoxRole, label: "Spelling")]
+    let relevant = FocusedWindow.shortlist(items, goal: "Enable spelling", focus: nil)
+    precondition(relevant.count == 32 && relevant.first?.node == app.checkbox)
+
+    var observations = 0
+    try await surface.pursueLive(
+      "Find red shoes", limit: ComputerTask.maxSteps,
+      advance: {}, review: { app.reviews.append($0) }
+    ) { _, items, history in
+      observations += 1
+      if items.isEmpty {
+        return LiveStep(action: .stop, id: 0, text: "", finalAction: false)
+      }
+      let action: LiveAction
+      let label: String
+      switch history.count {
+      case 0...2:
+        action = .scrollDown
+        label = ""
+      case 3:
+        action = .press
+        label = "Options"
+      case 4:
+        action = .check
+        label = "Spelling"
+      case 5:
+        action = .focus
+        label = "Search"
+      default:
+        action = .enter
+        label = "Search"
+      }
+      return LiveStep(
+        action: action, id: items.first { $0.label == label }?.id ?? 0,
+        text: action == .enter ? "red shoes" : "", finalAction: action == .enter)
+    }
+    precondition(observations == 8 && app.replacement == "red shoes")
+    precondition(app.actions == ["scroll", "scroll", "scroll", "press", "toggle", "focus", "edit"])
+
+    let stalled = SampleApp()
+    try await expectFailure("Scrolling stopped") {
+      try await FocusedWindow(access: stalled).pursueLive(
+        "Find a control", limit: 8,
+        advance: {}, review: { stalled.reviews.append($0) }
+      ) { _, _, history in
+        LiveStep(
+          action: history.isEmpty ? .scrollDown : .scrollUp, id: 0, text: "", finalAction: false)
+      }
+    }
+    precondition(stalled.actions == ["scroll"] && stalled.reviews.count == 1)
+  }
+
   static func run() async throws {
     try await goals()
+    try await recovery()
     let plan = try await ComputerTask.parse(
       "Open Maps and Routes, then focus Search and type bread and cheese then click Go")
     precondition(plan.steps.map(\.intent) == [.open, .focus, .insert])
     precondition(plan.steps.first?.value == "Maps and Routes")
     precondition(plan.steps.last?.value == "bread and cheese then click Go")
-    try await expectFailure("five steps") {
-      _ = try await ComputerTask.parse(
-        "scroll down then scroll up then scroll down then scroll up then scroll down then scroll up"
-      )
+    let longest = Array(repeating: "scroll down", count: ComputerTask.maxSteps).joined(
+      separator: " then ")
+    let full = try await ComputerTask.parse(longest)
+    precondition(full.steps.count == 12)
+    try await expectFailure("12 steps") {
+      _ = try await ComputerTask.parse(longest + " then scroll down")
     }
 
     let app = SampleApp()

@@ -4,6 +4,11 @@ use crate::{Event, Helper, Mic, Panel, command};
 use rune::Tx;
 use std::time::{Duration, Instant};
 
+// The helper also checks this budget before it starts a task.
+const MAX_STEPS: u8 = 12;
+const FOLLOW_UP_MS: u64 = 12_000;
+const LIVE_LIMIT: Duration = Duration::from_secs(120);
+
 pub const SMALL: (f32, f32) = (54., 54.);
 pub const EDITOR: (f32, f32) = (570., 266.);
 
@@ -27,6 +32,9 @@ pub struct Companion {
     control: Option<Helper>,
     parked: Option<(Helper, Instant)>,
     advances: u8,
+    live_until: Option<Instant>,
+    needs_begin: bool,
+    correcting: bool,
     until: Option<Instant>,
     size: Option<(f32, f32)>,
     #[cfg(test)]
@@ -46,16 +54,21 @@ impl Companion {
         }
     }
 
+    pub fn live(&self) -> bool {
+        self.live_until.is_some()
+    }
+
     fn enter(&mut self, state: State, millis: u64) {
         self.state = state;
-        self.until = Some(Instant::now() + Duration::from_millis(millis));
+        let expiry = Instant::now() + Duration::from_millis(millis);
+        self.until = Some(self.live_until.map_or(expiry, |end| end.min(expiry)));
     }
 }
 
 impl Panel {
     pub fn warm(&mut self) {
         if self.agent.standby.is_none()
-            && self.helper.is_none()
+            && (self.helper.is_none() || self.agent.live())
             && let Some(wake) = self.wake.clone()
         {
             self.agent.standby = Helper::start("--standby", None, wake).ok();
@@ -82,6 +95,9 @@ impl Panel {
         self.agent.control = None;
         self.agent.parked = None;
         self.agent.advances = 0;
+        self.agent.live_until = None;
+        self.agent.needs_begin = false;
+        self.agent.correcting = false;
         self.agent.state = State::Idle;
         self.agent.until = None;
     }
@@ -138,7 +154,9 @@ impl Panel {
         if !matches!(self.agent.state, State::Review(_)) || self.expired() {
             return;
         }
-        self.stop();
+        if !self.agent.live() {
+            self.stop();
+        }
         self.agent.enter(State::Applying, 6000);
         self.tell_control("confirm");
         self.warm();
@@ -164,6 +182,77 @@ impl Panel {
         self.agent.until.is_some_and(|t| Instant::now() >= t)
     }
 
+    pub fn command_onset(&mut self) {
+        // Bind a hands-free follow-up to the app active when speech starts,
+        // which may differ from the app at the end of the preceding task.
+        if self.expired() {
+            return;
+        }
+        if self.agent.live() && self.agent.state == State::Listening {
+            self.agent.enter(State::Listening, 20_000);
+        }
+        if self.agent.needs_begin {
+            self.agent.needs_begin = false;
+            self.tell_control("begin");
+        }
+    }
+
+    fn interrupt(&mut self) {
+        self.agent.control = None;
+        self.agent.advances = 0;
+        self.agent.correcting = true;
+        self.agent.enter(State::Listening, FOLLOW_UP_MS);
+    }
+
+    pub fn voice_partial(&mut self, raw: &str) {
+        if !self.agent.live() {
+            return;
+        }
+        let words = command(raw).to_lowercase();
+        if matches!(words.as_str(), "stop" | "stop listening" | "cancel") {
+            self.collapse();
+            self.warm();
+        } else if matches!(
+            self.agent.state,
+            State::Thinking | State::Applying | State::Review(_)
+        ) && words
+            .split_whitespace()
+            .next()
+            .is_some_and(|first| matches!(first.trim_end_matches(','), "actually" | "instead"))
+        {
+            // A partial can revoke work, never start or approve it.
+            self.interrupt();
+        }
+    }
+
+    fn replace_task(&mut self, replacement: &str) {
+        if self.agent.live() {
+            self.interrupt();
+            self.agent.correcting = false;
+        } else {
+            self.collapse();
+        }
+        if self.start_control(None) {
+            self.agent.enter(State::Thinking, 15_000);
+            self.tell_control(replacement);
+            self.warm();
+        } else {
+            self.feedback("Couldn’t start a new task.");
+        }
+    }
+
+    fn follow_up(&mut self) {
+        // A new stream stops the tail of a previous phrase from becoming
+        // a command after the active job finishes.
+        self.stop();
+        self.agent.advances = 0;
+        self.agent.needs_begin = true;
+        self.agent.enter(State::Listening, FOLLOW_UP_MS);
+        if self.listen_once().is_err() {
+            self.feedback("Couldn’t resume listening.");
+        }
+    }
+
     pub fn voice_command(&mut self, raw: &str) {
         if self.expired() {
             self.collapse();
@@ -182,9 +271,17 @@ impl Panel {
             self.warm();
             return;
         }
-        if matches!(self.agent.state, State::Review(_)) {
-            if matches!(words.as_str(), "confirm" | "apply it" | "apply" | "do it") {
+        let review = matches!(self.agent.state, State::Review(_));
+        let busy = matches!(self.agent.state, State::Thinking | State::Applying);
+        if review || self.agent.correcting || (busy && self.agent.live()) {
+            if review && matches!(words.as_str(), "confirm" | "apply it" | "apply" | "do it") {
                 self.approve();
+            } else if self.agent.live() && matches!(words.as_str(), "actually" | "instead") {
+                self.interrupt();
+                self.agent.correcting = false;
+                if !self.start_control(None) {
+                    self.feedback("Couldn’t start a new task.");
+                }
             } else if let Some((prefix, replacement)) = text.split_once(' ')
                 && matches!(
                     prefix.trim_end_matches(',').to_lowercase().as_str(),
@@ -196,17 +293,8 @@ impl Panel {
                     "do it" | "apply it" | "never mind"
                 )
             {
-                // Drop the old pipes and every buffered confirmation before
-                // binding the corrected request to the current foreground app.
-                self.collapse();
-                if self.start_control(None) {
-                    self.agent.enter(State::Thinking, 15_000);
-                    self.tell_control(replacement);
-                    self.warm();
-                } else {
-                    self.feedback("Couldn’t start a new task.");
-                }
-            } else {
+                self.replace_task(replacement);
+            } else if review || self.agent.correcting {
                 self.feedback("Cancelled. Start again to change your request.");
             }
             return;
@@ -215,6 +303,14 @@ impl Panel {
             return;
         }
         match words.as_str() {
+            "keep listening" | "stay with me" => {
+                self.agent
+                    .live_until
+                    .get_or_insert_with(|| Instant::now() + LIVE_LIMIT);
+                self.agent.enter(State::Listening, FOLLOW_UP_MS);
+                self.warm();
+                return;
+            }
             "actually" | "please" | "hey" | "um" | "uh" => return,
             "show draft" | "open draft" | "show editor" | "start dictation" => {
                 self.editor();
@@ -229,7 +325,9 @@ impl Panel {
             }
             _ => {}
         }
-        self.stop();
+        if !self.agent.live() {
+            self.stop();
+        }
         self.agent.enter(State::Thinking, 15_000);
         self.tell_control(&text);
         self.warm();
@@ -243,8 +341,8 @@ impl Panel {
         }
         match event {
             // No following action can start after cancellation, while a review
-            // is awaiting approval, or past the five-step limit.
-            Event::Advance if running && self.agent.advances < 4 => {
+            // is awaiting approval, or past the step limit.
+            Event::Advance if running && self.agent.advances < MAX_STEPS - 1 => {
                 self.agent.advances += 1;
                 self.agent.enter(State::Thinking, 15_000);
                 self.tell_control("next");
@@ -255,11 +353,13 @@ impl Panel {
             }
             Event::Review(message) if self.agent.state == State::Thinking => {
                 self.agent.enter(State::Review(message), 20_000);
+                self.stop();
                 // Only audio captured *after* the proposal can approve it.
                 if self.listen_once().is_err() {
                     self.feedback("Couldn’t start confirmation. Task stopped.");
                 }
             }
+            Event::Done if running && self.agent.live() => self.follow_up(),
             Event::Done if running => {
                 let finished = self.agent.control.take();
                 self.collapse();
@@ -285,11 +385,14 @@ impl Panel {
             }
             changed = true;
         }
-        while let Some(event) = self
-            .agent
-            .control
-            .as_ref()
-            .and_then(|job| job.events.try_recv().ok())
+        // Let an interruption finish before advancing, presenting a review
+        // or treating an old completion as a new opportunity to listen.
+        while !(self.agent.live() && self.caption.is_some())
+            && let Some(event) = self
+                .agent
+                .control
+                .as_ref()
+                .and_then(|job| job.events.try_recv().ok())
         {
             self.control_event(event);
             changed = true;
@@ -331,6 +434,57 @@ mod tests {
     fn phrase(s: &mut Panel, words: &str) {
         s.speech(Event::Onset);
         s.speech(Event::Final(words.to_owned()));
+    }
+
+    #[test]
+    fn hands_free_rebinds_once_and_drops_pending_approval_on_interruption() {
+        let mut s = listener();
+        phrase(&mut s, "Keep listening.");
+        assert!(s.agent.live());
+        phrase(&mut s, "Scroll down");
+        assert!(s.mic == Mic::Listening);
+        phrase(&mut s, "Click Send");
+        assert_eq!(s.agent.commands, ["Scroll down"]);
+        s.control_event(Event::Done);
+        assert_eq!(s.agent.state, State::Listening);
+        phrase(&mut s, "Click Submit");
+        s.control_event(Event::Review("Click Submit?".into()));
+        s.speech(Event::Onset);
+        s.speech(Event::Partial("Actually,".into()));
+        s.approve();
+        assert!(s.agent.correcting);
+        s.speech(Event::Final("Actually, type Friday".into()));
+        assert_eq!(s.agent.state, State::Thinking);
+        assert_eq!(
+            s.agent.commands,
+            ["Scroll down", "begin", "Click Submit", "type Friday"]
+        );
+        s.control_event(Event::Review("Type Friday?".into()));
+        phrase(&mut s, "confirm");
+        s.control_event(Event::Typing);
+        assert!(s.mic == Mic::Listening);
+        s.speech(Event::Onset);
+        s.speech(Event::Partial("Stop".into()));
+        assert!(s.mic == Mic::Off && !s.agent.live());
+        phrase(&mut s, "Confirm");
+        assert_eq!(s.agent.state, State::Idle);
+        assert_eq!(s.agent.commands.len(), 5);
+    }
+
+    #[test]
+    fn hands_free_lifetime_caps_even_active_tasks() {
+        let mut s = listener();
+        phrase(&mut s, "Keep listening");
+        let end = Instant::now() + Duration::from_secs(3);
+        s.agent.live_until = Some(end);
+        phrase(&mut s, "Click Export");
+        assert_eq!(s.agent.until, Some(end));
+        s.control_event(Event::Review("Click Export?".into()));
+        assert_eq!(s.agent.until, Some(end));
+        s.agent.until = Some(Instant::now());
+        phrase(&mut s, "Confirm");
+        assert_eq!(s.agent.commands, ["Click Export"]);
+        assert!(!s.agent.live() && s.mic == Mic::Off);
     }
 
     #[test]
@@ -400,7 +554,7 @@ mod tests {
                 "cancelled" => s.engage(),
                 "in review" => s.control_event(Event::Review("Click Options?".into())),
                 _ => {
-                    for _ in 0..4 {
+                    for _ in 1..MAX_STEPS {
                         s.control_event(Event::Advance);
                     }
                 }
@@ -545,6 +699,23 @@ mod tests {
                 );
             }
         }
+
+        let mut hands_free = listener();
+        for event in run(&[
+            "--command-file",
+            "target/voice-fixtures/live.aiff",
+            "target/voice-fixtures/click.aiff",
+            "target/voice-fixtures/stop.aiff",
+        ]) {
+            hands_free.speech(event);
+        }
+        assert_eq!(hands_free.agent.commands.len(), 1);
+        assert_eq!(
+            command(&hands_free.agent.commands[0]).to_lowercase(),
+            "click export"
+        );
+        assert_eq!(hands_free.agent.state, State::Idle);
+        assert!(hands_free.mic == Mic::Off);
 
         let mut task = listener();
         for event in run(&["--command-file", "target/voice-fixtures/task.aiff"]) {
