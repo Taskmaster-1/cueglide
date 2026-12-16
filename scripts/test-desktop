@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Exercise the built helper against temporary AppKit windows with no user files."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import plistlib
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+os.chdir(Path(__file__).resolve().parents[1])
+binary = Path("target/Cueglide.app/Contents/MacOS/cueglide-helper")
+root = Path("target/desktop-tests")
+root.mkdir(parents=True, exist_ok=True)
+source = root / "fixture"
+subprocess.run(["xcrun", "swiftc", "-parse-as-library", "tests/desktop/Fixture.swift",
+                "-o", source], check=True)
+
+
+def exchange(proc, msg, timeout=15):
+    print(msg, file=proc.stdin, flush=True)
+    if not select.select([proc.stdout], [], [], timeout)[0]:
+        raise TimeoutError("No response from the test process")
+    return json.loads(proc.stdout.readline())
+
+
+@contextmanager
+def window(*args):
+    with tempfile.TemporaryDirectory(prefix="CueglideLab", suffix=".app", dir=root) as bundle:
+        name = Path(bundle).stem
+        app = Path(bundle) / "Contents"
+        executable = app / "MacOS" / name
+        executable.parent.mkdir(parents=True)
+        shutil.copy(source, executable)
+        (app / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleName": name, "CFBundleIdentifier": "local.test." + name,
+            "CFBundlePackageType": "APPL", "CFBundleExecutable": name,
+        }))
+        with subprocess.Popen([executable, *args], text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as fixture:
+            try:
+                time.sleep(.65)
+                yield name, fixture
+            finally:
+                if fixture.poll() is None:
+                    exchange(fixture, "done", timeout=3)
+
+
+def run(helper, target, phrase, approvals=(), switch=True, swap=False):
+    name, fixture = target
+    if not switch and not exchange(fixture, "state")["active"]:
+        raise RuntimeError("Test window lost focus")
+    msg = f"Switch to {name} then {phrase}" if switch else phrase
+    print("begin", file=helper.stdin, flush=True)
+    start = time.perf_counter()
+    reviews = []
+    for _ in range(12):
+        event = exchange(helper, msg)
+        if event["type"] == "done":
+            if len(reviews) != len(approvals):
+                raise RuntimeError("Stopped before completing the task")
+            print(phrase, round((time.perf_counter()-start)*1000), "ms", flush=True)
+            return reviews
+        if event["type"] == "advance":
+            msg = "next"
+        elif event["type"] == "review":
+            text = event["text"]
+            if (name not in text or len(reviews) >= len(approvals)
+                    or approvals[len(reviews)] not in text
+                    or not exchange(fixture, "state")["active"]):
+                raise RuntimeError("Unexpected review: " + text)
+            if swap and not reviews:
+                exchange(fixture, "swap")
+                print("Replaced the button before approval")
+            reviews.append(text)
+            msg = "confirm"
+        else:
+            raise RuntimeError(event)
+    raise AssertionError("Too many steps")
+
+
+def test_typing():
+    runner = root / "typing"
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-O", "tests/desktop/Typing.swift",
+                    "native/Command.swift", "native/Access.swift", "native/WebTyping.swift",
+                    "native/ComputerTask.swift", "native/Applications.swift", "native/FocusedWindow.swift",
+                    "native/Goal.swift", "native/GoalLoop.swift", "native/LivePlanner.swift",
+                    "-o", runner], check=True)
+    with window("--typing") as (name, fixture):
+        subprocess.run([runner, str(fixture.pid), name], check=True, timeout=75)
+        print("Fixture received", len(exchange(fixture, "state")["search"]), "characters")
+
+
+def context(helper, target):
+    name, fixture = target
+    first = "I am writing this message to let you know that our planning meeting is scheduled for Friday."
+    second = "I wanted to take a moment to let you know that the report will be delivered on Monday."
+    run(helper, target, "search for " + second, ["Insert in " + name])
+    run(helper, target, "create a new card with " + first, ["New Card” in " + name + " and fill the new editor?\n" + first])
+    revision, = run(helper, target, "make it shorter", ["Revise last edit in " + name], False)
+    state = exchange(fixture, "select")
+    assert state["body"] == revision.split("\n", 1)[1] and 0 < len(state["body"]) < len(first)
+    repeated, = run(helper, target, "do the same here", ["Replace selection in " + name], False)
+    after = exchange(fixture, "state")
+    assert state["body"] == after["body"]
+    assert after["search"] == repeated.split("\n", 1)[1] and 0 < len(after["search"]) < len(second)
+
+
+def spoken_goal():
+    audio = root / "card.aiff"
+    subprocess.run(["say", "-v", "Samantha", "-o", audio,
+                    "Create a new card with meeting agenda."], check=True)
+    output = subprocess.check_output([binary, "--command-file", audio], text=True, timeout=15)
+    events = [json.loads(line) for line in output.splitlines()]
+    phrases = [e["text"] for e in events if e["type"] == "final" and e.get("text")]
+    if len(phrases) != 1 or phrases[0].lower().rstrip(".") != "create a new card with meeting agenda":
+        raise RuntimeError("Unexpected synthetic speech result: " + str(phrases))
+    print("Speech model heard", phrases[0])
+    return phrases[0]
+
+
+def test_desktop(model):
+    with window() as primary, window() as secondary, \
+            subprocess.Popen([binary, "--session"], text=True, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE) as helper:
+        try:
+            name, fixture = primary
+            run(helper, secondary, "scroll down")
+            assert exchange(secondary[1], "state")["active"]
+            if model:
+                run(helper, primary, "help me turn on the spelling option", ["Check “Spelling”"])
+            else:
+                run(helper, primary, "check Spelling", ["Spelling"])
+            assert not exchange(secondary[1], "state")["active"]
+            run(helper, primary, "search for summer holidays", ["summer holidays"])
+            run(helper, primary, "scroll down")
+            body = "Meeting agenda"
+            if model:
+                run(helper, primary, "help me make a new card and put Meeting agenda in the Body field",
+                    ["Click “New Card”", "Fill “Body” in " + name + "?\nMeeting agenda"])
+            else:
+                phrase = spoken_goal()
+                body = phrase[len("create a new card with "):]
+                review = "New Card” in " + name + " and fill the new editor?\n" + body
+                # The first confirmation belongs to a removed button. Require a
+                # second review for its replacement and exactly one finished card.
+                run(helper, primary, phrase, [review, review], swap=True)
+            state = exchange(fixture, "state")
+            print(state)
+            assert state == dict(cards=1, body=body, search="summer holidays",
+                                 checked=True, scrolled=True, active=True)
+            if model:
+                context(helper, secondary)
+        finally:
+            helper.stdin.close()
+
+
+if sys.argv[1:] == ["--typing"]:
+    test_typing()
+else:
+    test_desktop(sys.argv[1:] == ["--model"])

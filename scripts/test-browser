@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export NODE_PATH="$PWD/target/browser/node_modules"
+node tests/browser/check.cjs "$@"

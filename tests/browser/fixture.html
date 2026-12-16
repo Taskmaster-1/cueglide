@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Cueglide typing check</title>
+  <style>
+    body {
+      max-width: 660px;
+      margin: 10vh auto;
+      background: #19181f;
+      color: #ece9ff;
+      font: 18px system-ui;
+    }
+    h1 {
+      font-size: 25px;
+      font-weight: 550;
+    }
+    label {
+      display: block;
+      margin-top: 18px;
+      color: #c5b7ff;
+    }
+    textarea,
+    input {
+      box-sizing: border-box;
+      display: block;
+      width: 100%;
+      margin-top: 6px;
+      border: 1px solid #777;
+      border-radius: 10px;
+      padding: 12px;
+      background: #2c2c33;
+      color: white;
+      font: 18px system-ui;
+    }
+    output {
+      display: block;
+      color: #87f4cf;
+      margin-top: 1rem;
+      overflow-wrap: anywhere;
+    }
+  </style>
+  <h1>Cueglide typing check</h1>
+  <label
+    >Text
+    <textarea
+      id="field"
+      spellcheck="false"
+      autocomplete="off"
+      rows="4"
+    ></textarea>
+  </label>
+  <label>Other field <input id="other" /></label>
+  <label>Protected <input id="secret" type="password" /></label>
+  <output id="stats"></output>
+  <script>
+    const box = document.getElementById("field");
+    const other = document.getElementById("other");
+    const stats = document.getElementById("stats");
+    const mode = location.hash.slice(1);
+    const events = {
+      keys: 0,
+      changes: 0,
+      submits: 0,
+      rejected: 0,
+      committed: "",
+    };
+    let keyed = false;
+    let first;
+    events.within15s = 0;
+    if (mode === "selection") box.value = "Before old after";
+    box.addEventListener("keydown", (e) => {
+      if (
+        e.key === "Enter" ||
+        e.key === "Tab" ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey
+      )
+        events.submits++;
+      first ??= performance.now();
+      events.keys++;
+      keyed = true;
+    });
+    box.addEventListener("keyup", () => {
+      keyed = false;
+    });
+    box.addEventListener("beforeinput", (e) => {
+      if (!keyed || !e.data || [...e.data].length !== 1 || mode === "reject") {
+        e.preventDefault();
+        events.rejected++;
+      }
+    });
+    box.addEventListener("input", () => {
+      events.changes++;
+      if (performance.now() - first <= 15000) events.within15s++;
+      if (mode === "move" && events.changes === 3) other.focus();
+      if (mode === "tokens" && box.value.endsWith(" ")) {
+        events.committed += box.value;
+        box.value = "";
+      }
+      stats.textContent =
+        events.keys + " key presses · " + events.changes + " changes";
+    });
+  </script>
+</html>

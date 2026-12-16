@@ -20,6 +20,7 @@ pub struct Application {
 pub enum Event {
     Warm,
     Advance,
+    Typing,
     Review(String),
     Ready,
     Level(u8),

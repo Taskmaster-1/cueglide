@@ -21,6 +21,8 @@ private final class SampleApp: DesktopAccess {
   var selected = "before"
   var checked = false
   var duplicate = false
+  var swapped = false
+  var showFieldAfterPress = false
   var secure = false
   var hiddenReads = 0
   var readbackDelay = 0
@@ -52,7 +54,9 @@ private final class SampleApp: DesktopAccess {
         hiddenReads -= 1
         return [] as NSArray
       }
-      return (duplicate ? [button, second] : [button, field, checkbox]) as NSArray
+      if showFieldAfterPress && !expanded { return [button, checkbox] as NSArray }
+      return (duplicate ? [button, second] : [swapped ? second : button, field, checkbox])
+        as NSArray
     case kAXTitleAttribute:
       if item == button || item == second { return "Options" as CFString }
       if item == menu { return "New Tab…" as CFString }
@@ -68,6 +72,8 @@ private final class SampleApp: DesktopAccess {
     case kAXSizeAttribute:
       var size = CGSize(width: 100, height: 100)
       return AXValueCreate(.cgSize, &size)
+    case kAXNumberOfCharactersAttribute where item == field:
+      return NSNumber(value: max(selected.utf16.count, replacement.utf16.count))
     case kAXSelectedTextRangeAttribute:
       var range = CFRange(location: 0, length: selected.utf16.count)
       return AXValueCreate(.cfRange, &range)
@@ -84,6 +90,7 @@ private final class SampleApp: DesktopAccess {
     readBranch(item, menu: menu)
   }
 
+  func canSetValue(_ item: AXUIElement) -> Bool { false }
   func canEdit(_ field: AXUIElement) -> Bool { field == self.field }
 
   func write(_ element: AXUIElement, _ key: String, _ value: CFTypeRef) -> Bool {
@@ -116,6 +123,9 @@ private final class SampleApp: DesktopAccess {
     } else if target == button {
       actions.append("press")
       if changedOnPress { expanded.toggle() }
+    } else if target == second && swapped {
+      actions.append("replacement")
+      focused = field
     } else if target == menu {
       actions.append("menu")
       focused = field
@@ -123,6 +133,10 @@ private final class SampleApp: DesktopAccess {
       return false
     }
     return true
+  }
+
+  func typeCharacter(_ character: Character) throws {
+    preconditionFailure("Native fields must use direct Accessibility edits.")
   }
 
   func hit(_ point: CGPoint) -> AXUIElement? { field }
@@ -158,7 +172,92 @@ enum ComputerTests {
     }
   }
 
+  private static func goals() async throws {
+    let goal = try Goal.parse("Open Sample and create a new card with Lunch then click Send")!
+    precondition(goal.app?.value == "Sample" && goal.kind == .create && goal.target == "card")
+    precondition(goal.body == "Lunch then click Send")
+    let compound = try await ComputerTask.parse(
+      "Switch to Sample then help me prepare a card and type Welcome")
+    precondition(compound.steps.map(\.intent) == [.activate, .goal])
+    let delayed = SampleApp()
+    delayed.selected = ""
+    delayed.hiddenReads = 1
+    let search = try Goal.parse("Search for summer holidays")!
+    let page = try FocusedWindow(access: delayed)
+    try await page.pursue(search, advance: {}, review: { delayed.reviews.append($0) })
+    precondition(delayed.actions == ["focus", "edit"] && delayed.replacement == search.target)
+    precondition(page.receipt?.fresh == true && page.receipt?.matches(search.target) == true)
+    precondition(page.receipt?.matches("edited by user") == false)
+
+    let dynamic = SampleApp()
+    dynamic.selected = ""
+    dynamic.showFieldAfterPress = true
+    try await FocusedWindow(access: dynamic).pursueLive(
+      "Prepare a search for red shoes", limit: 5,
+      advance: { dynamic.actions.append("next") }, review: { dynamic.reviews.append($0) }
+    ) { _, controls, history in
+      if history.isEmpty {
+        precondition(!controls.contains { $0.label == "Search" })
+        return LiveStep(action: .press, id: 1, text: "", finalAction: true)
+      }
+      precondition(controls.first?.expanded == true && history == ["press Options"])
+      let entry = controls.first { $0.label == "Search" }!
+      precondition(entry.empty == true)
+      return LiveStep(action: .enter, id: entry.id, text: "red shoes", finalAction: true)
+    }
+    precondition(dynamic.actions == ["press", "next", "focus", "edit"])
+    precondition(dynamic.replacement == "red shoes" && dynamic.reviews.count == 2)
+
+    // An identically named replacement needs a fresh decision AND fresh review.
+    let stale = SampleApp()
+    try await FocusedWindow(access: stale).pursueLive(
+      "Bring up Options", limit: 4, advance: {},
+      review: { message in
+        stale.reviews.append(message)
+        stale.swapped = true
+      }
+    ) { _, _, history in
+      LiveStep(action: history.isEmpty ? .press : .done, id: 1, text: "", finalAction: false)
+    }
+    precondition(stale.actions == ["replacement"] && stale.reviews.count == 2)
+
+    let toggle = SampleApp()
+    try await expectFailure("already changed") {
+      try await FocusedWindow(access: toggle).pursueLive(
+        "Enable Spelling", limit: 4, advance: {},
+        review: { toggle.reviews.append($0) }
+      ) { _, controls, _ in
+        let entry = controls.first { $0.label == "Spelling" }!
+        return LiveStep(
+          action: entry.checked == true ? .uncheck : .check,
+          id: entry.id, text: "", finalAction: false)
+      }
+    }
+    precondition(toggle.actions == ["toggle"] && toggle.checked && toggle.reviews.count == 1)
+
+    for invalid in [
+      LiveStep(action: .enter, id: 2, text: "invented", finalAction: true),
+      LiveStep(action: .press, id: 2, text: "", finalAction: false),
+      LiveStep(action: .press, id: -1, text: "", finalAction: false),
+      LiveStep(action: .done, id: 0, text: "", finalAction: true),
+    ] {
+      let unsafe = SampleApp()
+      unsafe.selected = ""
+      try await expectFailure("No clear next step") {
+        try await FocusedWindow(access: unsafe).pursueLive(
+          "Enter lunch", limit: 4,
+          advance: {}, review: { unsafe.reviews.append($0) }
+        ) { _, _, _ in invalid }
+      }
+      precondition(unsafe.reviews.isEmpty && unsafe.actions.isEmpty)
+    }
+    for payload in ["line\nbreak", "tab\t", "\u{F700}", String(repeating: "a", count: 1801)] {
+      try await expectFailure("printable") { try WebTyping.validate(payload) }
+    }
+  }
+
   static func run() async throws {
+    try await goals()
     let plan = try await ComputerTask.parse(
       "Open Maps and Routes, then focus Search and type bread and cheese then click Go")
     precondition(plan.steps.map(\.intent) == [.open, .focus, .insert])
