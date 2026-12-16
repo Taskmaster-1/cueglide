@@ -34,7 +34,11 @@ enum Applications {
 
   // Ask Foundation for the local, user and system application roots. This
   // includes OS-mounted applications. Don't descend into packages or links.
+  private static var cachedPaths: (expires: TimeInterval, urls: Set<URL>)?
+
   private static func installed() -> Set<URL> {
+    let now = ProcessInfo.processInfo.systemUptime
+    if let cache = cachedPaths, cache.expires > now { return cache.urls }
     let files = FileManager.default
     let roots = files.urls(
       for: .applicationDirectory,
@@ -62,6 +66,8 @@ enum Applications {
         }
       }
     }
+    // Reuse only paths. Running instances and bundle identities are checked live.
+    cachedPaths = (now + 15, urls)
     return urls
   }
 

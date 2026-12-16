@@ -25,6 +25,7 @@ pub struct Companion {
     pub state: State,
     standby: Option<Helper>,
     control: Option<Helper>,
+    parked: Option<(Helper, Instant)>,
     advances: u8,
     until: Option<Instant>,
     size: Option<(f32, f32)>,
@@ -79,6 +80,7 @@ impl Panel {
         self.back();
         self.agent.compact = true;
         self.agent.control = None;
+        self.agent.parked = None;
         self.agent.advances = 0;
         self.agent.state = State::Idle;
         self.agent.until = None;
@@ -105,17 +107,31 @@ impl Panel {
             self.warm();
             return;
         }
+        let previous = self.agent.parked.take();
         self.collapse();
-        // Snapshot the frontmost application before recognition begins.
-        if let Some(wake) = self.wake.clone() {
-            self.agent.control = Helper::start("--control", None, wake).ok();
-        }
-        let ready = self.agent.control.is_some() || (cfg!(test) && self.wake.is_none());
+        let ready = self.start_control(previous);
         if !ready || self.listen_once().is_err() {
             self.feedback("Voice is unavailable. Rebuild Cueglide.");
             return;
         }
         self.agent.enter(State::Listening, 20_000);
+    }
+
+    fn start_control(&mut self, previous: Option<(Helper, Instant)>) -> bool {
+        // Reacquire the foreground app on each click. No speech or approvals
+        // can be carried over from the last successful task.
+        if let Some(wake) = self.wake.clone() {
+            self.agent.control = previous
+                .and_then(|(mut helper, until)| {
+                    (until > Instant::now() && helper.write_line("begin").is_ok()).then_some(helper)
+                })
+                .or_else(|| {
+                    let mut helper = Helper::start("--session", None, wake).ok()?;
+                    helper.write_line("begin").ok()?;
+                    Some(helper)
+                });
+        }
+        self.agent.control.is_some() || (cfg!(test) && self.wake.is_none())
     }
 
     pub fn approve(&mut self) {
@@ -169,6 +185,27 @@ impl Panel {
         if matches!(self.agent.state, State::Review(_)) {
             if matches!(words.as_str(), "confirm" | "apply it" | "apply" | "do it") {
                 self.approve();
+            } else if let Some((prefix, replacement)) = text.split_once(' ')
+                && matches!(
+                    prefix.trim_end_matches(',').to_lowercase().as_str(),
+                    "actually" | "instead"
+                )
+                && replacement.contains(' ')
+                && !matches!(
+                    command(replacement).to_lowercase().as_str(),
+                    "do it" | "apply it" | "never mind"
+                )
+            {
+                // Drop the old pipes and every buffered confirmation before
+                // binding the corrected request to the current foreground app.
+                self.collapse();
+                if self.start_control(None) {
+                    self.agent.enter(State::Thinking, 15_000);
+                    self.tell_control(replacement);
+                    self.warm();
+                } else {
+                    self.feedback("Couldn’t start a new task.");
+                }
             } else {
                 self.feedback("Cancelled. Start again to change your request.");
             }
@@ -212,6 +249,10 @@ impl Panel {
                 self.agent.enter(State::Thinking, 15_000);
                 self.tell_control("next");
             }
+            // A long literal is still in flight. This never approves another action.
+            Event::Typing if self.agent.state == State::Applying => {
+                self.agent.enter(State::Applying, 6000);
+            }
             Event::Review(message) if self.agent.state == State::Thinking => {
                 self.agent.enter(State::Review(message), 20_000);
                 // Only audio captured *after* the proposal can approve it.
@@ -220,7 +261,9 @@ impl Panel {
                 }
             }
             Event::Done if running => {
+                let finished = self.agent.control.take();
                 self.collapse();
+                self.agent.parked = finished.map(|h| (h, Instant::now() + Duration::from_secs(60)));
                 self.agent.enter(State::Done, 650);
             }
             Event::Error(message) => self.feedback(message),
@@ -233,6 +276,9 @@ impl Panel {
         if self.expired() {
             if matches!(self.agent.state, State::Thinking | State::Applying) {
                 self.feedback("Timed out. Check the current app.");
+            } else if self.agent.state == State::Done {
+                self.agent.state = State::Idle;
+                self.agent.until = None;
             } else {
                 self.collapse();
                 self.warm();
@@ -247,6 +293,14 @@ impl Panel {
         {
             self.control_event(event);
             changed = true;
+        }
+        if let Some((_, expiry)) = &self.agent.parked {
+            let left = expiry.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.agent.parked = None;
+            } else {
+                tx.wake_after(left);
+            }
         }
         if let Some(deadline) = self.agent.until {
             tx.wake_after(deadline.saturating_duration_since(Instant::now()));
@@ -357,6 +411,25 @@ mod tests {
             assert!(s.mic == Mic::Off);
             assert!(!matches!(s.agent.state, State::Thinking | State::Applying));
         }
+    }
+
+    #[test]
+    fn correction_starts_a_fresh_request_and_needs_its_own_approval() {
+        let mut s = listener();
+        phrase(&mut s, "Click Export");
+        s.control_event(Event::Review("Click Export?".into()));
+        phrase(&mut s, "Actually, type Hello there!");
+        phrase(&mut s, "confirm");
+        assert_eq!(s.agent.commands, ["Click Export", "type Hello there!"]);
+        assert_eq!(s.agent.state, State::Thinking);
+        s.control_event(Event::Review("Insert Hello there!?".into()));
+        phrase(&mut s, "confirm");
+        assert_eq!(
+            s.agent.commands,
+            ["Click Export", "type Hello there!", "confirm"]
+        );
+        s.control_event(Event::Typing);
+        assert_eq!(s.agent.state, State::Applying);
     }
 
     #[test]

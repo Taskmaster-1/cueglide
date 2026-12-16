@@ -138,8 +138,8 @@ struct Voice {
   static func main() async {
     let args = CommandLine.arguments
     guard let mode = args.dropFirst().first else { exit(2) }
-    if mode == "--control" {
-      await Computer.run()
+    if mode == "--control" || mode == "--session" {
+      await Computer.run(session: mode == "--session")
       return
     }
     if mode == "--apps" {

@@ -10,9 +10,11 @@ protocol DesktopAccess {
   func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef?
   func branch(_ item: AXUIElement, menu: Bool) -> (String, [AXUIElement])?
   func canEdit(_ field: AXUIElement) -> Bool
+  func canSetValue(_ item: AXUIElement) -> Bool
   func write(_ element: AXUIElement, _ key: String, _ value: CFTypeRef) -> Bool
   func substring(_ field: AXUIElement, _ range: CFRange) -> String?
   func press(_ target: AXUIElement) -> Bool
+  func typeCharacter(_ character: Character) throws
   func hit(_ point: CGPoint) -> AXUIElement?
   func scroll(_ point: CGPoint, pixels: Int32) throws
 }
@@ -63,6 +65,12 @@ struct MacAccess: DesktopAccess {
     return (role, [])
   }
 
+  func canSetValue(_ item: AXUIElement) -> Bool {
+    var settable: DarwinBoolean = false
+    return AXUIElementIsAttributeSettable(item, kAXValueAttribute as CFString, &settable)
+      == .success && settable.boolValue
+  }
+
   func canEdit(_ field: AXUIElement) -> Bool {
     var canWrite: DarwinBoolean = false
     return AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &canWrite)
@@ -86,6 +94,25 @@ struct MacAccess: DesktopAccess {
 
   func press(_ target: AXUIElement) -> Bool {
     AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
+  }
+
+  func typeCharacter(_ character: Character) throws {
+    let units = Array(String(character).utf16)
+    let modifiers: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand, .maskShift]
+    let key: CGKeyCode = character == " " ? 49 : 0
+    guard (1...20).contains(units.count), WebTyping.printable(character),
+      CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty,
+      let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+      let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false),
+      active
+    else { throw TaskFailure("Typing stopped. Check the field and release modifier keys.") }
+    // The public action takes one printable character, never a key code or a shortcut.
+    // Events go only to the foreground process which owns the reviewed field.
+    for event in [down, up] {
+      event.flags = []
+      event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+      event.postToPid(owner.processIdentifier)
+    }
   }
 
   func hit(_ point: CGPoint) -> AXUIElement? {

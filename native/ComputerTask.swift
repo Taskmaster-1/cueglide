@@ -31,7 +31,7 @@ struct ComputerTask {
       guard let range = Range(match.range, in: text) else { continue }
       let clause = String(text[start..<range.lowerBound])
       let intent = Request.direct(clause)?.intent
-      if intent == .insert || intent == .rewrite { break }
+      if intent == .insert || intent == .rewrite || intent == .goal { break }
       let rest = String(text[range.upperBound...])
       // Keep app names like "Maps and Routes" intact.
       if text[range].lowercased().trimmingCharacters(in: .whitespaces) == "and"
@@ -61,6 +61,13 @@ struct ComputerTask {
         throw TaskFailure("Couldn’t understand step \(steps.count + 1). Try naming the action.")
       }
       steps.append(request)
+    }
+    if let i = steps.firstIndex(where: { $0.intent == .goal }) {
+      guard i == steps.count - 1,
+        i == 0 || (i == 1 && [.open, .activate].contains(steps[0].intent))
+      else {
+        throw TaskFailure("Say one goal at a time.")
+      }
     }
     return ComputerTask(steps: steps)
   }

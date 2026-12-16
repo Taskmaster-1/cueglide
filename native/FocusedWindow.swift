@@ -1,15 +1,35 @@
 import AppKit
 import ApplicationServices
+import CryptoKit
+
+// A verified range may be used for a short follow-up, never the original
+// document, the full transcript or an approval.
+struct EditReceipt {
+  let window: AXUIElement
+  let field: AXUIElement
+  let range: CFRange
+  let count: Int
+  let digest: SHA256.Digest
+  let instruction: String?
+  let expires: TimeInterval
+  var fresh: Bool { ProcessInfo.processInfo.systemUptime < expires }
+
+  func matches(_ text: String) -> Bool {
+    text.utf16.count == range.length && SHA256.hash(data: Data(text.utf8)) == digest
+  }
+}
 
 @MainActor
 final class FocusedWindow {
-  private let access: any DesktopAccess
-  private var window: AXUIElement?
-  private var pinnedField: AXUIElement?
+  var previous: EditReceipt?
+  private(set) var receipt: EditReceipt?
+  let access: any DesktopAccess
+  var window: AXUIElement?
+  var pinnedField: AXUIElement?
   private var currentWindow: AXUIElement? {
     access.element(access.root, kAXFocusedWindowAttribute)
   }
-  private var focused: AXUIElement? {
+  var focused: AXUIElement? {
     access.element(access.root, kAXFocusedUIElementAttribute)
   }
 
@@ -23,7 +43,7 @@ final class FocusedWindow {
     guard access.active else { throw TaskFailure("The active app changed. Task stopped.") }
   }
 
-  private func checkFocus() throws {
+  func checkFocus() throws {
     try checkApp()
     guard currentWindow == window else {
       throw TaskFailure("The active window changed. Task stopped.")
@@ -37,7 +57,7 @@ final class FocusedWindow {
       && trimmed.localizedCaseInsensitiveCompare(label) == .orderedSame
   }
 
-  private func regularField(_ item: AXUIElement) -> Bool {
+  func regularField(_ item: AXUIElement) -> Bool {
     guard let role = access.attribute(item, kAXRoleAttribute) as? String,
       [kAXTextFieldRole, kAXTextAreaRole].contains(role),
       access.attribute(item, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
@@ -48,30 +68,49 @@ final class FocusedWindow {
     return true
   }
 
-  private func named(_ item: AXUIElement, _ name: String, field: Bool) -> Bool {
+  private func label(_ item: AXUIElement, field: Bool) -> String {
     for key in [kAXTitleAttribute, kAXDescriptionAttribute] {
-      if let text = access.attribute(item, key) as? String, !text.isEmpty {
-        return Self.matches(name, text)
-      }
+      if let text = access.attribute(item, key) as? String, !text.isEmpty { return text }
     }
-    guard field else { return false }
+    guard field else { return "" }
     if let label = access.element(item, kAXTitleUIElementAttribute),
       let title = access.attribute(label, kAXValueAttribute) as? String, !title.isEmpty
     {
-      return Self.matches(name, title)
+      return title
     }
-    return Self.matches(name, access.attribute(item, kAXPlaceholderValueAttribute) as? String ?? "")
+    return access.attribute(item, kAXPlaceholderValueAttribute) as? String ?? ""
+  }
+
+  struct Control {
+    let node: AXUIElement
+    let role: String
+    let label: String
+    var isField: Bool { role == kAXTextFieldRole || role == kAXTextAreaRole }
+    var isMenu: Bool { role == kAXMenuItemRole }
   }
 
   private func control(_ request: Request) throws -> AXUIElement? {
+    let candidates = try controls(menu: request.intent == .menu, matching: request)
+    guard candidates.count < 2 else {
+      throw TaskFailure("Several controls match. Choose one manually.")
+    }
+    return candidates.first?.node
+  }
+
+  func controls(menu: Bool, matching request: Request? = nil) throws -> [Control] {
     try checkFocus()
-    let menu = request.intent == .menu
-    let field = request.intent == .focus
     let root = menu ? access.element(access.root, kAXMenuBarAttribute) : window
-    guard let root else { return nil }
+    guard let root else { return [] }
     let bounds = menu ? nil : access.frame(root)
     let roles: Set<String>
-    switch request.intent {
+    switch request?.intent {
+    case nil where menu: roles = [kAXMenuItemRole]
+    case nil:
+      roles = [
+        kAXTextFieldRole, kAXTextAreaRole, kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole,
+        kAXPopUpButtonRole,
+        kAXMenuButtonRole, "AXLink",
+      ]
     case .menu: roles = [kAXMenuItemRole]
     case .focus: roles = [kAXTextFieldRole, kAXTextAreaRole]
     case .check, .uncheck: roles = [kAXCheckBoxRole]
@@ -83,7 +122,7 @@ final class FocusedWindow {
     }
     var queue = [root]
     var cursor = 0
-    var match: AXUIElement?
+    var matches: [Control] = []
     let deadline = ProcessInfo.processInfo.systemUptime + 1.8
     while cursor < queue.count {
       guard ProcessInfo.processInfo.systemUptime < deadline else {
@@ -92,20 +131,20 @@ final class FocusedWindow {
       let item = queue[cursor]
       cursor += 1
       guard let (role, children) = access.branch(item, menu: menu) else { continue }
-      if roles.contains(role), !field || regularField(item),
-        named(item, request.value, field: field),
-        access.attribute(item, kAXEnabledAttribute) as? Bool != false,
-        access.attribute(item, "AXHidden") as? Bool != true
-      {
-        if !menu {
-          guard let rect = access.frame(item), let bounds,
-            bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
-          else { continue }
+      let field = role == kAXTextFieldRole || role == kAXTextAreaRole
+      if roles.contains(role), !field || regularField(item) {
+        let title = label(item, field: field)
+        if request.map({ Self.matches($0.value, title) }) ?? true,
+          access.attribute(item, kAXEnabledAttribute) as? Bool != false,
+          access.attribute(item, "AXHidden") as? Bool != true
+        {
+          if !menu {
+            guard let rect = access.frame(item), let bounds,
+              bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
+            else { continue }
+          }
+          matches.append(Control(node: item, role: role, label: title))
         }
-        guard match == nil else {
-          throw TaskFailure("Several controls match. Choose one manually.")
-        }
-        match = item
       }
       if !menu && roles.contains(role) { continue }
       guard queue.count + children.count <= 600 else {
@@ -113,7 +152,8 @@ final class FocusedWindow {
       }
       queue.append(contentsOf: children)
     }
-    return match
+    try checkFocus()
+    return matches
   }
 
   private struct Selection {
@@ -156,32 +196,85 @@ final class FocusedWindow {
       }
     }
     let original = try selection()
+    let web = isWebField(original.field)
+    func readPrevious(_ range: CFRange) throws -> String? {
+      web ? try webText(original.field, range) : access.substring(original.field, range)
+    }
     let replacement: String
+    var followUp: EditReceipt?
     if request.intent == .rewrite {
-      guard !original.text.isEmpty else { throw TaskFailure("Select the text you want to edit.") }
-      replacement = try await LocalModel.rewrite(original.text, instruction: request.value)
+      var source = original.text
+      if source.isEmpty, let prior = previous, prior.fresh, prior.field == original.field,
+        prior.window == window, prior.count == original.count,
+        original.range.location == prior.range.location + prior.range.length,
+        let verified = try readPrevious(prior.range), prior.matches(verified)
+      {
+        source = verified
+        followUp = prior
+      }
+      guard !source.isEmpty else { throw TaskFailure("Select the text you want to edit.") }
+      replacement = try await LocalModel.rewrite(source, instruction: request.value)
     } else {
       replacement = request.value
     }
     guard !replacement.isEmpty else { throw TaskFailure("Say what to type.") }
-    let verb = original.text.isEmpty ? "Insert" : "Replace selection"
+    if web { try WebTyping.validate(replacement) }
+    let verb =
+      followUp != nil
+      ? "Revise last edit"
+      : web
+        ? (original.text.isEmpty ? "Type" : "Type over selection")
+        : (original.text.isEmpty ? "Insert" : "Replace selection")
     try await review("\(verb) in \(access.name)?\n\(replacement)")
     try checkFocus()
     guard original.stillMatches(try selection()) else {
       throw TaskFailure("Selection changed. Nothing written.")
     }
-    try checkFocus()
-    guard access.write(original.field, kAXSelectedTextAttribute, replacement as CFString) else {
-      throw TaskFailure("The app didn’t accept this edit.")
+    if let prior = followUp {
+      var range = prior.range
+      try checkFocus()
+      guard prior.fresh, let current = try readPrevious(range), prior.matches(current),
+        let value = AXValueCreate(.cfRange, &range),
+        access.write(prior.field, kAXSelectedTextRangeAttribute, value)
+      else {
+        throw TaskFailure("Last edit changed. Select the text again.")
+      }
+      let selected = try selection()
+      guard selected.field == prior.field, selected.range.location == range.location,
+        prior.matches(selected.text)
+      else { throw TaskFailure("Couldn’t verify the last edit.") }
     }
-    let range = CFRange(location: original.range.location, length: replacement.utf16.count)
+    try checkFocus()
+    if web {
+      try await typeOnWeb(
+        replacement, field: original.field, range: followUp?.range ?? original.range,
+        count: original.count)
+    } else {
+      guard access.write(original.field, kAXSelectedTextAttribute, replacement as CFString) else {
+        throw TaskFailure("The app didn’t accept this edit.")
+      }
+    }
+    let range = CFRange(
+      location: followUp?.range.location ?? original.range.location, length: replacement.utf16.count
+    )
     try await observe("Edit sent. Check the result in \(access.name).") { () -> Void? in
       try checkFocus()
-      return access.substring(original.field, range) == replacement ? () : nil
+      let result =
+        web ? try webText(original.field, range) : access.substring(original.field, range)
+      return result == replacement ? () : nil
+    }
+    if let window,
+      let count = access.attribute(original.field, kAXNumberOfCharactersAttribute) as? Int
+    {
+      receipt = EditReceipt(
+        window: window, field: original.field, range: range, count: count,
+        digest: SHA256.hash(data: Data(replacement.utf8)),
+        instruction: request.intent == .rewrite ? request.value : nil,
+        expires: ProcessInfo.processInfo.systemUptime + 60)
     }
   }
 
-  private func checked(_ item: AXUIElement) -> Bool? {
+  func checked(_ item: AXUIElement) -> Bool? {
     guard let value = access.attribute(item, kAXValueAttribute) as? NSNumber,
       value.intValue == 0 || value.intValue == 1
     else { return nil }
@@ -265,7 +358,7 @@ final class FocusedWindow {
       title: access.attribute(target, kAXTitleAttribute) as? String)
   }
 
-  private func pressOnce(_ target: AXUIElement) async throws {
+  func pressOnce(_ target: AXUIElement) async throws {
     let before = state(target)
     let oldFocus = focused
     let title = window.flatMap { access.attribute($0, kAXTitleAttribute) as? String }
@@ -307,21 +400,53 @@ final class FocusedWindow {
     let point = CGPoint(x: bounds.midX, y: bounds.midY)
     var node = access.hit(point)
     var scrollBar: AXUIElement?
+    var contentHeight: CGFloat = 0
+    var viewportHeight = bounds.height
     for _ in 0..<16 {
       guard let item = node, item != window else { break }
       if let bar = access.element(item, kAXVerticalScrollBarAttribute) {
         scrollBar = bar
+        viewportHeight = access.frame(item)?.height ?? bounds.height
         break
       }
+      contentHeight = max(contentHeight, access.frame(item)?.height ?? 0)
       node = access.element(item, kAXParentAttribute)
     }
     func position() -> Double? {
       guard let bar = scrollBar else { return nil }
       return (access.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue
     }
+    // Some apps hit-test the window itself until the first layout pass.
+    if scrollBar == nil,
+      let children = access.attribute(window, kAXChildrenAttribute) as? [AXUIElement]
+    {
+      for child in children.prefix(64) {
+        if let rect = access.frame(child), rect.contains(point),
+          let bar = access.element(child, kAXVerticalScrollBarAttribute)
+        {
+          scrollBar = bar
+          viewportHeight = rect.height
+          break
+        }
+      }
+    }
     let before = position()
+    let pixels = min(720, viewportHeight * 0.75)
     try checkFocus()
-    try access.scroll(point, pixels: Int32(min(720, bounds.height * 0.7)) * (down ? -1 : 1))
+    if let bar = scrollBar, let before, (0...1).contains(before),
+      access.attribute(bar, kAXRoleAttribute) as? String == kAXScrollBarRole,
+      access.canSetValue(bar)
+    {
+      let delta = contentHeight > viewportHeight ? pixels / (contentHeight - viewportHeight) : 0.15
+      let next = min(1, max(0, before + (down ? delta : -delta)))
+      guard next != before else { throw TaskFailure("Already at the edge of the page.") }
+      try checkFocus()
+      guard access.write(bar, kAXValueAttribute, NSNumber(value: next)) else {
+        throw TaskFailure("This app didn’t accept the scroll.")
+      }
+    } else {
+      try access.scroll(point, pixels: Int32(pixels) * (down ? -1 : 1))
+    }
     guard let before else {
       throw TaskFailure("Scroll sent. Can’t verify the position in this app.")
     }
