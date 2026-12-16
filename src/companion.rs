@@ -392,10 +392,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert!(matches!(run(&["--standby"]).as_slice(), [Event::Warm]));
-        for fixture in ["room", "noisy"] {
+        // The microphone's buffer size must not change the command we hear.
+        for (fixture, frames) in [
+            ("room", "341"),
+            ("noisy", "256"),
+            ("noisy", "341"),
+            ("noisy", "1024"),
+        ] {
             let mut s = listener();
             for event in run(&[
                 "--command-file",
+                "--frames",
+                frames,
                 &format!("target/voice-fixtures/{fixture}.wav"),
             ]) {
                 s.speech(event);

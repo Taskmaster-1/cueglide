@@ -55,11 +55,21 @@ final class EnglishStream {
   let stream: Int32
   static let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
   private var meter: Meter?
-  var filter: SpeechFilter?
+  private var filter: SpeechFilter?
+  private var commandFrame: AVAudioPCMBuffer?
   private var current: UInt64?
   private var previous: String = ""
 
-  init(directory: URL, studio: Bool) throws {
+  init(directory: URL, studio: Bool, command: Bool = false) throws {
+    if command {
+      filter = SpeechFilter()
+      // Microphones deliver different buffer sizes. Keep the noise gate and
+      // streaming decoder on the same 20 ms cadence for live and replay audio.
+      guard let frame = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: 320) else {
+        throw StreamError.input
+      }
+      commandFrame = frame
+    }
     meter = studio ? nil : Meter()
     model = cue_load_speech(directory.path, studio ? 1 : 0)
     guard model >= 0 else { throw StreamError.model }
@@ -80,6 +90,23 @@ final class EnglishStream {
     guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else {
       throw StreamError.input
     }
+    guard let frame = commandFrame else { return try transcribe(buffer) }
+    var offset: AVAudioFrameCount = 0
+    while offset < buffer.frameLength {
+      let length = min(frame.frameCapacity - frame.frameLength, buffer.frameLength - offset)
+      frame.floatChannelData![0].advanced(by: Int(frame.frameLength)).update(
+        from: samples.advanced(by: Int(offset)), count: Int(length))
+      offset += length
+      frame.frameLength += length
+      if frame.frameLength == frame.frameCapacity {
+        try transcribe(frame)
+        frame.frameLength = 0
+      }
+    }
+  }
+
+  private func transcribe(_ buffer: AVAudioPCMBuffer) throws {
+    let samples = buffer.floatChannelData![0]
     filter?.apply(samples, count: Int(buffer.frameLength))
     if let level = meter?.read(buffer) {
       FileHandle.standardOutput.write(Data("{\"type\":\"level\",\"text\":\(level)}\n".utf8))
@@ -92,6 +119,10 @@ final class EnglishStream {
   }
 
   func finish() throws {
+    if let frame = commandFrame, frame.frameLength > 0 {
+      try transcribe(frame)
+      frame.frameLength = 0
+    }
     guard moonshine_stop_stream(model, stream) == 0 else { throw StreamError.stream }
     try readLines()
   }
@@ -123,11 +154,13 @@ final class EnglishStream {
   }
 }
 
-func playFixture(_ path: String, into recognizer: EnglishStream) throws {
+func playFixture(
+  _ path: String, into recognizer: EnglishStream, frames: AVAudioFrameCount = 1024
+) throws {
   let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
   guard file.length > 0,
     let converter = Resampler(from: file.processingFormat, to: EnglishStream.format),
-    let source = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1024)
+    let source = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)
   else { throw StreamError.input }
   while file.framePosition < file.length {
     try file.read(into: source)

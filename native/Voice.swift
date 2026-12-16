@@ -171,8 +171,8 @@ struct Voice {
       : base.deletingLastPathComponent().appendingPathComponent("moon/medium")
     do {
       let recognizer = try EnglishStream(
-        directory: resource, studio: mode == "--listen" || mode == "--file")
-      if mode == "--standby" || mode == "--command-file" { recognizer.filter = SpeechFilter() }
+        directory: resource, studio: mode == "--listen" || mode == "--file",
+        command: mode == "--standby" || mode == "--command-file")
       switch mode {
       case "--probe": emit("installed")
       case "--standby":
@@ -183,9 +183,18 @@ struct Voice {
         try await listen(recognizer, dictation: true)
       case "--file", "--draft-file", "--command-file":
         guard args.count >= 3 else { exit(2) }
+        var paths = args.dropFirst(2)
+        var frames: AVAudioFrameCount = 1024
+        if mode == "--command-file" && paths.first == "--frames" {
+          guard paths.count >= 3, let size = AVAudioFrameCount(args[3]),
+            (128...4096).contains(size)
+          else { exit(2) }
+          frames = size
+          paths = paths.dropFirst(2)
+        }
         emit("ready")
-        for path in args.dropFirst(2) {
-          try playFixture(path, into: recognizer)
+        for path in paths {
+          try playFixture(path, into: recognizer, frames: frames)
         }
         try recognizer.finish()
         if mode != "--file" { emit("done") }
