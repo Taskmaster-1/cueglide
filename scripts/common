@@ -10,7 +10,8 @@ build_helper() {
     shift
     xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macos26.0" \
         -import-objc-header native/SpeechBridge.h -I target/moon/moonshine-voice-macos-arm64/include \
-        native/Voice.swift native/Streaming.swift native/Applications.swift native/FocusedWindow.swift native/Command.swift "$@" \
+        native/Voice.swift native/Streaming.swift native/Applications.swift native/FocusedWindow.swift \
+        native/Access.swift native/ComputerTask.swift native/Command.swift "$@" \
         target/moon/moonshine-voice-macos-arm64/lib/libmoonshine.a -lc++ -framework Accelerate -framework CoreML \
         -o "$output"
 }

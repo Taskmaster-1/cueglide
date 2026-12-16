@@ -25,6 +25,7 @@ pub struct Companion {
     pub state: State,
     standby: Option<Helper>,
     control: Option<Helper>,
+    advances: u8,
     until: Option<Instant>,
     size: Option<(f32, f32)>,
     #[cfg(test)]
@@ -78,6 +79,7 @@ impl Panel {
         self.back();
         self.agent.compact = true;
         self.agent.control = None;
+        self.agent.advances = 0;
         self.agent.state = State::Idle;
         self.agent.until = None;
     }
@@ -123,6 +125,7 @@ impl Panel {
         self.stop();
         self.agent.enter(State::Applying, 6000);
         self.tell_control("confirm");
+        self.warm();
     }
 
     fn tell_control(&mut self, line: &str) {
@@ -196,15 +199,27 @@ impl Panel {
     }
 
     fn control_event(&mut self, event: Event) {
+        let running = matches!(self.agent.state, State::Thinking | State::Applying);
+        if running && self.expired() {
+            self.feedback("Timed out. Check the current app.");
+            return;
+        }
         match event {
+            // No following action can start after cancellation, while a review
+            // is awaiting approval, or past the five-step limit.
+            Event::Advance if running && self.agent.advances < 4 => {
+                self.agent.advances += 1;
+                self.agent.enter(State::Thinking, 15_000);
+                self.tell_control("next");
+            }
             Event::Review(message) if self.agent.state == State::Thinking => {
                 self.agent.enter(State::Review(message), 20_000);
                 // Only audio captured *after* the proposal can approve it.
                 if self.listen_once().is_err() {
-                    self.feedback("Couldn’t start confirmation. Nothing applied.");
+                    self.feedback("Couldn’t start confirmation. Task stopped.");
                 }
             }
-            Event::Done if matches!(self.agent.state, State::Thinking | State::Applying) => {
+            Event::Done if running => {
                 self.collapse();
                 self.agent.enter(State::Done, 650);
             }
@@ -302,6 +317,45 @@ mod tests {
                 s.approve();
                 assert_eq!(s.agent.commands, ["Click Send", "confirm"]);
             }
+        }
+    }
+
+    #[test]
+    fn a_new_review_requires_its_own_approval() {
+        let mut s = listener();
+        phrase(&mut s, "click Options then check Spelling");
+        s.control_event(Event::Review("1 of 2 · Click Options?".into()));
+        phrase(&mut s, "confirm");
+        s.control_event(Event::Advance);
+        phrase(&mut s, "confirm"); // Microphone is off between reviews.
+        assert_eq!(&s.agent.commands[1..], ["confirm", "next"]);
+        s.control_event(Event::Review("2 of 2 · Check Spelling?".into()));
+        assert!(matches!(s.agent.state, State::Review(_)));
+        phrase(&mut s, "cancel");
+        assert_eq!(s.agent.state, State::Idle);
+        assert_eq!(&s.agent.commands[1..], ["confirm", "next"]);
+    }
+
+    #[test]
+    fn invalid_or_late_step_transitions_never_resume() {
+        for blocked in ["expired", "cancelled", "in review", "over limit"] {
+            let mut s = listener();
+            phrase(&mut s, "scroll down then click Options");
+            match blocked {
+                "expired" => s.agent.until = Some(Instant::now() - Duration::from_secs(1)),
+                "cancelled" => s.engage(),
+                "in review" => s.control_event(Event::Review("Click Options?".into())),
+                _ => {
+                    for _ in 0..4 {
+                        s.control_event(Event::Advance);
+                    }
+                }
+            }
+            let before = s.agent.commands.len();
+            s.control_event(Event::Advance);
+            assert_eq!(before, s.agent.commands.len());
+            assert!(s.mic == Mic::Off);
+            assert!(!matches!(s.agent.state, State::Thinking | State::Applying));
         }
     }
 
@@ -418,6 +472,26 @@ mod tests {
                 );
             }
         }
+
+        let mut task = listener();
+        for event in run(&["--command-file", "target/voice-fixtures/task.aiff"]) {
+            task.speech(event);
+        }
+        assert_eq!(task.agent.commands.len(), 1);
+        assert_eq!(
+            command(&task.agent.commands[0])
+                .to_lowercase()
+                .replace(',', ""),
+            "focus search then type summer holidays"
+        );
+        task.control_event(Event::Advance);
+        task.control_event(Event::Review("2 of 2 · Insert in Sample?".into()));
+        for event in run(&["--command-file", "target/voice-fixtures/approve.aiff"]) {
+            task.speech(event);
+        }
+        assert_eq!(&task.agent.commands[1..], ["next", "confirm"]);
+        task.control_event(Event::Done);
+        assert_eq!(task.agent.state, State::Done);
 
         // Use separate speech streams on either side of the review.
         // The test records requests instead of sending them to macOS.

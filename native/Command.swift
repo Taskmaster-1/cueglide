@@ -5,7 +5,8 @@ import FoundationModels
 // generate a shortcut, supply a URL or execute code.
 @Generable
 enum Intent {
-  case open, activate, scrollDown, scrollUp, click, menu, insert, rewrite, unsupported
+  case open, activate, scrollDown, scrollUp, click, menu, focus, check, uncheck, insert, rewrite,
+    unsupported
 }
 
 @Generable
@@ -53,6 +54,9 @@ struct Request {
     let patterns: [(String, Intent)] = [
       ("switch to ", .activate), ("bring up ", .open), ("pull up ", .open),
       ("open ", .open), ("launch ", .open), ("click on ", .click), ("click ", .click),
+      ("focus on ", .focus), ("focus ", .focus), ("put my cursor in ", .focus),
+      ("enable ", .check), ("disable ", .uncheck),
+      ("check ", .check), ("uncheck ", .uncheck), ("turn on ", .check), ("turn off ", .uncheck),
       ("press ", .click), ("tap ", .click), ("choose ", .menu),
     ]
     for (prefix, intent) in patterns where words.hasPrefix(prefix) {
@@ -79,6 +83,7 @@ enum LocalModel {
         Classify a single English computer instruction. Never perform the task.
         open = launch an explicitly named app. activate = focus an explicitly named running app.
         click = press a named visible control. menu = choose a named menu item. insert = enter literal text.
+        focus = focus a named editable field. check and uncheck set a named checkbox.
         rewrite = edit selected text. scrollUp and scrollDown move one page.
         Extract only the literal name or text from the instruction. Do not invent a target.
         Use unsupported for conversation, questions, negations, ambiguous or multi-step requests.
@@ -89,7 +94,7 @@ enum LocalModel {
     ).content
     let value = Request.clean(plan.value)
     switch plan.intent {
-    case .open, .activate, .click, .menu, .insert:
+    case .open, .activate, .click, .menu, .focus, .check, .uncheck, .insert:
       guard !value.isEmpty, text.localizedCaseInsensitiveContains(value) else {
         throw TaskFailure("Say the name or text explicitly.")
       }
@@ -137,24 +142,33 @@ enum Computer {
   }
 
   static func run() async {
-    let front = NSWorkspace.shared.frontmostApplication
+    var front = NSWorkspace.shared.frontmostApplication
     guard let text = await input(), !text.isEmpty, text.utf8.count <= 4096 else { return }
     do {
-      let request: Request
-      if let direct = Request.direct(text) {
-        request = direct
-      } else {
-        request = try await LocalModel.interpret(text)
-      }
-      switch request.intent {
-      case .open, .activate:
-        try await Applications.command(request)
-        return
-      case .unsupported: throw TaskFailure("Try “open”, “click”, “type” or “scroll down”.")
-      default:
-        guard let front else { throw TaskFailure("No active app. Try again.") }
-        let context = try FocusedWindow(front)
-        try await context.perform(request)
+      let plan = try await ComputerTask.parse(text)
+      var context: FocusedWindow?
+      try await plan.execute(
+        advance: {
+          // The parent owns the turn. A cancelled or closed turn cannot start another step.
+          emit("advance")
+          guard await input() == "next" else { throw TaskFailure("Cancelled") }
+          guard let front, !front.isTerminated, NSWorkspace.shared.frontmostApplication == front
+          else {
+            throw TaskFailure("The active app changed. Task stopped.")
+          }
+        },
+        review: review
+      ) { request, review in
+        switch request.intent {
+        case .open, .activate:
+          front = try await Applications.command(request, review: review)
+          context = nil
+        default:
+          guard let front else { throw TaskFailure("No active app. Try again.") }
+          let surface = try context ?? FocusedWindow(access: MacAccess(front))
+          context = surface
+          try await surface.perform(request, review: review)
+        }
       }
       emit("done")
     } catch let e as TaskFailure {
@@ -172,7 +186,9 @@ enum Computer {
     precondition(Request.direct("Type Hello World")?.value == "Hello World")
     precondition(Request.direct("Type Thank you for me.")?.value == "Thank you for me.")
     precondition(Request.direct("Choose New Tab")?.intent == .menu)
-    FocusedWindow.check()
+    precondition(Request.direct("Please enable Spelling.")?.intent == .check)
+    precondition(Request.direct("Disable Spelling.")?.intent == .uncheck)
+    precondition(Request.direct("Put my cursor in Search")?.value == "Search")
     precondition(FocusedWindow.matches("Save", "Save…"))
     precondition(!FocusedWindow.matches("Send", "Send Later"))
     precondition(Request.direct("Make this concise.")?.intent == .rewrite)

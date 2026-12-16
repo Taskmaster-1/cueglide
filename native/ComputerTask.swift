@@ -1,0 +1,85 @@
+import Foundation
+
+typealias Review = @MainActor (String) async throws -> Void
+
+// Poll only observations. Never replay a press, scroll or edit after dispatch.
+@MainActor
+func observe<T>(
+  _ failure: String, timeout: TimeInterval = 1.2, read: () throws -> T?
+) async throws -> T {
+  let deadline = ProcessInfo.processInfo.systemUptime + timeout
+  var delay = 16
+  while true {
+    try Task.checkCancellation()
+    if let result = try read() { return result }
+    guard ProcessInfo.processInfo.systemUptime < deadline else { throw TaskFailure(failure) }
+    try await Task.sleep(for: .milliseconds(delay))
+    delay = min(96, delay * 2)
+  }
+}
+
+struct ComputerTask {
+  let steps: [Request]
+
+  // Parse the entire utterance before touching an app. Once literal dictation
+  // starts, even a phrase like "then click Send" belongs to the text.
+  private static func clauses(_ text: String) throws -> [String] {
+    let separator = try NSRegularExpression(pattern: #"(?i)\s+(and then|then|and)\s+"#)
+    var start = text.startIndex
+    var result: [String] = []
+    for match in separator.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+      guard let range = Range(match.range, in: text) else { continue }
+      let clause = String(text[start..<range.lowerBound])
+      let intent = Request.direct(clause)?.intent
+      if intent == .insert || intent == .rewrite { break }
+      let rest = String(text[range.upperBound...])
+      // Keep app names like "Maps and Routes" intact.
+      if text[range].lowercased().trimmingCharacters(in: .whitespaces) == "and"
+        && Request.direct(rest) == nil
+      {
+        continue
+      }
+      result.append(clause)
+      guard result.count < 5 else { throw TaskFailure("Try five steps or fewer.") }
+      start = range.upperBound
+    }
+    result.append(String(text[start...]))
+    return result
+  }
+
+  static func parse(_ text: String) async throws -> ComputerTask {
+    let phrases = try clauses(text)
+    var steps: [Request] = []
+    for phrase in phrases {
+      let request: Request
+      if let direct = Request.direct(phrase) {
+        request = direct
+      } else {
+        request = try await LocalModel.interpret(phrase)
+      }
+      guard request.intent != .unsupported else {
+        throw TaskFailure("Couldn’t understand step \(steps.count + 1). Try naming the action.")
+      }
+      steps.append(request)
+    }
+    return ComputerTask(steps: steps)
+  }
+
+  @MainActor
+  func execute(
+    advance: () async throws -> Void,
+    review: @escaping Review,
+    action: (Request, Review) async throws -> Void
+  ) async throws {
+    for (i, request) in steps.enumerated() {
+      let prefix = steps.count == 1 ? "" : "\(i + 1) of \(steps.count) · "
+      do {
+        try Task.checkCancellation()
+        if i != 0 { try await advance() }
+        try await action(request) { message in try await review(prefix + message) }
+      } catch let failure as TaskFailure {
+        throw TaskFailure(prefix + failure.message)
+      }
+    }
+  }
+}
