@@ -19,6 +19,7 @@ pub struct Application {
 #[serde(tag = "type", content = "text", rename_all = "lowercase")]
 pub enum Event {
     Warm,
+    Advance,
     Review(String),
     Ready,
     Level(u8),

@@ -91,14 +91,16 @@ enum Applications {
     return Target(label: label, url: url, fileID: fileID, running: running)
   }
 
-  private static func catalog() -> [Target] {
+  private static func catalog(runningOnly: Bool = false) -> [Target] {
     var running = [URL: NSRunningApplication]()
     for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
       if let url = app.bundleURL, url.pathExtension.lowercased() == "app" {
         running[url.resolvingSymlinksInPath()] = app
       }
     }
-    return installed().union(running.keys).compactMap { target($0, running: running[$0]) }
+    // Switching only needs live processes. Avoid walking the Applications folders.
+    let urls = runningOnly ? Set(running.keys) : installed().union(running.keys)
+    return urls.compactMap { target($0, running: running[$0]) }
       .sorted { $0.label.name.localizedStandardCompare($1.label.name) == .orderedAscending }
   }
 
@@ -134,20 +136,20 @@ enum Applications {
     send("appicon", Icon(index: index, pixels: Data(bytes: bytes, count: side * side * 4)))
   }
 
-  private static func perform(_ action: String, on entry: Target) async {
+  private static func perform(_ action: String, on entry: Target) async throws
+    -> NSRunningApplication
+  {
     guard current(entry) else {
-      emit("error", "This app changed. Reopen Apps to refresh.")
-      return
+      throw TaskFailure("This app changed. Reopen Apps to refresh.")
     }
     let activated: NSRunningApplication
     if action == "switch" || entry.running != nil {
       guard let app = entry.running, !app.isTerminated,
         app.bundleIdentifier == entry.label.identifier,
         app.bundleURL?.resolvingSymlinksInPath().path == entry.url.path,
-        app.activate(options: [])
+        NSWorkspace.shared.frontmostApplication == app || app.activate(options: [])
       else {
-        emit("error", "Couldn’t switch. Check that the app is still running.")
-        return
+        throw TaskFailure("Couldn’t switch. Check that the app is still running.")
       }
       activated = app
     } else {
@@ -157,36 +159,36 @@ enum Applications {
         activated = try await NSWorkspace.shared.openApplication(
           at: entry.url, configuration: config)
       } catch {
-        emit("error", "macOS couldn’t open the selected app.")
-        return
+        throw TaskFailure("macOS couldn’t open the selected app.")
       }
     }
-    for _ in 0..<24 {
-      if NSWorkspace.shared.frontmostApplication == activated {
-        emit("done")
-        return
-      }
-      try? await Task.sleep(for: .milliseconds(50))
+    return try await observe("macOS didn’t confirm the app came to the front.") {
+      guard !activated.isTerminated, activated.bundleIdentifier == entry.label.identifier,
+        activated.bundleURL?.resolvingSymlinksInPath().path == entry.url.path
+      else { throw TaskFailure("The app changed during launch.") }
+      return NSWorkspace.shared.frontmostApplication == activated ? activated : nil
     }
-    emit("error", "macOS didn’t confirm the app came to the front.")
   }
 
-  static func command(_ request: Request) async throws {
+  static func command(_ request: Request, review: Review) async throws -> NSRunningApplication {
     let normalized = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
     let name = normalized(request.value)
-    let matches = catalog().filter { app in
+    let onlyRunning = request.intent == .activate
+    let matches = catalog(runningOnly: onlyRunning).filter { app in
       ([app.label.name] + app.label.aliases).contains { normalized($0) == name }
     }
-    guard !matches.isEmpty else { throw TaskFailure("No exact app match. Say the full name.") }
+    guard !matches.isEmpty else {
+      throw TaskFailure(
+        onlyRunning ? "No running app matches that name." : "No exact app match. Say the full name."
+      )
+    }
     guard matches.count == 1, let app = matches.first else {
       throw TaskFailure("Several apps match. Use Apps to choose.")
     }
-    let onlyRunning = request.intent == .activate
-    if onlyRunning && app.running == nil { throw TaskFailure("That app isn’t running.") }
     if request.inferred {
-      try await Computer.review("\(onlyRunning ? "Switch to" : "Open") \(app.label.name)?")
+      try await review("\(onlyRunning ? "Switch to" : "Open") \(app.label.name)?")
     }
-    await perform(onlyRunning ? "switch" : "open", on: app)
+    return try await perform(onlyRunning ? "switch" : "open", on: app)
   }
 
   static func check() {
@@ -208,7 +210,12 @@ enum Applications {
       switch parts[0] {
       case "icon": icon(for: apps[index], index: index)
       case "open", "switch":
-        await perform(String(parts[0]), on: apps[index])
+        do {
+          _ = try await perform(String(parts[0]), on: apps[index])
+          emit("done")
+        } catch {
+          emit("error", (error as? TaskFailure)?.message ?? "Couldn’t activate this app.")
+        }
         return
       default:
         emit("error", "Unsupported app request.")

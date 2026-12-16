@@ -5,7 +5,7 @@
 <h1 align="center">Cueglide</h1>
 <p align="center"><strong>Click once. Say what to do. Watch it happen on your Mac.</strong></p>
 
-Cueglide sits at the edge of your screen. Click the logo or press **Control + Option + Space**, then speak one English command. When the bars turn mint, the microphone is listening. Pause after your request. The logo shows dots while Cueglide works and a check when the action finishes.
+Cueglide sits at the edge of your screen. Click the logo or press **Control + Option + Space**, then say what you want in one English phrase. When the bars turn mint, the microphone is listening. Pause after your request. The logo shows dots while Cueglide works and a check when the action finishes.
 
 <p align="center">
   <img src="docs/listening.png" width="54" alt="Mint bars show microphone activity">
@@ -15,28 +15,41 @@ Cueglide sits at the edge of your screen. Click the logo or press **Control + Op
 
 ## Try it
 
+Try **“Focus Search then type summer holidays”** in an app with a field named Search. Cueglide finds the field, checks it has focus, and shows the proposed text. Say **“confirm”** to insert it. The text stays in the field for you to review or submit.
+
+Say up to five steps in one phrase, using **“then”** between steps. For example, **“Switch to Calendar then scroll down”** brings a running app forward and scrolls its active window. Use a name that matches what your Mac shows. Typing and rewriting finish the sequence. Everything after **“type”** is literal text, including words like **“then click”**.
+
 | Say | What happens |
 | --- | --- |
 | “Open Calculator” | Opens an exact match from the apps on your Mac. |
 | “Switch to Calendar” | Brings the running app forward and checks that it became active. |
-| “Scroll down” | Sends a scroll to the center of the active window. |
+| “Scroll down” | Scrolls the active window and looks for movement in the requested direction. |
+| “Focus Search” | Moves to a uniquely named editable field and verifies focus. |
+| “Check Spelling” | Asks before turning on a checkbox. If it’s already checked, leaves it alone. |
+| “Uncheck Spelling” | Turns it off after confirmation and reads the state back. |
 | “Click Export” | Finds a matching control in the window and asks before pressing it. |
 | “Choose New Tab” | Finds a named menu item in the active app and asks before choosing it. |
 | “Type see you tomorrow” | Previews the text to insert at the cursor or replace the selection. |
 | “Make this shorter” | Rewrites selected text locally and shows the proposed replacement. |
 
-Clear app and scroll commands run immediately. Clicks, menu choices, edits and any action inferred by the local language model need confirmation. Review the target or wording, then say **“confirm”** or click **Confirm**. Say **“cancel”** to dismiss it. The review expires after 20 seconds.
+Explicit app, field focus and scroll commands run immediately. Clicks, checkbox changes, menu choices, edits and actions inferred by the local language model need confirmation. Each confirmation applies to one step. Review the target or wording, then say **“confirm”** or click **Confirm**. Say **“cancel”** to dismiss it. The review expires after 20 seconds.
 
-Click the logo or use the shortcut again to stop listening. Actions already sent to macOS can’t be recalled. Drag the logo to move it. Right-click for the optional editor, app search and **Quit**.
+Click the logo or use the shortcut again to stop a task. Actions already sent to macOS can’t be recalled. Drag the logo to move it. Right-click for the optional editor, app search and **Quit**.
 
 ## What Cueglide can reach
 
 - **Microphone** is requested when you start listening. The speech model loads in advance with the microphone off. Each command and confirmation gets its own audio stream.
 - **Accessibility** is needed for scrolling, controls and text in other apps. Enable Cueglide in **System Settings → Privacy & Security → Accessibility** for those actions. App discovery, switching and the built-in draft work without it.
-- **Apple Intelligence** handles less predictable phrasing and rewrites when the on-device model is available. Common commands work without it. This build handles one action per request.
+- **Apple Intelligence** handles less predictable phrasing and rewrites when the on-device model is available. Common commands work without it.
 - **App support** depends on the app’s macOS Accessibility interface. Use an exact, unique name for a control. Focus a standard editable text field first for typing, or select a short passage for a rewrite. Protected fields are excluded. Some custom views, web content and menus expose too little information to act on.
 
-Cueglide checks the foreground app and window again before a click or edit. A changed control or selection cancels the request. After editing, it tries to read the replacement back. If the app can’t verify the edit, check the field before retrying. A scroll or button press can be accepted even if the visible page doesn’t change.
+### How a task proceeds
+
+Cueglide parses the request before it starts. It uses macOS Accessibility to look up the controls it needs, without screenshots. Switching uses the system’s list of running processes. Direct commands skip language model generation.
+
+Each step checks its result before continuing. After a click, Cueglide looks for a changed button state, window, window title or newly focused field. Those are signs that the app responded. They cannot prove a downstream operation finished. An edit gets read back. A scroll needs an observable vertical scrollbar. On a slow interface, Cueglide checks again briefly and never repeats the action automatically.
+
+If a target changes during review, several controls match or the result is unclear, Cueglide stops and names the step. Check the app before trying again. Earlier changes stay in place.
 
 <details>
 <summary><strong>Dictate and correct a draft</strong></summary>
@@ -86,6 +99,6 @@ scripts/build-app
 CUEGLIDE_TEST_HELPER=target/Cueglide.app/Contents/MacOS/cueglide-helper scripts/test-voice
 ~~~
 
-The checks cover Rust formatting, tests, Clippy, native command routing, selection checks, app discovery, audio conversion and signing. The voice tests synthesize English speech to files and replay it without a microphone or external app actions. They include a command mixed with hum and hiss, noise alone, a draft correction, a change of app and a [chart edit](docs/studio.md).
+The checks cover Rust formatting, tests, Clippy, native command routing, selection checks, app discovery, audio conversion and signing. The native task tests use a simulated app to check delayed controls, changed selections, ambiguous labels, checkbox state and unverified clicks. The voice tests synthesize English speech to files and replay it without a microphone or external app actions. They include a two-step request and confirmation, a command mixed with hum and hiss, noise alone, a draft correction, a change of app and a [chart edit](docs/studio.md).
 
 For a manual test, open a disposable document. Select a sentence, say “make this shorter” and review the proposal. Change the selection before confirming and verify that the original text stays intact. Repeat without changing the selection and verify the replacement.

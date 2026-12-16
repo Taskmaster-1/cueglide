@@ -151,6 +151,13 @@ struct Voice {
       SpeechFilter.check()
       Applications.check()
       Computer.check()
+      #if COMPUTER_TESTS
+        do {
+          try await ComputerTests.run()
+        } catch {
+          fatalError("Computer task checks failed: \(error)")
+        }
+      #endif
       #if STUDIO
         Planner.check()
       #endif
