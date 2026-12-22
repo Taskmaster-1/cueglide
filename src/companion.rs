@@ -49,7 +49,6 @@ pub struct Companion {
     unheard: u8,
     // An answer or a question that arrived in the middle of a phrase.
     held: Option<Event>,
-    speaking: bool,
     cued: bool,
     until: Option<Instant>,
     size: Option<(f32, f32)>,
@@ -147,7 +146,6 @@ impl Panel {
         self.agent.screen = false;
         self.agent.unheard = 0;
         self.agent.held = None;
-        self.agent.speaking = false;
         self.agent.state = State::Idle;
         self.agent.until = None;
     }
@@ -251,7 +249,7 @@ impl Panel {
         // Never cut off a reply to something the helper said.
         let replying = matches!(self.agent.state, State::Answer(_) | State::Review(_))
             && self.agent.screen
-            && (self.agent.speaking || self.agent.unheard > 0);
+            && (self.caption.is_some() || self.agent.unheard > 0);
         let extra = Duration::from_secs(if replying { 20 } else { 0 });
         self.agent.until.map(|end| end + extra)
     }
@@ -267,7 +265,6 @@ impl Panel {
             return;
         }
         self.agent.preview = None;
-        self.agent.speaking = true;
         self.agent.cued = false;
         if self.agent.screen && self.agent.busy() {
             // Pause the task while the user speaks.
@@ -392,9 +389,7 @@ impl Panel {
     }
 
     pub fn voice_command(&mut self, raw: &str) {
-        let expired = self.expired();
-        self.agent.speaking = false;
-        if expired {
+        if self.expired() {
             self.collapse();
             return;
         }
@@ -909,9 +904,19 @@ mod tests {
         phrase(&mut s, "Confirm");
         answered(&mut s, "Friday it is.");
 
-        // A follow-up in the same conversation, and one after a short break.
+        // A follow-up. Its answer waits until the user finishes a phrase.
         phrase(&mut s, "Who’s coming?");
+        s.speech(Event::Onset);
+        let end = Instant::now() + Duration::from_secs(5);
+        while s.agent.held.is_none() {
+            assert!(Instant::now() < end, "The answer cut into a phrase");
+            if let Some(event) = s.next_event() {
+                s.control_event(event);
+            }
+        }
+        s.speech(Event::Final(String::new()));
         answered(&mut s, "Ana and Sam.");
+        // One more after a short break.
         s.park();
         assert_eq!(s.agent.state, State::Idle);
         let (mut helper, _) = s.agent.parked.take().unwrap();

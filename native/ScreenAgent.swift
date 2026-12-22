@@ -30,7 +30,10 @@ final class ScreenAgent {
   private var unsent: [[String: Any]] = []
   private var picture: ScreenPicture?
   private var approval: Approval?
-  private var command = ""
+  // Typed since the last click or key, to show what Return would send or run.
+  private var typed = ""
+  // The app with a message that was typed and has not been sent.
+  private var draft = ""
   private var shifts = 0
   private var current = ""
 
@@ -70,8 +73,8 @@ final class ScreenAgent {
     # Asking first
     - Call confirm right before a step that is hard to undo or reaches other people: sending, \
     posting, submitting, calling, inviting, deleting, buying, booking, subscribing, changing \
-    sharing, permissions, accounts or security settings, installing or running software, and \
-    entering private details in a form.
+    sharing, permissions, accounts or security settings, installing software, running a command, \
+    and entering private details in a form.
     - Do everything else first, so confirm comes last. Say exactly what will happen, with the \
     names, amounts and wording that matter.
     - One approval covers one step as described. Don't ask about ordinary steps.
@@ -162,7 +165,8 @@ final class ScreenAgent {
     said = [request] + (try await ears.listen())
     steps = []
     approval = nil
-    command = ""
+    typed = ""
+    draft = ""
     shifts = 0
     let answer: String
     do {
@@ -204,13 +208,14 @@ final class ScreenAgent {
       for call in reply.calls {
         switch call {
         case .computer(let id, let actions, let checks):
-          if !words.isEmpty {
-            remarks.append("The user spoke first, so none of these steps ran.")
-          } else if try await !clear(checks) {
+          let agreed = words.isEmpty ? try await clear(checks) : checks.isEmpty
+          if !agreed {
             // The service won't go on from a step that was not acknowledged.
-            steps.append("asked about a flagged step, and the user said no")
+            steps.append("skipped a flagged step, because the user didn’t agree to it")
             model.close()
             forgotten = true
+          } else if !words.isEmpty {
+            remarks.append("The user spoke first, so none of these steps ran.")
           } else if let problem = try await carryOut(actions) {
             remarks.append(problem)
           }
@@ -260,11 +265,11 @@ final class ScreenAgent {
   }
 
   private func allowed(_ risk: Risk, _ question: String) async throws -> Bool {
-    if let approval, approval.covers(risk) {
-      self.approval = nil
-      return true
-    }
-    return try await ask(question)
+    let covered = approval?.covers(risk) == true
+    if covered { approval = nil }
+    if !covered, try await !ask(question) { return false }
+    if risk == .send { draft = "" }
+    return true
   }
 
   // The service itself can flag a step. The user decides, never the model.
@@ -411,12 +416,21 @@ final class ScreenAgent {
     guard !desktop.covered(at, in: picture) else { return Self.covered }
     let target = await desktop.target(at, in: picture)
     let label = Self.short(target.label)
-    if risky, !target.isEditor, let risk = Risk.label(target.label) {
+    if risky, !target.isEditor {
       let place = target.app.isEmpty ? "" : " in \(target.app)"
-      guard try await allowed(risk, "Click “\(label)”\(place)?") else { return Self.declined }
-      guard await desktop.target(at, in: picture) == target else { return Self.moved }
+      var question: (Risk, String)?
+      if let risk = Risk.label(target.label) {
+        question = (risk, "Click “\(label)”\(place)?")
+      } else if label.isEmpty, !draft.isEmpty, draft == target.app {
+        // Some apps have a send button that is only a picture.
+        question = (.send, "Click a button without a name\(place)? It can send what’s written.")
+      }
+      if let (risk, text) = question {
+        guard try await allowed(risk, text) else { return Self.declined }
+        guard await desktop.target(at, in: picture) == target else { return Self.moved }
+      }
     }
-    command = ""
+    typed = ""
     show(label.isEmpty ? "Clicking" : "Clicking “\(label)”")
     return nil
   }
@@ -428,16 +442,14 @@ final class ScreenAgent {
     let focus = desktop.focus()
     let name = Self.name(keys)
     if let (risk, effect) = Risk.press(chord, focus: focus) {
+      let about = risk == .run || risk == .send ? Self.excerpt(typed) : ""
       let question =
-        risk != .run
-        ? "Press \(name) in \(focus.app)? \(effect)"
-        : command.isEmpty
-          ? "Run what’s in \(focus.app)? \(effect)" : "Run this in \(focus.app)?\n\(command)"
+        "Press \(name) in \(focus.app)? \(effect)" + (about.isEmpty ? "" : "\n\(about)")
       guard try await allowed(risk, question) else { return Self.declined }
       guard desktop.focus().isSamePlace(as: focus) else { return Self.moved }
     }
     // Other keys can edit the line or recall an older one.
-    command = ""
+    typed = keys == Self.newLine ? typed + "\n" : ""
     show("Pressing \(name)")
     return nil
   }
@@ -450,22 +462,40 @@ final class ScreenAgent {
       }
     }
     let lines = text.split(omittingEmptySubsequences: false) { $0.isNewline }
+    let start = desktop.focus()
+    // Code has many lines. One question covers them all, before any is typed.
+    let isCode = lines.count > 1 && start.mayRun && !start.isTerminal && !start.isSecret
+    if isCode {
+      let question =
+        "Type this in \(start.app)? If a terminal is selected there, it runs.\n\(Self.excerpt(text))"
+      guard try await allowed(.run, question) else { return Self.declined }
+    }
     for (index, line) in lines.enumerated() {
       let focus = desktop.focus()
       guard !focus.isSecret else { return "this is a password field. The user has to fill it in." }
+      guard !isCode || focus.isSamePlace(as: start) else { return Self.moved }
       if !line.isEmpty {
-        if focus.isTerminal { command = String((command + line).suffix(600)) }
+        typed += line
+        if Risk.returnSends(focus) { draft = focus.app }
         show("Typing “\(Self.short(String(line)))”")
         if let problem = try await perform(.type(String(line)), in: picture) { return problem }
       }
       guard index < lines.count - 1 else { break }
       // A message with several lines must not go out after the first one.
       let final = index == lines.count - 2 && lines[lines.count - 1].isEmpty
-      let keys = !final && Risk.returnSends(focus) ? ["SHIFT", "ENTER"] : ["ENTER"]
-      if let problem = try await prepare(keys) { return problem }
+      let keys = !final && Risk.returnSends(focus) ? Self.newLine : ["ENTER"]
+      if !isCode, let problem = try await prepare(keys) { return problem }
       if let problem = try await perform(.press(keys), in: picture) { return problem }
     }
     return nil
+  }
+
+  private static let newLine = ["SHIFT", "ENTER"]
+
+  // Both ends of a long text, because either can hold the part that matters.
+  private static func excerpt(_ text: String) -> String {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return text.count > 600 ? "\(text.prefix(400)) … \(text.suffix(200))" : text
   }
 
   private static func short(_ text: String, _ limit: Int = 40) -> String {

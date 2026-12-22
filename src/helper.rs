@@ -112,7 +112,7 @@ impl Drop for Helper {
     fn drop(&mut self) {
         if self.lets_go {
             drop(self.child.stdin.take());
-            for _ in 0..20 {
+            for _ in 0..50 {
                 if matches!(self.child.try_wait(), Ok(Some(_))) {
                     return;
                 }
@@ -121,5 +121,32 @@ impl Drop for Helper {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_can_let_go_of_the_mouse_before_it_ends() {
+        let marker = std::env::temp_dir().join(format!("cueglide-let-go-{}", std::process::id()));
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "echo ready; cat >/dev/null; echo >\"$0\""])
+            .arg(&marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        drop(Helper {
+            child,
+            events: mpsc::channel().1,
+            lets_go: true,
+        });
+        std::fs::remove_file(marker).unwrap();
     }
 }

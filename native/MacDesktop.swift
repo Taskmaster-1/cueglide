@@ -37,6 +37,7 @@ final class MacDesktop: ScreenDesktop {
   private var watched: (id: CGDirectDisplayID, frame: CGRect, hidden: Set<pid_t>)?
   private var seen: CGImage?
   private var user = UserInput()
+  private var editors: [String: Bool] = [:]
 
   // MARK: Watching
 
@@ -279,11 +280,23 @@ final class MacDesktop: ScreenDesktop {
     return target
   }
 
+  // VS Code and the many editors built from it all contain this file.
+  private func isCodeEditor(_ app: NSRunningApplication?) -> Bool {
+    guard let app, let bundle = app.bundleIdentifier else { return false }
+    if let known = editors[bundle] { return known }
+    let file = app.bundleURL?.appending(path: "Contents/Resources/app/product.json").path
+    let isOne =
+      Risk.isCodeEditor(bundle) || file.map(FileManager.default.fileExists(atPath:)) == true
+    editors[bundle] = isOne
+    return isOne
+  }
+
   func focus() -> ScreenFocus {
     var focus = ScreenFocus()
     let app = front()
     focus.app = app?.localizedName ?? "the current app"
     focus.bundle = app?.bundleIdentifier ?? ""
+    focus.hasTerminal = isCodeEditor(app)
     let field = element(system, kAXFocusedUIElementAttribute)
     if let field {
       focus.role = read(field, kAXRoleAttribute) as? String ?? ""

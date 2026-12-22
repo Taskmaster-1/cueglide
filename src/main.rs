@@ -128,11 +128,13 @@ impl Panel {
                     self.caption = Some(text);
                 }
             }
-            Event::Final(text) if self.caption.take().is_some() => {
+            Event::Final(text) if self.caption.is_some() => {
                 if self.agent.compact {
                     self.voice_command(&text);
+                    self.caption = None;
                     return;
                 }
+                self.caption = None;
                 if self.apps.is_some() {
                     self.app_phrase(&text);
                     return;

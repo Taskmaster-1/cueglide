@@ -231,6 +231,15 @@ enum ScreenTests {
     expect(press(["ENTER"], sheet) == nil && press(["ENTER"], field) == nil)
     expect(press(["CMD", "ENTER"], mail) == .send)
     expect(press(["ENTER"], shell) == .run && press(["ENTER"], editor) == .run)
+    // An editor that names its panes is trusted. One that doesn't is not.
+    var pane = editor
+    pane.hasTerminal = true
+    pane.label = "main.swift, Editor Group 1"
+    expect(press(["ENTER"], pane) == nil)
+    pane.label = ""
+    expect(press(["ENTER"], pane) == .run)
+    expect(press(["ENTER"], ScreenFocus(bundle: "com.example", hasTerminal: true)) == .run)
+    expect(Risk.isCodeEditor("com.jetbrains.intellij") && !Risk.isCodeEditor("com.apple.Notes"))
     expect(press(["CMD", "V"], shell) == .run && press(["CMD", "V"], mail) == nil)
     expect(press(["CMD", "DELETE"], files) == .delete && press(["DELETE"], files) == .delete)
     expect(press(["DELETE"], field) == nil && press(["CMD", "DELETE"], field) == nil)
@@ -567,8 +576,8 @@ enum ScreenTests {
     shell.answers = ["confirm", "reply\tno"]
     shell.plan({ steps(.type("ls -la\nrm -rf build\n")) }, { words("Ok.") })
     _ = try await shell.run()
-    expect(
-      shell.reviews == ["Run this in Terminal?\nls -la", "Run this in Terminal?\nrm -rf build"])
+    let runs = "Press Return in Terminal? It runs the command there.\n"
+    expect(shell.reviews == [runs + "ls -la", runs + "rm -rf build"])
     expect(shell.desktop.log == ["type ls -la", "press ENTER", "type rm -rf build"])
 
     // A message with two lines goes out once, whole, and only when approved.
@@ -580,7 +589,39 @@ enum ScreenTests {
     _ = try await chat.run()
     expect(
       chat.desktop.log == ["type Hi Sam", "press SHIFT+ENTER", "type Running late", "press ENTER"])
-    expect(chat.reviews == ["Press Return in Slack? It can send what’s written."])
+    expect(
+      chat.reviews == [
+        "Press Return in Slack? It can send what’s written.\nHi Sam\nRunning late"
+      ])
+
+    // The send button may be a picture that nothing describes.
+    let icon = Stage()
+    icon.desktop.focused = chat.desktop.focused
+    icon.desktop.target = ScreenTarget(label: "", role: "AXGroup", app: "Slack")
+    icon.answers = ["reply\tno, wait", "confirm"]
+    icon.plan(
+      { steps(button, .type("On my way"), button) }, { steps(button, button) }, { words("Sent.") })
+    _ = try await icon.run()
+    let unnamed = "Click a button without a name in Slack? It can send what’s written."
+    expect(icon.reviews == [unnamed, unnamed])
+    expect(icon.desktop.log == ["click 10,20", "type On my way", "click 10,20", "click 10,20"])
+
+    // Code goes in after one question, not one for every line.
+    for answer in ["confirm", "reply\tno"] {
+      let code = Stage()
+      code.desktop.focused = ScreenFocus(app: "Code", bundle: "com.example", hasTerminal: true)
+      code.answers = [answer]
+      code.plan({ steps(.type("let a = 1\nlet b = 2\n")) }, { words("Ok.") })
+      _ = try await code.run()
+      expect(
+        code.reviews == [
+          "Type this in Code? If a terminal is selected there, it runs.\nlet a = 1\nlet b = 2"
+        ])
+      expect(
+        code.desktop.log
+          == (answer == "confirm"
+            ? ["type let a = 1", "press ENTER", "type let b = 2", "press ENTER"] : []))
+    }
 
     let trash = Stage()
     trash.desktop.target = ScreenTarget(label: "Trash", role: "AXDockItem", app: "Dock")
@@ -634,6 +675,19 @@ enum ScreenTests {
     expect(refused.desktop.log.isEmpty && refused.model.closed == 1)
     expect(!refused.model.told(1).contains("computer_call_output"))
     expect(refused.model.told(1).contains("no, leave it"))
+
+    // Talking over a flagged step is not agreeing to it either.
+    let spoken = Stage()
+    spoken.plan(
+      {
+        spoken.inbox.push("say\tuse the other site")
+        return steps(button, checks: flagged)
+      }, { words("Ok.") })
+    _ = try await spoken.run()
+    expect(spoken.desktop.log.isEmpty && spoken.reviews.isEmpty && spoken.model.closed == 1)
+    let sent = try JSONSerialization.data(withJSONObject: spoken.model.inputs[1])
+    expect(!String(decoding: sent, as: UTF8.self).contains("acknowledged"))
+    expect(spoken.model.told(1).hasSuffix("use the other site"))
   }
 
   private static func recovery() async throws {

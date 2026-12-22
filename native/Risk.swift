@@ -24,12 +24,15 @@ struct ScreenFocus: Equatable {
   // What Return presses in a dialog.
   var defaultButton = ""
   var isSecret = false
+  // A code editor with a terminal built in.
+  var hasTerminal = false
 
   var isEditor: Bool { Self.editors.contains(role) }
-  // Code editors name their built-in terminal.
   var isTerminal: Bool {
     Risk.isTerminal(bundle) || label.lowercased().hasPrefix("terminal")
   }
+  // Code editors rarely say whether the file or the terminal is selected.
+  var mayRun: Bool { isTerminal || hasTerminal && (!isEditor || label.isEmpty) }
 
   func isSamePlace(as other: Self) -> Bool {
     bundle == other.bundle && role == other.role && label == other.label
@@ -139,6 +142,10 @@ enum Risk: CaseIterable {
     "com.apple.terminal", "com.googlecode.iterm2", "dev.warp", "com.mitchellh.ghostty",
     "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper",
   ]
+  private static let codeEditors = [
+    "com.microsoft.vscode", "com.jetbrains", "com.google.android.studio", "dev.zed",
+    "com.panic.nova",
+  ]
   private static let messengers = [
     "com.apple.mobilesms", "com.tinyspeck.slackmacgap", "net.whatsapp", "desktop.whatsapp",
     "ru.keepcoder.telegram", "org.telegram", "com.tdesktop.telegram", "com.hnc.discord",
@@ -156,6 +163,7 @@ enum Risk: CaseIterable {
   }
 
   static func isTerminal(_ bundle: String) -> Bool { matches(bundle, terminals) }
+  static func isCodeEditor(_ bundle: String) -> Bool { matches(bundle, codeEditors) }
 
   // Web apps where Return starts a new line or moves to the next cell.
   private static let documents = [
@@ -182,6 +190,7 @@ enum Risk: CaseIterable {
     if focus.isTerminal, enter || command && chord.letters.contains("v") {
       return (.run, enter ? "It runs the command there." : "Pasted lines can run at once.")
     }
+    if focus.mayRun, enter { return (.run, "If a terminal is selected there, it runs a command.") }
     if enter {
       let sends = "It can send what’s written."
       if command || chord.flags.contains(.maskControl) { return (.send, sends) }

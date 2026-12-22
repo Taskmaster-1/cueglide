@@ -39,10 +39,7 @@ final class ModelSocket: ScreenModel {
     self.key = key
     self.url = url
     self.patience = patience
-    let config = URLSessionConfiguration.ephemeral
-    // Waiting between turns is normal. Each reply has its own time limit.
-    config.timeoutIntervalForRequest = 3600
-    session = URLSession(configuration: config)
+    session = URLSession(configuration: .ephemeral)
   }
 
   func warm() { _ = connect() }
