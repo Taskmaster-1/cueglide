@@ -331,6 +331,9 @@ final class ScreenAgent {
   // Returns why it stopped early, for the model, or nothing if every step ran.
   private func carryOut(_ actions: [ScreenAction?]) async throws -> String? {
     guard let picture else { return "Look at the screen first." }
+    if model.reviewsActions, actions.count > 1 {
+      return try await visibleSteps(actions, in: picture)
+    }
     for (index, action) in actions.enumerated() {
       let place = "Stopped at step \(index + 1) of \(actions.count): "
       if index > 0 { try await desktop.settle(.between) }
@@ -345,8 +348,82 @@ final class ScreenAgent {
     return nil
   }
 
-  // A subscription proposes just one action. Bind the review to that action,
-  // not an earlier natural language description from a different turn.
+  // Plan only against the current picture. A click and the literal text for
+  // its empty field share one review. Other controls retain their own review.
+  private func visibleSteps(_ actions: [ScreenAction?], in picture: ScreenPicture) async throws
+    -> String?
+  {
+    let start = desktop.focus()
+    let refresh =
+      "The remaining controls need a fresh picture. Check the result and propose one step."
+    var targets: [Int: ScreenTarget] = [:]
+    for (index, action) in actions.enumerated() {
+      guard case .click(.left, let point, [])? = action else { continue }
+      guard picture.place(point) != nil, !desktop.covered(point, in: picture),
+        !desktop.shifted(point)
+      else { return refresh }
+      let target = await desktop.target(point, in: picture)
+      guard target.app == start.app, !target.label.isEmpty, target.element != nil,
+        Risk.label(target.label) == nil, !targets.values.contains(target)
+      else { return refresh }
+      targets[index] = target
+    }
+
+    var index = 0
+    while index < actions.count {
+      guard case .click(.left, let point, [])? = actions[index], let target = targets[index] else {
+        return refresh
+      }
+      if index > 0 { try await desktop.settle(.between) }
+      if try await stepAside() { return refresh }
+      let before = desktop.focus()
+      guard ears.quiet, before.bundle == start.bundle, before.window == start.window,
+        before.app == start.app, !desktop.covered(point, in: picture), !desktop.shifted(point),
+        await desktop.target(point, in: picture) == target
+      else { return refresh }
+
+      if index + 1 < actions.count, case .type(let text)? = actions[index + 1] {
+        guard target.isEditor, target.canFill, !before.mayRun, !Risk.holdsPrivateNumber(text) else {
+          return
+            "Cannot safely combine focus and typing. Inspect the picture and use separate steps."
+        }
+        guard try await ask("Fill “\(Self.short(target.label))” in \(target.app)?\n\(text)") else {
+          throw TaskFailure.cancelled
+        }
+        guard desktop.focus() == before, !desktop.covered(point, in: picture),
+          !desktop.shifted(point),
+          await desktop.target(point, in: picture) == target, ears.quiet
+        else { return refresh }
+        typed = ""
+        show("Clicking “\(Self.short(target.label))”")
+        if let problem = try await perform(.click(.left, point, []), in: picture) { return problem }
+        try await desktop.settle(.between)
+        if try await stepAside() { return refresh }
+        let focused = desktop.focus()
+        guard focused.element == target.element, focused.app == before.app,
+          focused.bundle == before.bundle, focused.window == before.window,
+          focused.role == target.role, focused.label == target.label,
+          !focused.isSecret, !focused.mayRun, !desktop.covered(point, in: picture),
+          await desktop.target(point, in: picture) == target, desktop.focus() == focused,
+          ears.quiet
+        else { return refresh }
+        if let problem = try await write(text, in: picture) { return problem }
+        index += 2
+      } else {
+        // A button can change views. Never act on the old picture after it.
+        let click = ScreenAction.click(.left, point, [])
+        try await reviewSubscription(click, in: picture)
+        guard await desktop.target(point, in: picture) == target, ears.quiet else { return refresh }
+        if let problem = try await attempt(click, first: true, in: picture) { return problem }
+        index += 1
+        if index < actions.count, target.role != "AXCheckBox" && target.role != "AXRadioButton" {
+          return refresh
+        }
+      }
+    }
+    return nil
+  }
+
   private func reviewSubscription(_ action: ScreenAction, in picture: ScreenPicture) async throws {
     let focus = desktop.focus()
     let question: String

@@ -38,9 +38,9 @@ with tempfile.TemporaryDirectory(prefix="cue-provider-") as tmp:
         with subprocess.Popen([binary, "--test-subscription", "claude"], env=env) as test:
             assert result(4)["content"][1]["mimeType"] == "image/jpeg"
             args = dict(action="type", x=0, y=0, dy=0, text="LIME 472")
-            send(5, "tools/call", name="cueglide_step", arguments=args)
+            send(5, "tools/call", name="cueglide_step", arguments={"steps": [args]})
             assert "Simulation complete" in result(5)["content"][0]["text"]
-            send(6, "tools/call", name="cueglide_step", arguments=dict(args, action="finish"))
+            send(6, "tools/call", name="cueglide_step", arguments={"steps": [dict(args, action="finish")]})
             assert "Finished" in result(6)["content"][0]["text"]
             assert test.wait(timeout=10) == 0
         assert not (Path(tmp)/"cueglide-mcp.sock").exists()

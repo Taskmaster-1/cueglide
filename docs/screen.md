@@ -13,7 +13,9 @@ With screen control on, Cueglide can do things that need eyes. It watches the di
 | “Where do I change the page size?” | Moves the pointer there and explains. |
 | “Stop” | Ends the task at once and lets go of the mouse and keyboard. |
 
-Simple commands like “Open Notes” still start on your Mac. A task that needs more context, or a direct command that fails, can use the screen agent. In subscription mode Cueglide proposes one action at a time. Check the target before you approve a click, keystroke or text insertion. Moving the pointer, scrolling and waiting can happen without a prompt.
+Simple commands like “Open Notes” still start on your Mac. A task that needs more context, or a direct command that fails, can use the screen agent. In subscription mode Cueglide can plan up to four steps from one picture. It checks visible targets before acting and looks again when the view changes. Check the target before you approve a click, keystroke or text insertion. Moving the pointer, scrolling and waiting can happen without a prompt.
+
+If you ask to fill a named, empty field, one confirmation can cover both focusing it and entering the displayed text. Cueglide checks the actual Accessibility control again after focus moves. If the field, app or window changes, the rest of that plan stops. Other clicks retain their own reviews. Keyboard shortcuts and actions identified as risky require separate steps.
 
 ## Choose a provider
 

@@ -7,6 +7,9 @@ struct ScreenTarget: Equatable {
   var label = ""
   var role = ""
   var app = ""
+  // Local Accessibility identities never leave the helper.
+  var element: AXUIElement?
+  var canFill = false
 
   var isEditor: Bool { ScreenFocus.editors.contains(role) }
 }
@@ -26,6 +29,7 @@ struct ScreenFocus: Equatable {
   var isSecret = false
   // A code editor with a terminal built in.
   var hasTerminal = false
+  var element: AXUIElement?
 
   var isEditor: Bool { Self.editors.contains(role) }
   var isTerminal: Bool {

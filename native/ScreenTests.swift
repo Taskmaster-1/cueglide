@@ -25,6 +25,7 @@ private final class PretendDesktop: ScreenDesktop {
   // Lets a test speak or change the screen at an exact moment.
   var during: (ScreenAction) -> Void = { _ in }
   var asked: () -> Void = {}
+  var at: (CGPoint) -> ScreenTarget? = { _ in nil }
 
   func settled() { activity = .none }
   func rest() async throws -> Bool {
@@ -46,7 +47,7 @@ private final class PretendDesktop: ScreenDesktop {
   func covered(_ pixel: CGPoint, in picture: ScreenPicture) -> Bool { isCovered }
   func target(_ pixel: CGPoint, in picture: ScreenPicture) async -> ScreenTarget {
     asked()
-    return target
+    return at(pixel) ?? target
   }
   func focus() -> ScreenFocus { focused }
   func perform(
@@ -201,6 +202,7 @@ enum ScreenTests {
     try await listening()
     routing()
     try await subscriptions()
+    try await batches()
     try await connection()
   }
 
@@ -847,7 +849,7 @@ enum ScreenTests {
     func parse(_ name: String, _ text: String = "", _ x: Int = 10) throws -> ScreenReply {
       try SubscriptionModel.decode(
         JSONEncoder().encode(
-          SubscriptionModel.Proposal(action: name, text: text, x: x, y: 20, dy: 0)))
+          SubscriptionModel.Plan(steps: [.init(action: name, text: text, x: x, y: 20, dy: 0)])))
     }
     for invalid in [("exec", "", 0), ("type", "a\nb", 0), ("click", "", -1), ("finish", "", 0)] {
       do { _ = try parse(invalid.0, invalid.1, invalid.2); expect(false) } catch is TaskFailure {}
@@ -867,6 +869,83 @@ enum ScreenTests {
     approved.plan({ try parse("click") }, { words("Done") })
     _ = try await approved.run()
     expect(approved.desktop.log == ["click 10,20"] && approved.reviews.count == 1)
+  }
+
+  private static func batches() async throws {
+    typealias Proposal = SubscriptionModel.Proposal
+    func parse(_ steps: [Proposal]) throws -> ScreenReply {
+      try SubscriptionModel.decode(JSONEncoder().encode(SubscriptionModel.Plan(steps: steps)))
+    }
+    let click = Proposal(action: "click", text: "", x: 10, y: 20, dy: 0)
+    let fill = Proposal(action: "fill", text: "museum", x: 80, y: 10, dy: 0)
+    for bad in [
+      [], Array(repeating: click, count: 5),
+      [click, Proposal(action: "keypress", text: "ENTER", x: 0, y: 0, dy: 0)],
+      [click, Proposal(action: "finish", text: "OK", x: 0, y: 0, dy: 0)],
+      [Proposal(action: "fill", text: "a\u{2028}b", x: 0, y: 0, dy: 0)],
+    ] {
+      do { _ = try parse(bad); expect(false) } catch is TaskFailure {}
+    }
+    let field = AXUIElementCreateApplication(10071)
+    let other = AXUIElementCreateApplication(10072)
+    let search = ScreenTarget(
+      label: "Search", role: "AXTextArea", app: "Sample", element: field, canFill: true)
+    let checkbox = ScreenTarget(label: "Filter", role: "AXCheckBox", app: "Sample", element: other)
+    let ready = ScreenFocus(
+      app: "Sample", bundle: "com.example.sample", role: "AXTextArea", label: "Search",
+      element: field)
+    func make(_ steps: [Proposal]) -> Stage {
+      let s = Stage()
+      s.model.reviewsActions = true
+      s.desktop.target = search
+      s.desktop.at = { point in point.x == 10 ? checkbox : nil }
+      s.answers = ["confirm", "confirm"]
+      s.plan({ try parse(steps) }, { words("Checked.") })
+      return s
+    }
+
+    let group = make([click, fill])
+    group.desktop.during = { [unowned group] action in
+      if case .click(_, let point, _) = action, point.x == 80 { group.desktop.focused = ready }
+    }
+    _ = try await group.run()
+    expect(group.desktop.log == ["click 10,20", "click 80,10", "type museum"])
+    expect(group.model.inputs.count == 2 && group.desktop.pictures == 2)
+    expect(group.reviews == ["Click “Filter” in Sample?", "Fill “Search” in Sample?\nmuseum"])
+
+    let denied = make([fill])
+    denied.answers = ["reply\tno"]
+    do { _ = try await denied.run(); expect(false) } catch let e as TaskFailure {
+      expect(e.isCancelled)
+    }
+    expect(denied.desktop.log.isEmpty)
+
+    for change in ["different field", "secret", "window", "nonempty", "speech"] {
+      let s = make([fill])
+      s.desktop.during = { [unowned s] _ in
+        s.desktop.focused = ready
+        switch change {
+        case "different field": s.desktop.focused.element = other
+        case "secret": s.desktop.focused.isSecret = true
+        case "window": s.desktop.focused.window = "Other"
+        case "nonempty": s.desktop.target.canFill = false
+        default: s.inbox.push("say\tactually stop")
+        }
+      }
+      _ = try await s.run()
+      expect(s.desktop.log == ["click 80,10"], change)
+    }
+    let moved = make([click, fill])
+    moved.desktop.during = { [unowned moved] _ in moved.desktop.target.element = other }
+    _ = try await moved.run()
+    expect(moved.desktop.log == ["click 10,20"] && moved.reviews.count == 1)
+    let risky = make([fill, click])
+    risky.desktop.at = { point in
+      point.x == 10
+        ? ScreenTarget(label: "Send", role: "AXButton", app: "Sample", element: other) : nil
+    }
+    _ = try await risky.run()
+    expect(risky.desktop.log.isEmpty && risky.reviews.isEmpty)
   }
 
   private static func routing() {
