@@ -45,6 +45,20 @@ struct Panel {
 }
 
 impl Panel {
+    fn providers(&mut self) {
+        if self.mic != Mic::Off {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new(exe.with_file_name("cueglide-helper"))
+                .arg("--providers")
+                .status();
+        });
+    }
+
     fn toggle(&mut self) {
         if self.apps.as_ref().is_some_and(|apps| apps.pending) {
             return;

@@ -13,38 +13,48 @@ With screen control on, Cueglide can do things that need eyes. It watches the di
 | “Where do I change the page size?” | Moves the pointer there and explains. |
 | “Stop” | Ends the task at once and lets go of the mouse and keyboard. |
 
-Commands that name an exact app, control or text, like “Open Notes” or “Click Export”, still run on your Mac without the model. They no longer ask first, unless the button could send, buy, delete, install or allow something. Rewrites still show you the new text.
+Simple commands like “Open Notes” still start on your Mac. A task that needs more context, or a direct command that fails, can use the screen agent. In subscription mode Cueglide proposes one action at a time. Check the target before you approve a click, keystroke or text insertion. Moving the pointer, scrolling and waiting can happen without a prompt.
 
-## Turn it on
+## Choose a provider
 
-You need an [OpenAI API key](https://platform.openai.com/api-keys) with access to `gpt-6.1-terra`. OpenAI bills your account for each task.
+Right-click the Cueglide logo, click the gear next to **Apps**, choose a provider and save. Finish the current task before switching. Give Cueglide **Accessibility** and **Screen Recording** access in **System Settings → Privacy & Security** to use the screen agent. Reopen it after changing Mac permissions.
 
-1. Run `target/Cueglide.app/Contents/MacOS/cueglide-helper --key` and paste the key. It is saved in your login keychain.
-2. Make any request that needs the screen. Cueglide asks once whether it may see and use it.
-3. Allow Cueglide under **System Settings → Privacy & Security** in both **Accessibility** and **Screen Recording**, then reopen it.
+| Mode | Behavior |
+| --- | --- |
+| Local only | Keeps speech, planning and visual lookup on this Mac. Choosing it removes saved screen approvals. |
+| Auto | Uses a waiting Claude Code session first, then the installed Codex CLI, otherwise Local only. It never chooses API billing or retries a failed request through another provider. |
+| ChatGPT via Codex | Uses the [Codex app server](https://learn.chatgpt.com/docs/app-server) and your ChatGPT plan. Run `codex login` and sign in with ChatGPT. The helper checks the account type before sending any image. |
+| Claude Code via MCP | Connects to a tool in the official, interactive Claude Code client. Follow the steps below. |
+| OpenAI API key | Uses the Responses API with `gpt-6.1-terra`. OpenAI bills API usage separately. |
 
-`cueglide-helper --forget-key` removes the key and your answer, and everything stays on your Mac again. macOS may ask you to unlock the key again after you rebuild the app.
+**ChatGPT** requires a recent Codex CLI in `~/.local/bin`, Homebrew, the standalone installation or Codex.app. Check `codex login status`. The installed client chooses the available model. It runs an ephemeral read-only thread. Codex and Claude Code are subject to plan limits and workspace policies. Neither requires pasting a subscription token into Cueglide.
 
-If `OPENAI_API_KEY` is set where you launch Cueglide, it is used instead of the saved key. An empty value turns screen control off.
+**Claude Code** works through [MCP](https://code.claude.com/docs/en/mcp). Sign in directly in the unmodified Claude Code client. The launcher checks for Claude account sign-in with `claude auth status`. Check your workspace’s usage and billing limits before continuing.
+
+1. In Terminal, from a folder you trust, run `target/Cueglide.app/Contents/MacOS/cueglide-helper --claude` or use the full command shown in settings. This starts Claude Code with the Cueglide tools for this session.
+2. Ask Claude Code to **call cueglide_listen**. Approve the tool there if prompted. Within 90 seconds, switch back to the app you want to work in and speak to Cueglide.
+3. Confirm sharing in Cueglide only if you started that listener. Claude Code proposes actions via `cueglide_step`. Keep its terminal open and check for tool permission prompts. A finished task closes the connection. Ask Claude Code to listen again for a new task.
+
+**API access** is optional. Run `target/Cueglide.app/Contents/MacOS/cueglide-helper --key` to store a key in the login keychain and select API mode. An existing key remains usable on upgrade. In API mode `OPENAI_API_KEY` overrides the saved key. An explicitly empty value disables all remote providers. Run `cueglide-helper --forget-key` to remove the key and return to Local only.
 
 ## What leaves your Mac
 
-While a task runs, OpenAI receives:
+During a task, your selected provider can receive the following information.
 
 - what you said, as text
 - pictures of the display with your active window, after each group of steps
 - the name of the app in front, the local time and where your pointer is
 - short notes about steps that didn’t work
 
-Nothing is sent before you ask for something or after the task ends, and audio never leaves your Mac. Cueglide does connect to OpenAI as soon as you start a request, so that the first step comes sooner.
+Audio stays on your Mac. Cueglide asks for permission separately for each provider. API and ChatGPT approvals persist until you switch modes. Claude Code connects through a local, same-user socket.
 
-Cueglide keeps no pictures or transcripts. It asks OpenAI not to store the conversation. OpenAI’s own [data policy](https://developers.openai.com/api/docs/guides/your-data) still applies.
+Cueglide keeps no picture or transcript files. The connected client may keep a transcript, including screen images. Its settings and workspace retention policies apply. API mode sets `store: false`. OpenAI’s own [data policy](https://developers.openai.com/api/docs/guides/your-data) still applies.
 
 Password managers are left out of every picture and are never clicked. Anything else on that display can be seen, so close what you don’t want to share. macOS shows its recording indicator the whole time.
 
 ## What it asks first
 
-The model is told to ask before it sends, posts, buys, deletes, installs, runs a command or changes sharing and security settings. Cueglide also checks by itself, whatever the model says. It reads the button under the pointer and the field in use, and asks you before:
+In API mode, the model is told to ask before it sends, posts, buys, deletes, installs, runs a command or changes sharing and security settings. Cueglide also checks by itself, whatever the model says. It reads the button under the pointer and the field in use, and asks you before:
 
 - buttons such as Send, Pay, Delete, Install or Allow, and dropping something on the Trash
 - Return in a chat, a terminal, or a code editor that might have its terminal selected
@@ -52,7 +62,7 @@ The model is told to ask before it sends, posts, buys, deletes, installs, runs a
 
 It never types into a password field. You sign in and solve CAPTCHAs yourself.
 
-Say **“confirm”** or click **Confirm**. One approval covers one step and expires after a minute. Saying anything else changes the plan. If the button changed while you were deciding, Cueglide looks again.
+Say **“confirm”** or click **Confirm**. In API mode, a model-requested approval can cover a subsequent action in the same risk category for up to one minute. Saying anything else changes the plan. If the button changed while you were deciding, Cueglide looks again.
 
 These checks can miss something. A web page can also try to trick the model with text of its own. Stay close, and don’t use screen control for things you couldn’t undo.
 
@@ -65,6 +75,8 @@ These checks can miss something. A web page can also try to trick the model with
 
 ## How it is tested
 
-`scripts/check` runs these rules against a pretend desktop, a scripted model and a local server, and rehearses a whole session between the panel and the helper. It never contacts OpenAI.
+`scripts/check` runs these rules against a pretend desktop, a scripted model and a local server, and rehearses a whole session between the panel and the helper. It also tests the local Claude MCP interface. No provider account is used.
 
-`scripts/test-desktop --screen` is the real thing. It opens a temporary window, gives the model two short tasks and checks the result. It needs your key, takes over the screen for about a minute and sends pictures of it to OpenAI. Run it from an app that has Accessibility and Screen Recording access, such as Terminal.
+To test a real subscription after `scripts/check`, run `target/debug/cueglide-helper --test-subscription chatgpt`. For Claude Code, launch `target/debug/cueglide-helper --claude`, ask it to call `cueglide_listen`, then run `target/debug/cueglide-helper --test-subscription claude` from another terminal. Both probes consume plan usage, use a generated image and check a proposed action and a follow-up. They never capture the display or post input.
+
+`scripts/test-desktop --screen` tests the API-key version only. It sends display images to OpenAI and controls a temporary Mac window. Run only with a configured API key on a display safe to share.

@@ -183,6 +183,11 @@ final class ScreenAgent {
       forgotten = true
       unsent = []
       answer = pause.message
+    } catch {
+      model.close()
+      await desktop.close()
+      picture = nil
+      throw error
     }
     past.append((said.joined(separator: "\n"), steps.isEmpty ? answer : summary + " " + answer))
     await desktop.close()
@@ -332,11 +337,43 @@ final class ScreenAgent {
       if try await stepAside() { return place + "the user used the mouse or keyboard." }
       guard ears.quiet else { return place + "the user started speaking." }
       guard let action else { return place + "that kind of step isn’t supported." }
+      if model.reviewsActions { try await reviewSubscription(action, in: picture) }
       if let problem = try await attempt(action, first: index == 0, in: picture) {
         return place + problem
       }
     }
     return nil
+  }
+
+  // A subscription proposes just one action. Bind the review to that action,
+  // not an earlier natural language description from a different turn.
+  private func reviewSubscription(_ action: ScreenAction, in picture: ScreenPicture) async throws {
+    let focus = desktop.focus()
+    let question: String
+    switch action {
+    case .click, .doubleClick:
+      guard let point = action.points.first, picture.place(point) != nil,
+        !desktop.covered(point, in: picture)
+      else { throw TaskFailure("That target is unavailable.") }
+      let target = await desktop.target(point, in: picture)
+      let verb = action == .doubleClick(point, []) ? "Double-click" : "Click"
+      let label =
+        target.label.isEmpty
+        ? "at (\(Int(point.x)), \(Int(point.y)))" : "“\(Self.short(target.label))”"
+      guard try await ask("\(verb) \(label) in \(target.app.isEmpty ? focus.app : target.app)?"),
+        !desktop.shifted(point), await desktop.target(point, in: picture) == target
+      else { throw TaskFailure.cancelled }
+      question = ""
+    case .type(let text):
+      guard !focus.isSecret else { throw TaskFailure("Cannot type into a password field.") }
+      question = "Type in \(focus.app) (\(focus.label))?\n\(text)"
+    case .press(let keys): question = "Press \(Self.name(keys)) in \(focus.app)?"
+    case .move, .scroll, .wait: return
+    default: throw TaskFailure("Unsupported subscription action.")
+    }
+    if !question.isEmpty, try await !ask(question) { throw TaskFailure.cancelled }
+    let current = desktop.focus()
+    guard current == focus, ears.quiet else { throw TaskFailure("The target changed. Stopped.") }
   }
 
   private static let declined = "the user didn’t approve it."

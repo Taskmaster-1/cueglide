@@ -83,14 +83,28 @@ fn header(s: &Panel) -> El {
             .child(label("←  Draft", 13., 520., SUB))
             .on_press(Panel::back)
     } else {
-        button("apps", "Search Mac apps", true)
-            .h(27.)
-            .px(7.)
-            .gap(5.)
-            .child(icon(&GRID, 14.).color(c(ACCENT)))
-            .child(label("Apps", 12.5, 540., TEXT))
-            .help("Find apps on this Mac")
-            .on_press(Panel::show_apps)
+        row()
+            .center_y()
+            .gap(3.)
+            .child(
+                button("provider", "Screen control provider", s.mic == Mic::Off)
+                    .h(27.)
+                    .px(6.)
+                    .no_window_drag()
+                    .child(label("⚙", 17., 520., SUB))
+                    .help("Choose a screen control provider")
+                    .on_press(Panel::providers),
+            )
+            .child(
+                button("apps", "Search Mac apps", true)
+                    .h(27.)
+                    .px(7.)
+                    .gap(5.)
+                    .child(icon(&GRID, 14.).color(c(ACCENT)))
+                    .child(label("Apps", 12.5, 540., TEXT))
+                    .help("Find apps on this Mac")
+                    .on_press(Panel::show_apps),
+            )
     };
     row()
         .h(48.)
