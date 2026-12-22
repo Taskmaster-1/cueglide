@@ -576,8 +576,8 @@ enum ScreenTests {
     shell.answers = ["confirm", "reply\tno"]
     shell.plan({ steps(.type("ls -la\nrm -rf build\n")) }, { words("Ok.") })
     _ = try await shell.run()
-    let runs = "Press Return in Terminal? It runs the command there.\n"
-    expect(shell.reviews == [runs + "ls -la", runs + "rm -rf build"])
+    expect(
+      shell.reviews == ["Run this in Terminal?\nls -la", "Run this in Terminal?\nrm -rf build"])
     expect(shell.desktop.log == ["type ls -la", "press ENTER", "type rm -rf build"])
 
     // A message with two lines goes out once, whole, and only when approved.
@@ -589,10 +589,11 @@ enum ScreenTests {
     _ = try await chat.run()
     expect(
       chat.desktop.log == ["type Hi Sam", "press SHIFT+ENTER", "type Running late", "press ENTER"])
-    expect(
-      chat.reviews == [
-        "Press Return in Slack? It can send what’s written.\nHi Sam\nRunning late"
-      ])
+    expect(chat.reviews == ["Send this in Slack?\nHi Sam\nRunning late"])
+    chat.answers = ["reply\tno"]
+    chat.plan({ steps(.press(["ENTER"])) }, { words("Ok.") })
+    _ = try await chat.run()
+    expect(chat.reviews.last == "Press Return in Slack? It can send what’s written.")
 
     // The send button may be a picture that nothing describes.
     let icon = Stage()
@@ -728,15 +729,30 @@ enum ScreenTests {
   private static func listening() async throws {
     let s = Stage()
     for line in ["hold", "resume", "begin"] { s.inbox.push(line) }
-    expect(await s.ears.opening() == "")
+    expect(await s.ears.opening(after: "") == "")
     s.inbox.push("say\topen Notes")
-    expect(await s.ears.opening() == "open Notes" && s.events.first == "heard")
+    expect(await s.ears.opening(after: "") == "open Notes" && s.events.first == "heard")
     s.playing = true
     s.inbox.push("say\tbuy now")
     s.inbox.push("say\they, open Notes")
-    expect(await s.ears.opening() == "hey, open Notes")
+    expect(await s.ears.opening(after: "") == "hey, open Notes")
     s.inbox.push("nonsense")
-    expect(await s.ears.opening() == nil)
+    expect(await s.ears.opening(after: "") == nil)
+
+    // A video can't start a task hands-free. The answer stays, with one hint.
+    s.events = []
+    for line in ["say\tsubscribe now", "say\tbuy it today", "begin"] { s.inbox.push(line) }
+    expect(await s.ears.opening(after: "It’s 4 pm.") == "")
+    let hint = "Sound is playing. Start with “actually”."
+    expect(s.events == ["heard", "answer It’s 4 pm.\n" + hint, "heard"])
+    var hints: [String] = []
+    for line in ["preview\topen", "hold", "say\tbuy it today", "say\tactually, open Notes"] {
+      s.inbox.push(line)
+    }
+    expect(await s.ears.request { hints.append($0) } == "actually, open Notes" && hints == ["open"])
+    // Right after a click, the words count as they are.
+    s.inbox.push("open Notes")
+    expect(await s.ears.request { _ in } == "open Notes")
 
     s.playing = false
     for line in ["hold", "resume", "next"] { s.inbox.push(line) }
@@ -748,7 +764,7 @@ enum ScreenTests {
       expect(false)
     } catch let failure as TaskFailure { expect(!failure.isCancelled) }
     s.inbox.end()
-    expect(await s.ears.opening() == nil)
+    expect(await s.ears.opening(after: "") == nil)
   }
 
   private static func routing() {
@@ -776,6 +792,8 @@ enum ScreenTests {
 
   // A whole session over the real pipes. The panel's tests play the user.
   static func rehearse() async {
+    // Music on this Mac must not change the outcome.
+    Computer.ears = Ears(emit: { emit($0, $1) }, playing: { false })
     let desktop = PretendDesktop()
     desktop.pace = .milliseconds(120)
     let model = PretendModel()

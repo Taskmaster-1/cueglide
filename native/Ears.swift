@@ -63,6 +63,8 @@ final class Ears {
   private var words: [String] = []
   private var pausedUntil: TimeInterval = 0
   private var hinted = false
+  // The last answer, while no task is running.
+  private var resting: String?
 
   init(
     inbox: Inbox = .shared, emit: @escaping (String, String) -> Void,
@@ -106,8 +108,13 @@ final class Ears {
         emit("step", "“\(text)”")
       } else if !hinted {
         hinted = true
-        pausedUntil = now + 1.5
-        emit("step", "Sound is playing. Start with “actually”.")
+        let hint = "Sound is playing. Start with “actually”."
+        if let resting {
+          emit("answer", resting.isEmpty ? hint : resting + "\n" + hint)
+        } else {
+          pausedUntil = now + 1.5
+          emit("step", hint)
+        }
       }
     default: return false
     }
@@ -131,7 +138,10 @@ final class Ears {
 
   // A turn starts with “begin”, or with words said while the last answer was
   // showing. Returns those words, or nothing yet, or nil when it is all over.
-  func opening() async -> String? {
+  func opening(after answer: String) async -> String? {
+    hinted = false
+    resting = answer
+    defer { resting = nil }
     while let line = await inbox.next() {
       if line == "begin" { return "" }
       guard hear(line) else { return nil }
@@ -139,6 +149,23 @@ final class Ears {
       if !words.isEmpty { return words.removeFirst() }
     }
     return nil
+  }
+
+  // The request itself. After a click it comes as it is. Hands-free it is
+  // speech like any other, because a video could have said it.
+  func request(preview: (String) -> Void) async -> String {
+    resting = ""
+    defer { resting = nil }
+    while let line = await inbox.next() {
+      if line.hasPrefix("preview\t") {
+        preview(String(line.dropFirst(8)))
+      } else if !hear(line) {
+        return line
+      } else if !words.isEmpty {
+        return words.removeFirst()
+      }
+    }
+    return ""
   }
 
   // Between two steps of a local command.

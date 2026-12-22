@@ -442,9 +442,15 @@ final class ScreenAgent {
     let focus = desktop.focus()
     let name = Self.name(keys)
     if let (risk, effect) = Risk.press(chord, focus: focus) {
-      let about = risk == .run || risk == .send ? Self.excerpt(typed) : ""
-      let question =
-        "Press \(name) in \(focus.app)? \(effect)" + (about.isEmpty ? "" : "\n\(about)")
+      var question = "Press \(name) in \(focus.app)? \(effect)"
+      if risk == .run || risk == .send, !typed.isEmpty {
+        if focus.isTerminal {
+          question = "Run this in \(focus.app)?"
+        } else if risk == .send, Risk.returnSends(focus) {
+          question = "Send this in \(focus.app)?"
+        }
+        question += "\n" + Self.excerpt(typed)
+      }
       guard try await allowed(risk, question) else { return Self.declined }
       guard desktop.focus().isSamePlace(as: focus) else { return Self.moved }
     }

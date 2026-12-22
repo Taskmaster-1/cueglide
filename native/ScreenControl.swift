@@ -67,24 +67,24 @@ final class ScreenControl {
   }
 }
 
-// The key lives in the login keychain. A development run can use the environment.
+// The key lives in the login keychain. A development run can use the
+// environment instead, where an empty key turns screen control off.
 enum ModelKey {
   private static let item: [String: Any] = [
     kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Cueglide",
     kSecAttrAccount as String: "OpenAI API key",
   ]
 
-  private static var environment: String? {
-    ProcessInfo.processInfo.environment["OPENAI_API_KEY"].flatMap { $0.isEmpty ? nil : $0 }
-  }
+  private static let environment = ProcessInfo.processInfo.environment["OPENAI_API_KEY"]
 
   // Looks only for the entry. Reading the key itself can make macOS ask first.
   static var isSaved: Bool {
-    environment != nil || SecItemCopyMatching(item as CFDictionary, nil) == errSecSuccess
+    if let environment { return !environment.isEmpty }
+    return SecItemCopyMatching(item as CFDictionary, nil) == errSecSuccess
   }
 
   static func load() -> String? {
-    if let environment { return environment }
+    if let environment { return environment.isEmpty ? nil : environment }
     let query = item.merging([kSecReturnData as String: true]) { $1 }
     var result: CFTypeRef?
     guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,

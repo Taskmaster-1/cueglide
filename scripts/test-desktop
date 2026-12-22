@@ -5,14 +5,19 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import queue
 import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 os.chdir(Path(__file__).resolve().parents[1])
+if sys.argv[1:] != ["--screen"]:
+    # An empty key keeps every other test on this Mac.
+    os.environ["OPENAI_API_KEY"] = ""
 binary = Path(os.environ.get("CUEGLIDE_TEST_HELPER", "target/Cueglide.app/Contents/MacOS/cueglide-helper"))
 root = Path("target/desktop-tests")
 root.mkdir(parents=True, exist_ok=True)
@@ -219,7 +224,65 @@ def test_preview():
                     helper.stdin.close()
 
 
-if sys.argv[1:] == ["--phrasing"]:
+def test_screen():
+    """Let the real model use the test window. Sends pictures of the screen to OpenAI."""
+    consent = Path.home() / "Library/Application Support/Cueglide/Screen control allowed"
+    agreed = consent.exists()
+    with window() as (name, fixture), subprocess.Popen(
+            [binary, "--session"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
+        events = queue.Queue()
+        threading.Thread(target=lambda: [events.put(json.loads(line)) for line in helper.stdout],
+                         daemon=True).start()
+
+        def tell(line):
+            print(line, file=helper.stdin, flush=True)
+
+        def finish(started, correction=None):
+            """Print each step. Speak up as soon as the model has done something."""
+            while True:
+                event = events.get(timeout=80)
+                text = event.get("text", "")
+                print(f"  {time.perf_counter() - started:5.1f} s", event["type"], text, flush=True)
+                if event["type"] == "error":
+                    raise RuntimeError(text)
+                if event["type"] == "review":
+                    # Running this test is the consent. Nothing else needs approval.
+                    if "see and use your screen" not in text:
+                        raise RuntimeError("Unexpected review: " + text)
+                    tell("confirm")
+                if event["type"] == "answer":
+                    return
+                if correction and event["type"] == "step" and text.startswith("Clicking"):
+                    tell("hold")
+                    time.sleep(.4)
+                    tell("say\t" + correction)
+                    correction = None
+
+        try:
+            tell("begin")
+            print("First request", flush=True)
+            started = time.perf_counter()
+            tell("In the test window, make sure spelling is on and put summer holidays in the search box")
+            finish(started)
+            state = exchange(fixture, "state")
+            assert state["checked"] and state["search"] == "summer holidays", state
+
+            print("Changing course in the middle", flush=True)
+            started = time.perf_counter()
+            tell("say\tMake a new card there that says Lunch on Monday")
+            finish(started, correction="Actually, make it Friday")
+            state = exchange(fixture, "state")
+            assert state["cards"] == 1 and state["body"] == "Lunch on Friday", state
+            print("Passed", state)
+        finally:
+            helper.stdin.close()
+            if not agreed:
+                consent.unlink(missing_ok=True)
+
+
+if sys.argv[1:] == ["--screen"]:
+    test_screen()
+elif sys.argv[1:] == ["--phrasing"]:
     test_phrasing()
 elif sys.argv[1:] == ["--preview"]:
     test_preview()

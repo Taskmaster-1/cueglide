@@ -1,6 +1,6 @@
 # Planning during speech
 
-When the floating button is listening, stable partial phrases can prepare local work. An app name warms the installed-path cache. A rewrite warms the editor. A longer “help me” goal can start one on-device decision using visible controls after 160 ms without a replacement hint. A changing request cancels obsolete work. No partial can send a click, enter text, authorize capture or confirm an action.
+When the floating button is listening, stable partial phrases can prepare local work. An app name warms the installed-path cache. A rewrite warms the editor. A longer “help me” goal can start one on-device decision using visible controls after 160 ms without a replacement hint. A changing request cancels obsolete work. No partial can send a click, enter text, authorize capture or confirm an action. With [screen control](screen.md) on, goals go to the model that sees the screen, so no on-device decision starts early.
 
 While a goal changes, the helper can reuse control labels and identities in the same window for up to 750 ms. It subscribes to Accessibility notifications for focus, layout, movement, titles, resizing and destruction where available. An event invalidates the cached tree. Each preview reranks controls for the new words and rereads focus and state. A missing notification can make a preview obsolete, so the helper discards the cache when the final phrase arrives and never uses cached controls to dispatch actions.
 

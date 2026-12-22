@@ -270,7 +270,7 @@ struct TaskFailure: Error {
 
 @MainActor
 enum Computer {
-  static let ears = Ears(emit: { emit($0, $1) })
+  static var ears = Ears(emit: { emit($0, $1) })
 
   // Feedback is rendered in place next to the logo, and never written to disk.
   static func review(_ message: String) async throws {
@@ -285,9 +285,10 @@ enum Computer {
     let control = session ? control ?? ScreenControl() : nil
     var last: EditReceipt?
     var pointed: ControlReference?
+    var answer: String?
     repeat {
-      guard var line = session ? await ears.opening() : "" else { return }
-      let front = NSWorkspace.shared.frontmostApplication
+      guard var line = session ? await ears.opening(after: answer ?? "") : "" else { return }
+      var front = NSWorkspace.shared.frontmostApplication
       let screen = control?.isOn == true
       if screen {
         // The panel can now pass on whatever is said, at any time.
@@ -298,16 +299,18 @@ enum Computer {
       if last != nil { LocalModel.prepareEditor() }
       let preview = PlanningPreview()
       defer { preview.clear() }
-      if line.isEmpty { line = await Inbox.shared.next() ?? "" }
-      while session, line.hasPrefix("preview\t") {
-        let partial = String(line.dropFirst(8))
-        if partial.utf8.count <= 512 { preview.prepare(partial, front: front, goals: !screen) }
+      if line.isEmpty, session {
+        line = await ears.request { partial in
+          if partial.utf8.count <= 512 { preview.prepare(partial, front: front, goals: !screen) }
+        }
+        if screen { front = NSWorkspace.shared.frontmostApplication }
+      } else if line.isEmpty {
         line = await Inbox.shared.next() ?? ""
       }
       guard !line.isEmpty, line.utf8.count <= 4096 else { return }
       preview.finish(line)
       do {
-        let answer = try await handle(
+        answer = try await handle(
           line, front: front, last: &last, preview: preview, pointed: &pointed,
           control: control?.hasKey == true ? control : nil)
         if let answer { emit("answer", answer) } else { emit("done") }

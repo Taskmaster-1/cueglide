@@ -13,7 +13,18 @@ Cueglide sits at the edge of your screen. Click the logo or press **Control + Op
   <img src="docs/review.png" width="364" alt="A short confirmation asks whether to click Export">
 </p>
 
-[Natural commands](docs/understanding.md) · [Point to controls](docs/vision.md) · [Fill browser fields](docs/web.md) · [Planning during speech](docs/streaming.md)
+[Use your whole screen](docs/screen.md) · [Natural commands](docs/understanding.md) · [Point to controls](docs/vision.md) · [Fill browser fields](docs/web.md) · [Planning during speech](docs/streaming.md)
+
+## Let it see and work
+
+Add your own OpenAI API key and Cueglide can watch your screen, use the mouse and keyboard, and keep going until a task is done. Talk while it works to change its course.
+
+> “Find the cheapest direct flight to Goa on Friday.”<br>
+> “Actually, make it Saturday.”
+
+It shows each step next to the logo and asks before it sends, buys or deletes. This is off until you add a key and agree. While it works, pictures of your screen go to OpenAI. [Turn it on, and see what it sends and what it asks first](docs/screen.md).
+
+The rest of this page describes Cueglide without a key, where everything stays on your Mac.
 
 ## Give Cueglide a goal
 
@@ -130,7 +141,7 @@ open target/Cueglide.app
 
 [Rune](https://github.com/anomalyco/rune) draws the floating control. A Swift helper streams audio through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Command audio passes through a high-pass filter for rumble and a soft gate for quiet background noise. Other voices can still be recognized. Only a completed phrase can trigger a task. The language model can propose a supported action, and the native helper resolves the target.
 
-The packaged app uses no API key. Only an explicit visual lookup can capture the current window. Cueglide saves no screen images, audio recordings or automatic transcript history. Workflows you explicitly save persist on this Mac. Native text edits use Accessibility directly. A successful turn can keep a helper idle for up to one minute with the microphone off. Follow-ups use a field and window reference, a range, a character count, a digest of the verified text and the last rewrite instruction. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
+Without an OpenAI key, nothing leaves this Mac and only an explicit visual lookup can capture the current window. [Screen control](docs/screen.md) sends your words and pictures of the display to OpenAI while a task runs. Cueglide saves no screen images, audio recordings or automatic transcript history. Workflows you explicitly save persist on this Mac. Native text edits use Accessibility directly. A successful turn can keep a helper idle for up to one minute with the microphone off. Follow-ups use a field and window reference, a range, a character count, a digest of the verified text and the last rewrite instruction. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
 
 ## Check the build
 
@@ -140,7 +151,7 @@ scripts/build-app
 CUEGLIDE_TEST_HELPER=target/Cueglide.app/Contents/MacOS/cueglide-helper scripts/test-voice
 ~~~
 
-The checks cover Rust formatting, tests, Clippy, native command routing, selection checks, app discovery, audio conversion and signing. The native task tests use a simulated app to check delayed controls, changed selections, ambiguous labels, checkbox state and unverified clicks. The voice tests synthesize English speech to files and replay it without a microphone or external app actions. They include a hands-free session with a spoken interruption, a two-step request and confirmation, a command mixed with hum and hiss, noise alone, a draft correction, a change of app and a [chart edit](docs/studio.md).
+The checks cover Rust formatting, tests, Clippy, native command routing, selection checks, app discovery, audio conversion and signing. The native task tests use a simulated app to check delayed controls, changed selections, ambiguous labels, checkbox state and unverified clicks. The voice tests synthesize English speech to files and replay it without a microphone or external app actions. Screen control is tested with a pretend desktop, a scripted model and a local server, without contacting OpenAI. The voice tests include a hands-free session with a spoken interruption, a two-step request and confirmation, a command mixed with hum and hiss, noise alone, a draft correction, a change of app and a [chart edit](docs/studio.md).
 
 ### Live checks on a development Mac
 
@@ -153,9 +164,10 @@ scripts/test-desktop --phrasing
 scripts/test-desktop --preview
 scripts/test-desktop --vision
 scripts/test-desktop --typing
+scripts/test-desktop --screen
 ~~~
 
-The first run switches between two temporary apps, scrolls, changes a checkbox and fills Search. It feeds synthesized speech through the packaged recognizer and replaces a button during review. It checks for fresh approval, one created card and the exact dictated text. The model run requires Apple Intelligence and checks the live planner and both rewrite follow-ups. Results can vary with model and OS versions. The phrasing run verifies common paraphrases, guidance and a follow-up. The preview run times the first model proposal with and without a stable partial transcript. The vision run checks exact recognition and coordinate mapping on a generated image, then tries the temporary test window only if Screen Recording access is already available. The typing run measures verified native field edits at 15 and 60 seconds.
+The first run switches between two temporary apps, scrolls, changes a checkbox and fills Search. It feeds synthesized speech through the packaged recognizer and replaces a button during review. It checks for fresh approval, one created card and the exact dictated text. The model run requires Apple Intelligence and checks the live planner and both rewrite follow-ups. Results can vary with model and OS versions. The phrasing run verifies common paraphrases, guidance and a follow-up. The preview run times the first model proposal with and without a stable partial transcript. The vision run checks exact recognition and coordinate mapping on a generated image, then tries the temporary test window only if Screen Recording access is already available. The typing run measures verified native field edits at 15 and 60 seconds. The screen run is the only one that contacts OpenAI. It needs your key and [sends pictures of your screen](docs/screen.md) while the model does two short tasks in the test window.
 
 The browser test uses Node.js and Playwright Core only to host and inspect a local page in an isolated offline Chromium window. The built Cueglide helper sends the characters. The timed run measures accepted characters in the first 15 seconds and verifies the full passage.
 

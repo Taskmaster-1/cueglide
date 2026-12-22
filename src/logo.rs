@@ -1,4 +1,7 @@
-use crate::{Mic, Panel, companion::State};
+use crate::{
+    Mic, Panel,
+    companion::{self, State},
+};
 use rune::{Color, Drag, El, Icon, Phase, ScrollSpec, Spring, TextStyle, col, el, icon, row, text};
 
 const CHECK: Icon = Icon {
@@ -14,6 +17,19 @@ fn label(s: &str, color: &str) -> El {
     text(s.to_string())
         .font(TextStyle::new(13., 490.))
         .color(c(color))
+}
+
+fn pill(words: &str) -> El {
+    row()
+        .key("pill")
+        .grow(1.)
+        .min_w(0.)
+        .h(46.)
+        .center_y()
+        .px(16.)
+        .radius(23.)
+        .fill(c("#19181F"))
+        .child(label(words, "#F8F7FD").truncate_fade())
 }
 
 fn mark(s: &Panel, scale: f32) -> El {
@@ -146,16 +162,8 @@ pub fn view(s: &Panel, scale: f32) -> El {
                             .on_press(Panel::approve),
                     ),
             ),
-        State::Screen(step) => row()
-            .key("step")
-            .grow(1.)
-            .min_w(0.)
-            .h(46.)
-            .center_y()
-            .px(16.)
-            .radius(23.)
-            .fill(c("#19181F"))
-            .child(label(step, "#F8F7FD").truncate_fade()),
+        State::Screen(step) => pill(step),
+        State::Answer(text) if s.agent.size().1 == companion::SMALL.1 => pill(text),
         State::Notice(message) | State::Answer(message) => col()
             .key("notice")
             .grow(1.)

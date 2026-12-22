@@ -64,10 +64,13 @@ impl Companion {
         match &self.state {
             State::Review(text) if text.contains('\n') || text.chars().count() > 62 => (368., 178.),
             State::Review(_) => (364., 92.),
-            State::Answer(text) if text.contains('\n') || text.chars().count() > 120 => {
-                (368., 178.)
+            State::Answer(text) => {
+                // Room for the words. Longer answers scroll.
+                let lines: usize = text.lines().map(|l| 1 + l.chars().count() / 38).sum();
+                let height = 22. + 16.5 * lines as f32;
+                (360., if lines < 2 { SMALL.1 } else { height.min(178.) })
             }
-            State::Notice(_) | State::Answer(_) => (354., 84.),
+            State::Notice(_) => (354., 84.),
             State::Screen(_) => (340., 54.),
             _ => SMALL,
         }
@@ -478,6 +481,11 @@ impl Panel {
             }
             _ => {}
         }
+        if self.agent.live() && self.agent.screen {
+            // It could be a video talking. The helper can tell.
+            self.pass_on("say", &text);
+            return;
+        }
         if !self.agent.live() {
             self.stop();
         }
@@ -523,9 +531,14 @@ impl Panel {
                 let window = FOLLOW_UP_MS + 45 * answer.chars().count().min(400) as u64;
                 let end = Instant::now() + Duration::from_millis(window);
                 self.agent.live_until = self.agent.live_until.map(|live| live.max(end));
-                self.stop();
                 self.agent.advances = 0;
+                // A note added to the same answer. Keep listening.
+                let noted = matches!(self.agent.state, State::Answer(_));
                 self.agent.enter(State::Answer(answer), window);
+                if noted {
+                    return;
+                }
+                self.stop();
                 if self.listen_once().is_err() {
                     self.feedback("Couldn’t resume listening.");
                 }
@@ -836,11 +849,12 @@ mod tests {
         phrase(&mut s, "Keep listening");
         s.control_event(Event::Screen);
         phrase(&mut s, "Find the cheapest flight");
+        s.control_event(Event::Heard);
         s.agent.live_until = Some(Instant::now());
         s.control_event(Event::Step("Scrolling down".into()));
         assert!(!s.expired());
         s.control_event(Event::Review("Click “Book now”?".into()));
-        assert!(!s.expired());
+        assert!(matches!(s.agent.state, State::Review(_)) && !s.expired());
         s.control_event(Event::Answer("The 9:40 is cheapest.".into()));
         assert!(!s.expired() && s.agent.live());
         // A quick local command in the same session ends the usual way.
@@ -850,8 +864,13 @@ mod tests {
         s.control_event(Event::Done);
         assert_eq!(s.agent.state, State::Listening);
         s.agent.commands.clear();
+        // Hands-free words could come from a video, so the helper checks them.
         phrase(&mut s, "Open Notes");
-        assert_eq!(s.agent.commands, ["begin", "Open Notes"]);
+        assert_eq!(s.agent.commands, ["begin", "say\tOpen Notes"]);
+        assert_eq!(s.agent.state, State::Listening);
+        s.control_event(Event::Heard);
+        s.control_event(Event::Answer("Sound is playing.".into()));
+        assert_eq!(s.agent.state, State::Answer("Sound is playing.".into()));
     }
 
     // The real helper and its pipes, with a pretend desktop and model.
