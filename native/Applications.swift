@@ -36,6 +36,8 @@ enum Applications {
   // includes OS-mounted applications. Don't descend into packages or links.
   private static var cachedPaths: (expires: TimeInterval, urls: Set<URL>)?
 
+  static func prepareCatalog() { _ = installed() }
+
   private static func installed() -> Set<URL> {
     let now = ProcessInfo.processInfo.systemUptime
     if let cache = cachedPaths, cache.expires > now { return cache.urls }

@@ -141,7 +141,10 @@ final class FocusedWindow {
     return alternatives.first.map { target($0) }
   }
 
-  func controls(menu: Bool, matching request: Request? = nil, labels: [String]? = nil) throws
+  func controls(
+    menu: Bool, matching request: Request? = nil, labels: [String]? = nil,
+    budget: TimeInterval = 1.8
+  ) throws
     -> [Control]
   {
     try checkFocus()
@@ -170,7 +173,7 @@ final class FocusedWindow {
     var queue = [root]
     var cursor = 0
     var matches: [Control] = []
-    let deadline = ProcessInfo.processInfo.systemUptime + 1.8
+    let deadline = ProcessInfo.processInfo.systemUptime + budget
     while cursor < queue.count {
       guard ProcessInfo.processInfo.systemUptime < deadline else {
         throw TaskFailure("This window took too long to inspect.")

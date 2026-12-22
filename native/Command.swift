@@ -279,9 +279,18 @@ enum Computer {
       let front = NSWorkspace.shared.frontmostApplication
       if last?.fresh != true { last = nil }
       if last != nil { LocalModel.prepareEditor() }
-      guard let text = await input(), !text.isEmpty, text.utf8.count <= 4096 else { return }
+      let preview = PlanningPreview()
+      defer { preview.clear() }
+      var line = await input()
+      while session, let hint = line, hint.hasPrefix("preview\t") {
+        let partial = String(hint.dropFirst(8))
+        if partial.utf8.count <= 512 { preview.prepare(partial, front: front) }
+        line = await input()
+      }
+      guard let text = line, !text.isEmpty, text.utf8.count <= 4096 else { return }
+      preview.finish(text)
       do {
-        last = try await turn(text, front: front, last: last)
+        last = try await turn(text, front: front, last: last, preview: preview)
         emit("done")
       } catch let e as TaskFailure {
         emit("error", e.message)
@@ -293,7 +302,10 @@ enum Computer {
     } while session
   }
 
-  private static func turn(_ text: String, front initial: NSRunningApplication?, last: EditReceipt?)
+  private static func turn(
+    _ text: String, front initial: NSRunningApplication?, last: EditReceipt?,
+    preview: PlanningPreview
+  )
     async throws -> EditReceipt?
   {
     var front = initial
@@ -339,7 +351,7 @@ enum Computer {
         if request.intent == .goal {
           try await surface.pursueLive(
             request.value, limit: ComputerTask.maxSteps + 1 - plan.steps.count, advance: advance,
-            review: review)
+            review: review, preview: preview)
           return
         }
         if !repeated && plan.steps.count == 1 && request.intent == .rewrite {

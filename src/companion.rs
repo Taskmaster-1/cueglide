@@ -34,6 +34,7 @@ pub struct Companion {
     advances: u8,
     live_until: Option<Instant>,
     needs_begin: bool,
+    preview: Option<(String, Instant)>,
     correcting: bool,
     until: Option<Instant>,
     size: Option<(f32, f32)>,
@@ -97,6 +98,7 @@ impl Panel {
         self.agent.advances = 0;
         self.agent.live_until = None;
         self.agent.needs_begin = false;
+        self.agent.preview = None;
         self.agent.correcting = false;
         self.agent.state = State::Idle;
         self.agent.until = None;
@@ -188,6 +190,7 @@ impl Panel {
         if self.expired() {
             return;
         }
+        self.agent.preview = None;
         if self.agent.live() && self.agent.state == State::Listening {
             self.agent.enter(State::Listening, 20_000);
         }
@@ -204,7 +207,51 @@ impl Panel {
         self.agent.enter(State::Listening, FOLLOW_UP_MS);
     }
 
+    // The only messages allowed before the transcript is final are bounded,
+    // read-only hints. Tabs delimit the protocol and cannot come from speech.
+    fn preview_hint(&mut self, raw: &str) -> Option<String> {
+        if self.agent.state != State::Listening
+            || self.agent.correcting
+            || self.expired()
+            || raw.len() > 512
+        {
+            return None;
+        }
+        let words = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lower = words.to_lowercase();
+        if ![
+            "help me ",
+            "open ",
+            "launch ",
+            "rewrite ",
+            "make this ",
+            "make it ",
+            "summarize ",
+            "translate ",
+            "fix ",
+            "rephrase ",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+        {
+            return None;
+        }
+        let now = Instant::now();
+        if let Some((previous, time)) = &self.agent.preview
+            && (words == *previous || now.duration_since(*time) < Duration::from_millis(125))
+        {
+            return None;
+        }
+        self.agent.preview = Some((words.clone(), now));
+        Some(format!("preview\t{words}"))
+    }
+
     pub fn voice_partial(&mut self, raw: &str) {
+        if let Some(hint) = self.preview_hint(raw)
+            && let Some(helper) = self.agent.control.as_mut()
+        {
+            let _ = helper.write_line(&hint);
+        }
         if !self.agent.live() {
             return;
         }
@@ -485,6 +532,26 @@ mod tests {
         phrase(&mut s, "Confirm");
         assert_eq!(s.agent.commands, ["Click Export"]);
         assert!(!s.agent.live() && s.mic == Mic::Off);
+    }
+
+    #[test]
+    fn previews_cannot_dispatch_approve_or_outlive_a_turn() {
+        let mut s = listener();
+        assert_eq!(
+            s.preview_hint("help me\tchoose\nconfirm").as_deref(),
+            Some("preview\thelp me choose confirm")
+        );
+        assert_eq!(s.preview_hint("help me choose something"), None);
+        s.command_onset();
+        assert!(s.preview_hint("open Maps").is_some());
+        assert!(s.agent.commands.is_empty());
+        phrase(&mut s, "Click Options");
+        assert!(s.preview_hint("open Maps").is_none());
+        s.control_event(Event::Review("Click Options?".into()));
+        assert!(s.preview_hint("help me confirm").is_none());
+        assert_eq!(s.agent.commands, ["Click Options"]);
+        s.collapse();
+        assert!(s.agent.preview.is_none());
     }
 
     #[test]

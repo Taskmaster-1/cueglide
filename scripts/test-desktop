@@ -13,7 +13,7 @@ import tempfile
 import time
 
 os.chdir(Path(__file__).resolve().parents[1])
-binary = Path("target/Cueglide.app/Contents/MacOS/cueglide-helper")
+binary = Path(os.environ.get("CUEGLIDE_TEST_HELPER", "target/Cueglide.app/Contents/MacOS/cueglide-helper"))
 root = Path("target/desktop-tests")
 root.mkdir(parents=True, exist_ok=True)
 source = root / "fixture"
@@ -164,7 +164,42 @@ def test_desktop(model):
             helper.stdin.close()
 
 
-if sys.argv[1:] == ["--typing"]:
+def test_preview():
+    # Reproduce a stable partial while the speaker finishes. No review is
+    # confirmed. Compare time from final transcript to first correct proposal.
+    phrase = "help me make a new card and put Meeting agenda in the Body field"
+    with window() as (name, fixture):
+        with subprocess.Popen([binary, "--session"], text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as setup:
+            try:
+                run(setup, (name, fixture), "focus Search")
+            finally:
+                setup.stdin.close()
+        for prepare in (False, True, True, False, False, True):
+            with subprocess.Popen([binary, "--session"], text=True, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as helper:
+                try:
+                    assert exchange(fixture, "state")["active"]
+                    print("begin", file=helper.stdin, flush=True)
+                    if prepare:
+                        print("preview\t" + phrase, file=helper.stdin, flush=True)
+                    assert not select.select([helper.stdout], [], [], 0.85)[0], "Premature response"
+                    before = exchange(fixture, "state")
+                    assert before["active"] and before["cards"] == 0
+                    start = time.perf_counter()
+                    event = exchange(helper, phrase)
+                    elapsed = (time.perf_counter() - start) * 1000
+                    assert event["type"] == "review" and name in event["text"], event
+                    assert "Click “New Card”" in event["text"], event
+                    assert exchange(fixture, "state") == before
+                    print("preview" if prepare else "baseline", round(elapsed), "ms", flush=True)
+                finally:
+                    helper.stdin.close()
+
+
+if sys.argv[1:] == ["--preview"]:
+    test_preview()
+elif sys.argv[1:] == ["--typing"]:
     test_typing()
 elif sys.argv[1:] == ["--vision"]:
     reader = root / "read-label"

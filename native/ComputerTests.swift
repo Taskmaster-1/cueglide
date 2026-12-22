@@ -263,6 +263,33 @@ enum ComputerTests {
     }
   }
 
+  private static func previews() async throws {
+    let goal = "Help me open the Options pane"
+    for change in ["none", "wording", "replacement", "state", "cancel"] {
+      let app = SampleApp()
+      let surface = try FocusedWindow(access: app)
+      let preview = PlanningPreview()
+      var started = false
+      preview.schedule(goal, delay: .zero, surface: { surface }) { _, _, _ in
+        started = true
+        return LiveStep(action: .press, id: 1, text: "", finalAction: false)
+      }
+      try await observe("Preview did not start.") { started ? () : nil }
+      precondition(app.actions.isEmpty && app.reviews.isEmpty)
+      if change == "replacement" { app.swapped = true }
+      if change == "state" { app.checked = true }
+      if change == "cancel" { preview.clear() }
+      let final = change == "wording" ? goal + " instead" : goal
+      preview.finish(final)
+      let (items, visible) = try surface.snapshot(final, menu: false)
+      let prediction = await preview.consume(
+        final, surface: surface, items: items, visible: visible)
+      precondition((prediction?.action == .press) == (change == "none"))
+      let twice = await preview.consume(final, surface: surface, items: items, visible: visible)
+      precondition(twice == nil && app.actions.isEmpty && app.reviews.isEmpty)
+    }
+  }
+
   private static func recovery() async throws {
     let app = SampleApp()
     app.hiddenReads = 1
@@ -381,6 +408,7 @@ enum ComputerTests {
     try await understanding()
     try await goals()
     try await recovery()
+    try await previews()
     let plan = try await ComputerTask.parse(
       "Open Maps and Routes, then focus Search and type bread and cheese then click Go")
     precondition(plan.steps.map(\.intent) == [.open, .focus, .insert])
