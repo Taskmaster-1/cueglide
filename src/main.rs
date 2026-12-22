@@ -299,6 +299,15 @@ fn main() {
                 s.agent.state =
                     companion::State::Review("Click “Export” in the current app?".into());
             }),
+            ("working", |s| {
+                s.agent.state = companion::State::Screen("Clicking “Compose”".into());
+            }),
+            ("answer", |s| {
+                s.agent.state = companion::State::Answer(
+                    "Your reply to Sam is written. Want me to send it?".into(),
+                );
+                s.mic = Mic::Listening;
+            }),
             ("draft", |s| {
                 s.agent.compact = false;
                 s.draft.dictate("Let's meet on Friday at the studio.");

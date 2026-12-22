@@ -280,18 +280,19 @@ enum Computer {
     }
   }
 
-  static func run(session: Bool) async {
+  static func run(session: Bool, control: ScreenControl? = nil) async {
     Inbox.shared.read(session: session)
+    let control = session ? control ?? ScreenControl() : nil
     var last: EditReceipt?
     var pointed: ControlReference?
     repeat {
       guard var line = session ? await ears.opening() : "" else { return }
       let front = NSWorkspace.shared.frontmostApplication
-      let screen = session && ScreenControl.isOn
+      let screen = control?.isOn == true
       if screen {
         // The panel can now pass on whatever is said, at any time.
         emit("screen")
-        ScreenControl.warm()
+        control?.warm()
       }
       if last?.fresh != true { last = nil }
       if last != nil { LocalModel.prepareEditor() }
@@ -308,7 +309,7 @@ enum Computer {
       do {
         let answer = try await handle(
           line, front: front, last: &last, preview: preview, pointed: &pointed,
-          canWatch: session && ScreenControl.hasKey)
+          control: control?.hasKey == true ? control : nil)
         if let answer { emit("answer", answer) } else { emit("done") }
       } catch let e as TaskFailure {
         emit("error", e.message)
@@ -362,33 +363,34 @@ enum Computer {
   // when the request was carried out here.
   private static func handle(
     _ text: String, front: NSRunningApplication?, last: inout EditReceipt?,
-    preview: PlanningPreview, pointed: inout ControlReference?, canWatch: Bool
+    preview: PlanningPreview, pointed: inout ControlReference?, control: ScreenControl?
   ) async throws -> String? {
     let isRoutine = isRoutine(text)
     let edited = last?.instruction != nil
     var note: String?
-    if !canWatch || isRoutine || isExact(text, pointed: pointed != nil, edited: edited) {
+    if control == nil || isRoutine || isExact(text, pointed: pointed != nil, edited: edited) {
       do {
         last = try await turn(
           text, front: front, last: last, preview: preview, pointed: &pointed,
-          trusting: ScreenControl.isOn && canWatch)
+          trusting: control?.isOn == true)
         return nil
       } catch {
         let failure = error as? TaskFailure
-        if !canWatch || isRoutine || failure?.isCancelled == true { throw error }
+        if control == nil || isRoutine || failure?.isCancelled == true { throw error }
         note =
           "A quicker attempt at this stopped: \(failure?.message ?? "it didn’t work.") Some of it "
           + "may have happened, so check the picture before repeating anything."
       }
     }
+    guard let control else { return nil }
     last = nil
     pointed = nil
-    if !ScreenControl.isOn {
-      try await ScreenControl.agree(review)
+    if !control.isOn {
+      try await control.agree(review)
       emit("screen")
     }
     emit("step", "Looking at your screen")
-    return try await ScreenControl.agent().run(text, note: note)
+    return try await control.agent().run(text, note: note)
   }
 
   private static func turn(

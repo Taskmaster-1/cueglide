@@ -142,6 +142,12 @@ struct Voice {
       await Computer.run(session: mode == "--session")
       return
     }
+    #if COMPUTER_TESTS
+      if mode == "--session-rehearsal" {
+        await ScreenTests.rehearse()
+        return
+      }
+    #endif
     if mode == "--apps" {
       await Applications.run()
       return

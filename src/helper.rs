@@ -4,6 +4,7 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
+    time::Duration,
 };
 
 #[derive(Deserialize, Debug)]
@@ -22,6 +23,11 @@ pub enum Event {
     Advance,
     Typing,
     Review(String),
+    /// This session can watch the screen and takes in speech at any time.
+    Screen,
+    Step(String),
+    Heard,
+    Answer(String),
     Ready,
     Level(u8),
     Done,
@@ -31,7 +37,10 @@ pub enum Event {
     Error(String),
     Plan(String),
     Catalog(Vec<Application>),
-    AppIcon { index: usize, pixels: String },
+    AppIcon {
+        index: usize,
+        pixels: String,
+    },
 }
 
 // Each helper owns a separate channel. Dropping it revokes the session,
@@ -39,6 +48,8 @@ pub enum Event {
 pub struct Helper {
     child: Child,
     pub events: Receiver<Event>,
+    // It might be holding a mouse button. Closing its pipe makes it let go.
+    lets_go: bool,
 }
 
 impl Helper {
@@ -57,7 +68,7 @@ impl Helper {
     pub fn start(mode: &str, input: Option<&str>, wake: Waker) -> io::Result<Self> {
         let path = std::env::current_exe()?.with_file_name("cueglide-helper");
         let mut command = Command::new(path);
-        if mode != "--plan" {
+        if !matches!(mode, "--plan" | "--session") {
             command.env_remove("OPENAI_API_KEY");
         }
         let child = command
@@ -67,7 +78,11 @@ impl Helper {
             .stderr(Stdio::null())
             .spawn()?;
         let (tx, events) = mpsc::channel();
-        let mut job = Self { child, events };
+        let mut job = Self {
+            child,
+            events,
+            lets_go: mode.starts_with("--session"),
+        };
         if let Some(payload) = input {
             let mut stdin = job.child.stdin.take().unwrap();
             writeln!(stdin, "{payload}")?;
@@ -95,6 +110,15 @@ impl Helper {
 }
 impl Drop for Helper {
     fn drop(&mut self) {
+        if self.lets_go {
+            drop(self.child.stdin.take());
+            for _ in 0..20 {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

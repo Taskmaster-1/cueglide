@@ -21,6 +21,7 @@ private final class PretendDesktop: ScreenDesktop {
   var pictures = 0
   var closed = 0
   var problem: String?
+  var pace = Duration.zero
   // Lets a test speak or change the screen at an exact moment.
   var during: (ScreenAction) -> Void = { _ in }
   var asked: () -> Void = {}
@@ -53,6 +54,7 @@ private final class PretendDesktop: ScreenDesktop {
   ) async throws {
     if let problem { throw TaskFailure(problem) }
     during(action)
+    if pace > .zero { try await Task.sleep(for: pace) }
     switch action {
     case .click(_, let at, _): log.append("click \(Int(at.x)),\(Int(at.y))")
     case .type(let text): log.append("type \(text)")
@@ -716,6 +718,35 @@ enum ScreenTests {
     expect(asks("click the last button", "Click “Delete” (last) in Mail?"))
     expect(!asks("type hello", "Insert in Notes?\nhello"))
     expect(asks("make this shorter", "Replace selection in Notes?\nhi"))
+  }
+
+  // A whole session over the real pipes. The panel's tests play the user.
+  static func rehearse() async {
+    let desktop = PretendDesktop()
+    desktop.pace = .milliseconds(120)
+    let model = PretendModel()
+    func answer() -> ScreenReply {
+      let heard = model.told(model.inputs.count - 1)
+      switch true {
+      case heard.hasSuffix("make it Friday"):
+        desktop.target = ScreenTarget(label: "Send", role: "AXButton", app: "Calendar")
+        return steps(button)
+      case heard.hasSuffix("to Monday"): return steps(button, .type("Monday"), button)
+      case heard.hasSuffix("Who’s coming?"): return words("Ana and Sam.")
+      case heard.hasSuffix("what changed"): return words("The call moved to Friday.")
+      default:
+        desktop.target.label = "Options"
+        return words("Friday it is.")
+      }
+    }
+    model.turns = Array(repeating: answer, count: 20)
+    // The panel's test starts without this file and removes it afterwards.
+    let consent = FileManager.default.temporaryDirectory
+      .appending(path: "cueglide-rehearsal-\(getppid())")
+    let agent = ScreenAgent(
+      desktop: desktop, model: model, ears: Computer.ears, emit: { emit($0, $1) })
+    await Computer.run(
+      session: true, control: ScreenControl(hasKey: true, consent: consent, agent: agent))
   }
 
   // MARK: The connection, against a small server in this process

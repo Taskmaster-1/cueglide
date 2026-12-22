@@ -27,6 +27,8 @@ fn mark(s: &Panel, scale: f32) -> El {
             ("#EDDBFF", "Working · Say stop or actually to interrupt")
         }
         State::Thinking | State::Applying => ("#EDDBFF", "Working · Click to stop waiting"),
+        State::Screen(_) => ("#EDDBFF", "Working · Speak to change course, click to stop"),
+        State::Answer(_) => ("#87F4CF", "Say what’s next · Click to dismiss"),
         State::Done => ("#87F4CF", "Done"),
         State::Notice(_) => ("#F9B8A4", "Click to try again"),
     };
@@ -36,9 +38,11 @@ fn mark(s: &Panel, scale: f32) -> El {
     } else {
         for (i, base) in [5., 15., 23., 11., 6.].into_iter().enumerate() {
             let height = match s.agent.state {
-                State::Listening if s.mic == Mic::Listening => {
+                State::Listening | State::Answer(_) if s.mic == Mic::Listening => {
                     4. + base * (0.27 + f32::from(s.levels[22 + i]) / 105.)
                 }
+                // Quiet dots that rise when the user speaks up.
+                State::Screen(_) => 3.5 + base * f32::from(s.levels[22 + i]) / 105.,
                 State::Thinking | State::Applying => 3.5,
                 _ => base,
             };
@@ -142,7 +146,17 @@ pub fn view(s: &Panel, scale: f32) -> El {
                             .on_press(Panel::approve),
                     ),
             ),
-        State::Notice(message) => col()
+        State::Screen(step) => row()
+            .key("step")
+            .grow(1.)
+            .min_w(0.)
+            .h(46.)
+            .center_y()
+            .px(16.)
+            .radius(23.)
+            .fill(c("#19181F"))
+            .child(label(step, "#F8F7FD").truncate_fade()),
+        State::Notice(message) | State::Answer(message) => col()
             .key("notice")
             .grow(1.)
             .min_w(0.)

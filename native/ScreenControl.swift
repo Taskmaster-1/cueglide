@@ -5,16 +5,27 @@ import Security
 // their word that pictures of the screen may go there. Without both, every
 // request stays on this Mac.
 @MainActor
-enum ScreenControl {
-  static let hasKey = ModelKey.isSaved
-  static var isOn: Bool { hasKey && FileManager.default.fileExists(atPath: consent.path) }
-
-  private static let consent = URL.applicationSupportDirectory
+final class ScreenControl {
+  nonisolated static let consentFile = URL.applicationSupportDirectory
     .appending(path: "Cueglide/Screen control allowed")
-  private static var key: Task<String?, Never>?
-  private static var current: ScreenAgent?
 
-  static func agree(_ review: Review) async throws {
+  let hasKey: Bool
+  private let consent: URL
+  private var key: Task<String?, Never>?
+  private var current: ScreenAgent?
+
+  init(
+    hasKey: Bool = ModelKey.isSaved, consent: URL = ScreenControl.consentFile,
+    agent: ScreenAgent? = nil
+  ) {
+    self.hasKey = hasKey
+    self.consent = consent
+    current = agent
+  }
+
+  var isOn: Bool { hasKey && FileManager.default.fileExists(atPath: consent.path) }
+
+  func agree(_ review: Review) async throws {
     try await review(
       """
       Let Cueglide see and use your screen for requests like this?
@@ -31,14 +42,14 @@ enum ScreenControl {
 
   static func forget() -> Bool {
     let files = FileManager.default
-    if files.fileExists(atPath: consent.path) { try? files.removeItem(at: consent) }
-    return ModelKey.forget() && !files.fileExists(atPath: consent.path)
+    if files.fileExists(atPath: consentFile.path) { try? files.removeItem(at: consentFile) }
+    return ModelKey.forget() && !files.fileExists(atPath: consentFile.path)
   }
 
   // Connecting takes a moment, so it starts while the user is still speaking.
-  static func warm() { Task { try? await agent().warm() } }
+  func warm() { Task { try? await agent().warm() } }
 
-  static func agent() async throws -> ScreenAgent {
+  func agent() async throws -> ScreenAgent {
     if let current { return current }
     // macOS may ask the user to unlock the key. Don't hold up other commands.
     let loading = key ?? Task.detached { ModelKey.load() }
