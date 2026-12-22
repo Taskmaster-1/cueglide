@@ -13,6 +13,8 @@ build_helper() {
         native/Voice.swift native/Streaming.swift native/Applications.swift native/FocusedWindow.swift \
         native/Access.swift native/WebTyping.swift native/ComputerTask.swift native/Workflow.swift native/Goal.swift \
         native/GoalLoop.swift native/LivePlanner.swift native/WindowText.swift native/Locate.swift \
+        native/Ears.swift native/Hands.swift native/Risk.swift native/Screen.swift native/MacDesktop.swift \
+        native/ModelSocket.swift native/ScreenAgent.swift native/ScreenControl.swift \
         native/Command.swift "$@" \
         target/moon/moonshine-voice-macos-arm64/lib/libmoonshine.a -lc++ -framework Accelerate -framework CoreML \
         -o "$output"

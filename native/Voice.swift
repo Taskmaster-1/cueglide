@@ -146,6 +146,12 @@ struct Voice {
       await Applications.run()
       return
     }
+    if mode == "--key" { exit(ModelKey.ask() ? 0 : 1) }
+    if mode == "--forget-key" {
+      let gone = ScreenControl.forget()
+      print(gone ? "Removed. Everything stays on this Mac." : "Couldn’t remove the key.")
+      exit(gone ? 0 : 1)
+    }
     if mode == "--self-test" {
       Resampler.check()
       SpeechFilter.check()
@@ -154,6 +160,7 @@ struct Voice {
       #if COMPUTER_TESTS
         do {
           try await ComputerTests.run()
+          try await ScreenTests.run()
         } catch {
           fatalError("Computer task checks failed: \(error)")
         }

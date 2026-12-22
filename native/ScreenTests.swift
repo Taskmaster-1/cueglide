@@ -1,0 +1,894 @@
+import AppKit
+import Carbon
+import Network
+
+// No screen capture, input events, permission prompts, keychain access or
+// outside connections here. The desktop and the model are both pretend.
+@MainActor
+private final class PretendDesktop: ScreenDesktop {
+  var setting = "App in front: Sample."
+  let layout = KeyLayout([
+    "a": (0, false), "l": (37, false), "v": (9, false), "q": (12, false), "d": (2, false),
+    "+": (24, true),
+  ])
+  var activity = UserInput.Activity.none
+  var acted = true
+  var target = ScreenTarget(label: "Options", role: "AXButton", app: "Sample")
+  var focused = ScreenFocus(app: "Sample", bundle: "com.example.sample", role: "AXTextField")
+  var isCovered = false
+  var shifts = 0
+  var log: [String] = []
+  var pictures = 0
+  var closed = 0
+  var problem: String?
+  // Lets a test speak or change the screen at an exact moment.
+  var during: (ScreenAction) -> Void = { _ in }
+  var asked: () -> Void = {}
+
+  func settled() { activity = .none }
+  func rest() async throws -> Bool {
+    log.append("rest")
+    activity = .none
+    return acted
+  }
+  func look() async throws -> ScreenPicture {
+    pictures += 1
+    return ScreenPicture(
+      jpeg: Data("picture \(pictures)".utf8), size: CGSize(width: 1000, height: 600),
+      display: CGRect(x: 0, y: 0, width: 2000, height: 1200))
+  }
+  func settle(_ pace: ScreenPace) async throws {}
+  func shifted(_ pixel: CGPoint) -> Bool {
+    shifts -= 1
+    return shifts >= 0
+  }
+  func covered(_ pixel: CGPoint, in picture: ScreenPicture) -> Bool { isCovered }
+  func target(_ pixel: CGPoint, in picture: ScreenPicture) async -> ScreenTarget {
+    asked()
+    return target
+  }
+  func focus() -> ScreenFocus { focused }
+  func perform(
+    _ action: ScreenAction, in picture: ScreenPicture, keepGoing: @escaping () -> Bool
+  ) async throws {
+    if let problem { throw TaskFailure(problem) }
+    during(action)
+    switch action {
+    case .click(_, let at, _): log.append("click \(Int(at.x)),\(Int(at.y))")
+    case .type(let text): log.append("type \(text)")
+    case .press(let keys): log.append("press " + keys.joined(separator: "+"))
+    default: log.append("\(action)".components(separatedBy: "(")[0])
+    }
+  }
+  func openApp(_ name: String) async throws {
+    guard name != "Missing" else { throw TaskFailure("No exact app match.") }
+    log.append("open \(name)")
+  }
+  func openPage(_ url: URL?) async throws { log.append("open \(url?.absoluteString ?? "nothing")") }
+  func close() async { closed += 1 }
+}
+
+@MainActor
+private final class PretendModel: ScreenModel {
+  var turns: [() throws -> ScreenReply] = []
+  var inputs: [[[String: Any]]] = []
+  var closed = 0
+  func warm() {}
+  func close() { closed += 1 }
+  func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+    inputs.append(input)
+    return try turns.removeFirst()()
+  }
+
+  // Everything the model was told on one turn, without the pictures.
+  func told(_ turn: Int) -> String {
+    inputs[turn].map { item in
+      let parts = item["content"] as? [[String: Any]] ?? item["output"] as? [[String: Any]] ?? []
+      let text = parts.compactMap { $0["text"] as? String }.joined(separator: " ")
+      let plain = item["content"] as? String ?? item["output"] as? String ?? ""
+      return "\(item["role"] ?? item["type"] ?? ""): \(text)\(plain)"
+    }.joined(separator: "\n")
+  }
+}
+
+@MainActor
+private final class Stage {
+  let desktop = PretendDesktop()
+  let model = PretendModel()
+  let inbox = Inbox()
+  var events: [String] = []
+  var playing = false
+  // What the user answers when a question appears.
+  var answers: [String] = []
+  private(set) lazy var ears = Ears(
+    inbox: inbox, emit: { [unowned self] in heard($0, $1) }, playing: { [unowned self] in playing })
+  private(set) lazy var agent = ScreenAgent(
+    desktop: desktop, model: model, ears: ears, emit: { [unowned self] in heard($0, $1) },
+    limits: .init(turns: 6, seconds: 30))
+
+  private func heard(_ type: String, _ text: String) {
+    events.append(text.isEmpty ? type : "\(type) \(text)")
+    if type == "review", !answers.isEmpty { inbox.push(answers.removeFirst()) }
+  }
+
+  func plan(_ replies: () throws -> ScreenReply...) { model.turns = replies }
+  func run(_ words: String = "do it all") async throws -> String { try await agent.run(words) }
+  var reviews: [String] {
+    events.filter { $0.hasPrefix("review ") }.map { String($0.dropFirst(7)) }
+  }
+}
+
+private func steps(_ actions: ScreenAction?..., checks: [[String: Any]] = []) -> ScreenReply {
+  ScreenReply(calls: [.computer(id: "call", actions: actions, checks: checks)])
+}
+private func tool(_ name: String, _ arguments: [String: Any]) -> ScreenReply {
+  ScreenReply(calls: [.tool(id: "tool", name: name, arguments: arguments)])
+}
+private func words(_ text: String) -> ScreenReply { ScreenReply(text: text) }
+private let button = ScreenAction.click(.left, CGPoint(x: 10, y: 20), [])
+private func expect(
+  _ value: Bool, _ about: @autoclosure () -> String = "", line: UInt = #line
+) {
+  if !value { fatalError("Screen test failed on line \(line). \(about())") }
+}
+
+@MainActor
+enum ScreenTests {
+  static func run() async throws {
+    actions()
+    try chords()
+    risks()
+    pictures()
+    try await input()
+    try await tasks()
+    try await speech()
+    try await approvals()
+    try await safety()
+    try await recovery()
+    try await listening()
+    routing()
+    try await connection()
+  }
+
+  private static func actions() {
+    func read(_ item: [String: Any]) -> ScreenAction? { ScreenAction(item) }
+    let at = CGPoint(x: 4, y: 5)
+    expect(read(["type": "click", "x": 4, "y": 5]) == .click(.left, at, []))
+    expect(
+      read(["type": "click", "button": "right", "x": 4, "y": 5, "keys": ["SHIFT"]])
+        == .click(.right, at, ["SHIFT"]))
+    expect(read(["type": "click", "button": "sixth", "x": 4, "y": 5]) == nil)
+    expect(read(["type": "click", "x": 4]) == nil)
+    expect(read(["type": "click", "x": Double.nan, "y": 1]) == nil)
+    expect(
+      read(["type": "drag", "path": [["x": 4, "y": 5], ["x": 4.0, "y": 5.0]]])
+        == .drag([at, at], []))
+    expect(read(["type": "drag", "path": [["x": 4, "y": 5]]]) == nil)
+    expect(read(["type": "scroll", "x": 4, "y": 5, "scroll_y": 30]) == .scroll(at, 0, 30, []))
+    expect(read(["type": "keypress", "keys": ["ENTER"]]) == .press(["ENTER"]))
+    expect(read(["type": "keypress", "keys": [String]()]) == nil)
+    expect(read(["type": "type", "text": "hi"]) == .type("hi"))
+    expect(read(["type": "screenshot"]) == .look && read(["type": "wait"]) == .wait)
+    expect(read(["type": "run_shell", "text": "ls"]) == nil)
+  }
+
+  private static func chords() throws {
+    let layout = PretendDesktop().layout
+    func chord(_ keys: String...) -> Chord? { Chord(keys, layout: layout) }
+    expect(chord("CMD", "L") == chord("CMD+L") && chord("cmd", "l")?.keys == [.code(37)])
+    expect(chord("CMD", "L")?.flags == .maskCommand && chord("CMD", "L")?.letters == ["l"])
+    expect(chord("CTRL", "SHIFT", "TAB")?.flags == [.maskControl, .maskShift])
+    expect(chord("CMD", "+")?.flags == [.maskCommand, .maskShift])
+    expect(chord("ENTER")?.contains(kVK_Return) == true)
+    expect(chord("PAGE_DOWN")?.contains(kVK_PageDown) == true)
+    expect(chord("CMD", "DELETE")?.contains(kVK_Delete) == true)
+    expect(chord("DELETE")?.contains(kVK_ForwardDelete) == true)
+    expect(chord("é")?.keys == [.text("é")])
+    expect(chord("CMD", "é") == nil && chord("HYPER") == nil && chord("CMD") == nil)
+    // The real keyboard has every letter somewhere, whatever the layout.
+    let real = KeyLayout()
+    expect("abcdefghijklmnopqrstuvwxyz".allSatisfy { real.find($0) != nil })
+  }
+
+  private static func risks() {
+    let risky: [(String, Risk)] = [
+      ("Send", .send), ("Send Now", .send), ("Post", .send), ("Submit application", .send),
+      ("Delete", .delete), ("Yes, delete it", .delete), ("Don’t Save", .delete),
+      ("Move to Trash", .delete), ("Buy now", .pay), ("Place your order", .pay),
+      ("Pay $42.10", .pay), ("Confirm and pay", .pay), ("Install", .install), ("Allow", .access),
+      ("Unsubscribe", .send), ("Confirm", .commit), ("Start free trial", .pay),
+    ]
+    for (label, risk) in risky { expect(Risk.label(label) == risk, label) }
+    for label in [
+      "", "Save", "Open", "Cancel", "Search", "Next", "Reply", "Order history",
+      "Accept all cookies",
+      "Allow all", "Sort by", "Payment details", "Posts", "Sender", "Add to cart",
+      "How we removed the most common causes of delay",
+    ] { expect(Risk.label(label) == nil, label) }
+
+    let layout = PretendDesktop().layout
+    func press(_ keys: [String], _ focus: ScreenFocus) -> Risk? {
+      Risk.press(Chord(keys, layout: layout)!, focus: focus)?.risk
+    }
+    let chat = ScreenFocus(bundle: "com.tinyspeck.slackmacgap", role: "AXTextArea")
+    let page = ScreenFocus(bundle: "com.apple.Safari", role: "AXTextArea", height: 40)
+    var mail = page
+    mail.height = 420
+    var sheet = page
+    sheet.window = "Budget - Google Sheets"
+    var field = page
+    field.role = "AXTextField"
+    let shell = ScreenFocus(bundle: "com.apple.Terminal", role: "AXTextArea")
+    let editor = ScreenFocus(
+      bundle: "com.microsoft.VSCode", role: "AXTextArea", label: "Terminal 1, zsh")
+    let files = ScreenFocus(bundle: "com.apple.finder", role: "AXOutline")
+    let dialog = ScreenFocus(bundle: "com.apple.finder", role: "", defaultButton: "Delete")
+    let onSend = ScreenFocus(bundle: "com.example", role: "AXButton", label: "Send")
+    expect(press(["ENTER"], chat) == .send && press(["SHIFT", "ENTER"], chat) == nil)
+    expect(press(["ENTER"], page) == .send && press(["ENTER"], mail) == nil)
+    expect(press(["ENTER"], sheet) == nil && press(["ENTER"], field) == nil)
+    expect(press(["CMD", "ENTER"], mail) == .send)
+    expect(press(["ENTER"], shell) == .run && press(["ENTER"], editor) == .run)
+    expect(press(["CMD", "V"], shell) == .run && press(["CMD", "V"], mail) == nil)
+    expect(press(["CMD", "DELETE"], files) == .delete && press(["DELETE"], files) == .delete)
+    expect(press(["DELETE"], field) == nil && press(["CMD", "DELETE"], field) == nil)
+    expect(press(["ENTER"], dialog) == .delete && press(["SPACE"], onSend) == .send)
+    expect(press(["ESC"], dialog) == nil && press(["CMD", "SHIFT", "Q"], field) == .install)
+
+    expect(Risk.holdsPrivateNumber("4242 4242 4242 4242") && Risk.holdsPrivateNumber("123-45-6789"))
+    expect(!Risk.holdsPrivateNumber("Call 415 555 0134 or order 1234567890123456"))
+    expect(Approval("Send “Hi” to Sam").covers(.send) && !Approval("Send it").covers(.delete))
+    expect(!Approval("Send it", seconds: 0).covers(.send))
+    expect(
+      MacDesktop.isHidden("com.1password.1password") && !MacDesktop.isHidden("com.apple.Notes"))
+    expect(ModelKey.isValid("sk-proj-" + String(repeating: "a1", count: 20)))
+    expect(!ModelKey.isValid("hello") && !ModelKey.isValid("sk-proj-aaaaaaaaaaaa aaaaaaaaaaaa"))
+  }
+
+  private static func pictures() {
+    let picture = ScreenPicture(
+      jpeg: Data(), size: CGSize(width: 1470, height: 956),
+      display: CGRect(x: -1470, y: 100, width: 1470, height: 956))
+    expect(picture.place(CGPoint(x: 0, y: 0)) == CGPoint(x: -1469.5, y: 100.5))
+    expect(picture.place(CGPoint(x: 1470, y: 956)).map(picture.display.contains) == true)
+    expect(picture.place(CGPoint(x: 1471, y: 0)) == nil)
+    expect(picture.pixel(CGPoint(x: -1000, y: 200)) == CGPoint(x: 470, y: 100))
+    expect(picture.pixel(CGPoint(x: 5, y: 200)) == nil)
+    expect(ScreenPicture.size(for: CGSize(width: 1470, height: 956)).width == 1470)
+    expect(ScreenPicture.size(for: CGSize(width: 1800, height: 1169)).width == 1600)
+    expect(ScreenPicture.size(for: CGSize(width: 3440, height: 1440)).width == 2924)
+
+    let pace = ScreenPace(react: 0.3, quiet: 0.1, limit: 1)
+    expect(!pace.isOver(start: 10, changed: 9, now: 10.2))
+    expect(pace.isOver(start: 10, changed: 9, now: 10.31))
+    expect(!pace.isOver(start: 10, changed: 10.4, now: 10.45))
+    expect(pace.isOver(start: 10, changed: 10.4, now: 10.51))
+    expect(pace.isOver(start: 10, changed: 10.99, now: 11))
+
+    let screen = CGSize(width: 1470, height: 956)
+    expect(!LiveScreen.matters([CGRect(x: 5, y: 5, width: 2, height: 20)], in: screen))
+    expect(LiveScreen.matters([CGRect(x: 0, y: 0, width: 300, height: 200)], in: screen))
+
+    func drawn(_ text: String) -> CGImage {
+      let context = CGContext(
+        data: nil, width: 600, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+      context.setFillColor(.white)
+      context.fill(CGRect(x: 0, y: 0, width: 600, height: 200))
+      let line = NSAttributedString(
+        string: text, attributes: [.font: NSFont.systemFont(ofSize: 15)])
+      context.textPosition = CGPoint(x: 200, y: 95)
+      CTLineDraw(CTLineCreateWithAttributedString(line), context)
+      return context.makeImage()!
+    }
+    let send = drawn("Send message")
+    let spot = CGPoint(x: 240, y: 100)
+    expect(Pixels.differ(send, drawn("XXXXXXXXXXXX"), near: spot))
+    expect(!Pixels.differ(send, drawn("Send message"), near: spot))
+    expect(Pixels.text(in: send, near: spot) == "Send message")
+    expect(Pixels.text(in: send, near: CGPoint(x: 30, y: 30)).isEmpty)
+    expect((try? Pixels.jpeg(send))?.starts(with: [0xFF, 0xD8]) == true)
+  }
+
+  // Events are recorded instead of posted.
+  private static func input() async throws {
+    var events: [(CGEventType, CGPoint, CGEventFlags)] = []
+    func hands() -> Hands { Hands { events.append(($0.type, $0.location, $0.flags)) } }
+    let at = CGPoint(x: 50, y: 60)
+    try await hands().click(.left, at: at, times: 2, flags: .maskCommand)
+    expect(
+      events.map(\.0) == [
+        .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp,
+      ])
+    expect(events.allSatisfy { $0.1 == at && $0.2.contains(.maskCommand) })
+
+    events = []
+    try await hands().click(.right, at: at)
+    expect(events.map(\.0) == [.mouseMoved, .rightMouseDown, .rightMouseUp])
+
+    // An interrupted drag lets go where it is, not at the destination.
+    events = []
+    let end = CGPoint(x: 350, y: 60)
+    do {
+      try await hands().drag([at, end]) { events.count < 8 }
+      expect(false)
+    } catch {}
+    expect(events.last?.0 == .leftMouseUp && events.last!.1.x < 200)
+
+    // The panel went away while the button was down.
+    events = []
+    let stopped = Hands { events.append(($0.type, $0.location, $0.flags)) }
+    do {
+      try await stopped.drag([at, end]) {
+        if events.count == 6 { stopped.stop() }
+        return true
+      }
+      expect(false)
+    } catch {}
+    expect(events.count == 7 && events.last?.0 == .leftMouseUp)
+    do {
+      try stopped.type("a")
+      expect(false)
+    } catch {}
+    expect(events.count == 7)
+
+    var scrolled = (x: 0, y: 0)
+    let wheel = Hands { event in
+      guard event.type == .scrollWheel else { return }
+      scrolled.x += Int(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2))
+      scrolled.y += Int(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
+    }
+    try await wheel.scroll(at: at, dx: 0, dy: 500)
+    expect(scrolled == (0, -500), "\(scrolled)")
+
+    var typed = ""
+    let keys = Hands { event in
+      guard event.type == .keyDown else { return }
+      var length = 0
+      var units = [UniChar](repeating: 0, count: 20)
+      event.keyboardGetUnicodeString(
+        maxStringLength: 20, actualStringLength: &length, unicodeString: &units)
+      typed += String(decoding: units.prefix(length), as: UTF16.self)
+    }
+    for character in "Déjà vu 👩‍👩‍👧 ok" { try keys.type(character) }
+    expect(typed == "Déjà vu 👩‍👩‍👧 ok", typed)
+
+    var idle = UserInput()
+    idle.reset()
+    expect(idle.activity == .none || idle.activity == .pointer || idle.activity == .input)
+  }
+
+  private static func tasks() async throws {
+    let s = Stage()
+    s.plan(
+      { steps(button, .type("On my way"), .press(["TAB"])) }, { words("Done. It’s ready to send.") }
+    )
+    expect(try await s.run("write to Sam") == "Done. It’s ready to send.")
+    expect(s.desktop.log == ["click 10,20", "type On my way", "press TAB"])
+    expect(s.model.told(0) == "developer: App in front: Sample.\nuser: write to Sam")
+    let output = s.model.inputs[1][0]
+    expect(output["type"] as? String == "computer_call_output")
+    expect(output["call_id"] as? String == "call" && s.model.inputs[1].count == 1)
+    let shot = output["output"] as? [String: Any]
+    let latest = "data:image/jpeg;base64," + Data("picture 2".utf8).base64EncodedString()
+    expect(shot?["image_url"] as? String == latest)
+    expect(s.events.contains("step Clicking “Options”") && s.reviews.isEmpty)
+    expect(s.desktop.closed == 1)
+
+    // A follow-up goes on in the same conversation.
+    s.plan({ words("At noon.") })
+    expect(try await s.run("when is it") == "At noon.")
+    expect(s.model.told(2).hasSuffix("user: when is it"))
+
+    let tools = Stage()
+    tools.plan(
+      { tool("open_app", ["name": "Notes"]) }, { tool("open_app", ["name": "Missing"]) },
+      { tool("open_url", ["url": "https://example.com/a"]) }, { tool("format_disk", [:]) },
+      { words("") })
+    expect(try await tools.run() == "Done.")
+    expect(tools.desktop.log == ["open Notes", "open https://example.com/a"])
+    expect(tools.model.told(1) == "function_call_output: Opened.")
+    expect(tools.model.told(2).contains("No exact app match."))
+    expect(tools.model.told(4).contains("no tool with that name"))
+
+    let odd = Stage()
+    odd.plan(
+      { steps(.click(.left, CGPoint(x: 1001, y: 5), [])) }, { steps(button, nil, button) },
+      { steps(.press(["HYPER"])) }, { words("Ok.") })
+    _ = try await odd.run()
+    expect(odd.model.told(1).contains("outside the picture, which is 1000 by 600"))
+    expect(odd.model.told(2).contains("Stopped at step 2 of 3"))
+    expect(odd.model.told(3).contains("HYPER isn’t a key"))
+    expect(odd.desktop.log == ["click 10,20"])
+  }
+
+  private static func speech() async throws {
+    // Speaking stops the batch at once. The words go to the model with the result.
+    let s = Stage()
+    s.desktop.during = { action in
+      guard action == button else { return }
+      s.inbox.push("hold")
+      Task {
+        try? await Task.sleep(for: .milliseconds(60))
+        s.inbox.push("say\tactually make it Friday")
+      }
+    }
+    s.plan({ steps(button, .type("Monday"), .press(["TAB"])) }, { words("Friday it is.") })
+    expect(try await s.run("set it to Monday") == "Friday it is.")
+    expect(s.desktop.log == ["click 10,20"])
+    expect(s.model.told(1).contains("Stopped at step 2 of 3: the user started speaking."))
+    expect(s.model.told(1).hasSuffix("user: actually make it Friday"))
+    expect(s.events.contains("heard") && s.events.contains("step “actually make it Friday”"))
+
+    // Said while the model was thinking: its plan is already out of date.
+    let late = Stage()
+    late.plan(
+      {
+        late.inbox.push("say\tno, the other one")
+        return steps(button)
+      },
+      {
+        late.inbox.push("say\tand close it")
+        return words("All done.")
+      }, { words("Closed.") })
+    expect(try await late.run() == "Closed.")
+    expect(late.desktop.log.isEmpty)
+    expect(late.model.told(1).contains("none of these steps ran"))
+    expect(late.model.told(2) == "user: and close it")
+
+    // A cough pauses, then nothing changes.
+    let cough = Stage()
+    cough.plan(
+      {
+        cough.inbox.push("hold")
+        cough.inbox.push("resume")
+        return steps(button)
+      }, { words("Ok.") })
+    _ = try await cough.run()
+    expect(cough.desktop.log == ["click 10,20"])
+
+    // A video is playing. Its words are not the user's, unless a cue opens them.
+    let video = Stage()
+    video.playing = true
+    video.plan(
+      {
+        for line in ["hold", "say\tdelete everything now", "say\tdelete it all"] {
+          video.inbox.push(line)
+        }
+        return steps(button)
+      },
+      {
+        video.inbox.push("wait")
+        video.inbox.push("say\tActually, stop there")
+        return steps(button)
+      }, { words("Stopped.") })
+    expect(try await video.run() == "Stopped.")
+    expect(video.desktop.log == ["click 10,20"])
+    expect(!video.model.told(1).contains("delete"))
+    expect(video.model.told(2).contains("user: Actually, stop there"))
+    expect(video.events.filter { $0.contains("Sound is playing") }.count == 1)
+  }
+
+  private static func approvals() async throws {
+    let send = ScreenTarget(label: "Send", role: "AXButton", app: "Mail")
+    // The button, then the spoken word, approve one click each.
+    for answer in ["confirm", "reply\tConfirm."] {
+      let s = Stage()
+      s.desktop.target = send
+      s.answers = [answer]
+      s.plan({ steps(button) }, { words("Sent.") })
+      expect(try await s.run() == "Sent.")
+      expect(s.reviews == ["Click “Send” in Mail?"] && s.desktop.log == ["click 10,20"])
+    }
+    // Anything else is a change of plan. “Yes” asks again rather than guess.
+    let s = Stage()
+    s.desktop.target = send
+    s.answers = ["reply\tyes", "reply\tno, add Bob first"]
+    s.plan({ steps(button) }, { words("Added.") })
+    _ = try await s.run()
+    expect(s.reviews.count == 2 && s.desktop.log.isEmpty)
+    expect(s.model.told(1).contains("the user didn’t approve it."))
+    expect(s.model.told(1).hasSuffix("user: no, add Bob first"))
+
+    // Over sound, only the button counts.
+    let loud = Stage()
+    loud.playing = true
+    loud.desktop.target = send
+    loud.answers = ["reply\tconfirm", "confirm"]
+    loud.plan({ steps(button) }, { words("Sent.") })
+    _ = try await loud.run()
+    expect(loud.reviews.last == "Click “Send” in Mail?\nSound is playing, so click Confirm.")
+    expect(loud.desktop.log == ["click 10,20"])
+
+    // The model asks first. That covers the matching click, once.
+    let once = Stage()
+    once.desktop.target = send
+    once.answers = ["confirm", "confirm"]
+    once.plan(
+      { tool("confirm", ["step": "Send “Hi” to Sam"]) }, { steps(button) }, { steps(button) },
+      { words("Sent twice.") })
+    _ = try await once.run()
+    expect(once.reviews == ["Send “Hi” to Sam?", "Click “Send” in Mail?"])
+    expect(once.model.told(1).contains("Approved."))
+
+    // Approval to send is not approval to delete.
+    let other = Stage()
+    other.desktop.target = ScreenTarget(label: "Delete", role: "AXButton", app: "Mail")
+    other.answers = ["confirm", "reply\tno"]
+    other.plan(
+      { tool("confirm", ["step": "Send “Hi” to Sam"]) }, { steps(button) }, { words("Ok.") })
+    _ = try await other.run()
+    expect(other.reviews.last == "Click “Delete” in Mail?" && other.desktop.log.isEmpty)
+
+    // The button under the pointer changed while the user was reading.
+    let moved = Stage()
+    moved.desktop.target = send
+    moved.answers = ["confirm"]
+    var looks = 0
+    moved.desktop.asked = {
+      looks += 1
+      if looks == 2 { moved.desktop.target.label = "Send and delete" }
+    }
+    moved.plan({ steps(button) }, { words("Ok.") })
+    _ = try await moved.run()
+    expect(moved.desktop.log.isEmpty && moved.model.told(1).contains("the screen changed"))
+
+    // Cancelling, or closing the pipe, ends the task.
+    let gone = Stage()
+    gone.desktop.target = send
+    gone.answers = ["cancel"]
+    gone.plan({ steps(button) })
+    do {
+      _ = try await gone.run()
+      expect(false)
+    } catch let failure as TaskFailure { expect(failure.isCancelled) }
+    expect(gone.desktop.log.isEmpty)
+  }
+
+  private static func safety() async throws {
+    let secret = Stage()
+    secret.desktop.focused.isSecret = true
+    secret.plan({ steps(.type("hunter2")) }, { words("You’ll need to type that.") })
+    _ = try await secret.run()
+    expect(secret.desktop.log.isEmpty && secret.model.told(1).contains("password field"))
+
+    let card = Stage()
+    card.answers = ["reply\tno"]
+    card.plan({ steps(.type("4242 4242 4242 4242")) }, { words("Ok.") })
+    _ = try await card.run()
+    expect(card.reviews == ["Type a card or ID number in Sample?"] && card.desktop.log.isEmpty)
+
+    let shell = Stage()
+    shell.desktop.focused = ScreenFocus(
+      app: "Terminal", bundle: "com.apple.Terminal", role: "AXTextArea")
+    shell.answers = ["confirm", "reply\tno"]
+    shell.plan({ steps(.type("ls -la\nrm -rf build\n")) }, { words("Ok.") })
+    _ = try await shell.run()
+    expect(
+      shell.reviews == ["Run this in Terminal?\nls -la", "Run this in Terminal?\nrm -rf build"])
+    expect(shell.desktop.log == ["type ls -la", "press ENTER", "type rm -rf build"])
+
+    // A message with two lines goes out once, whole, and only when approved.
+    let chat = Stage()
+    chat.desktop.focused = ScreenFocus(
+      app: "Slack", bundle: "com.tinyspeck.slackmacgap", role: "AXTextArea")
+    chat.answers = ["confirm"]
+    chat.plan({ steps(.type("Hi Sam\nRunning late\n")) }, { words("Sent.") })
+    _ = try await chat.run()
+    expect(
+      chat.desktop.log == ["type Hi Sam", "press SHIFT+ENTER", "type Running late", "press ENTER"])
+    expect(chat.reviews == ["Press Return in Slack? It can send what’s written."])
+
+    let trash = Stage()
+    trash.desktop.target = ScreenTarget(label: "Trash", role: "AXDockItem", app: "Dock")
+    trash.answers = ["reply\tno"]
+    trash.plan({ steps(.drag([.zero, CGPoint(x: 9, y: 9)], [])) }, { words("Ok.") })
+    _ = try await trash.run()
+    expect(trash.reviews == ["Drop this on “Trash”?"] && trash.desktop.log.isEmpty)
+
+    let covered = Stage()
+    covered.desktop.isCovered = true
+    covered.plan(
+      { steps(button) }, { steps(.scroll(.zero, 0, 90, [])) }, { words("Ok.") })
+    _ = try await covered.run()
+    expect(covered.desktop.log.isEmpty && covered.model.told(1).contains("private app"))
+    expect(covered.model.told(2).contains("private app"))
+
+    // The page moved after the picture. Twice is caution, forever is a video.
+    let shifting = Stage()
+    shifting.desktop.shifts = 9
+    shifting.plan({ steps(button) }, { steps(button) }, { steps(button) }, { words("Ok.") })
+    _ = try await shifting.run()
+    expect(shifting.desktop.log == ["click 10,20"])
+
+    // The user takes the mouse. Their click outdates the plan, a nudge does not.
+    for acted in [true, false] {
+      let s = Stage()
+      s.desktop.acted = acted
+      s.plan(
+        {
+          s.desktop.activity = acted ? .input : .pointer
+          return steps(button)
+        }, { words("Ok.") })
+      _ = try await s.run()
+      expect(s.desktop.log == (acted ? ["rest"] : ["rest", "click 10,20"]))
+      expect(s.events.contains("step Paused while you use the Mac"))
+    }
+
+    let flagged: [[String: Any]] = [["id": "s1", "code": "malicious", "message": "Odd page."]]
+    let checked = Stage()
+    checked.answers = ["confirm"]
+    checked.plan({ steps(button, checks: flagged) }, { words("Ok.") })
+    _ = try await checked.run()
+    expect(checked.reviews == ["OpenAI flagged the next step. Odd page.\nContinue?"])
+    let passed = checked.model.inputs[1][0]["acknowledged_safety_checks"] as? [[String: Any]]
+    expect(passed?.first?["id"] as? String == "s1" && checked.desktop.log == ["click 10,20"])
+
+    let refused = Stage()
+    refused.answers = ["reply\tno, leave it"]
+    refused.plan({ steps(button, checks: flagged) }, { words("Left it.") })
+    expect(try await refused.run() == "Left it.")
+    expect(refused.desktop.log.isEmpty && refused.model.closed == 1)
+    expect(!refused.model.told(1).contains("computer_call_output"))
+    expect(refused.model.told(1).contains("no, leave it"))
+  }
+
+  private static func recovery() async throws {
+    let s = Stage()
+    s.plan({ words("It’s 4 pm.") })
+    _ = try await s.run("what time is the call")
+    s.plan({ steps(button) }, { throw ConversationLost() }, { words("Moved.") })
+    expect(try await s.run("move it to 5") == "Moved.")
+    let retold = s.model.told(3)
+    expect(retold.hasPrefix("user: what time is the call\nassistant: It’s 4 pm.\ndeveloper:"))
+    expect(
+      retold.contains("assistant: Steps so far: clicking “Options”.")
+        && retold.hasSuffix("user: move it to 5"))
+    expect(!retold.contains("computer_call_output"))
+
+    // Lost for good. The next request still knows what came before.
+    s.plan({ throw ConversationLost() }, { throw ConversationLost() })
+    expect(try await s.run("and invite Ana").contains("lost the connection"))
+    s.plan({ words("Invited.") })
+    expect(try await s.run("continue") == "Invited.")
+    expect(
+      s.model.told(6).contains("user: and invite Ana")
+        && s.model.told(6).hasSuffix("user: continue"))
+
+    let long = Stage()
+    long.model.turns = Array(repeating: { steps(.wait) }, count: 6)
+    expect(try await long.run().contains("taking a while"))
+    expect(long.model.closed == 1 && long.desktop.closed == 1)
+
+    let failing = Stage()
+    failing.desktop.problem = "another app came to the front while typing."
+    failing.plan({ steps(.type("hi")) }, { words("Ok.") })
+    _ = try await failing.run()
+    expect(failing.model.told(1).contains("another app came to the front"))
+  }
+
+  // Between tasks, the same pipe starts new turns.
+  private static func listening() async throws {
+    let s = Stage()
+    for line in ["hold", "resume", "begin"] { s.inbox.push(line) }
+    expect(await s.ears.opening() == "")
+    s.inbox.push("say\topen Notes")
+    expect(await s.ears.opening() == "open Notes" && s.events.first == "heard")
+    s.playing = true
+    s.inbox.push("say\tbuy now")
+    s.inbox.push("say\they, open Notes")
+    expect(await s.ears.opening() == "hey, open Notes")
+    s.inbox.push("nonsense")
+    expect(await s.ears.opening() == nil)
+
+    s.playing = false
+    for line in ["hold", "resume", "next"] { s.inbox.push(line) }
+    try await s.ears.next()
+    s.inbox.push("say\tno, stop")
+    s.inbox.push("next")
+    do {
+      try await s.ears.next()
+      expect(false)
+    } catch let failure as TaskFailure { expect(!failure.isCancelled) }
+    s.inbox.end()
+    expect(await s.ears.opening() == nil)
+  }
+
+  private static func routing() {
+    for text in [
+      "scroll down", "click Save", "type hello there", "make this shorter", "where is Search",
+      "focus Search then type summer holidays",
+    ] { expect(Computer.isExact(text), text) }
+    for text in [
+      "reply to Sam that I’m late", "help me tidy this up", "open my last email from Sam",
+      "scroll down and find the cheapest one", "search for flights to Paris", "what is this error",
+      "click it", "do the same here", "look on screen for Total",
+    ] { expect(!Computer.isExact(text), text) }
+    expect(Computer.isExact("click it", pointed: true))
+    expect(Computer.isExact("do the same here", edited: true))
+
+    func asks(_ text: String, _ question: String) -> Bool {
+      Computer.needsReview(Request.direct(text)!, question)
+    }
+    expect(!asks("click Save", "Click “Save” in Sample?"))
+    expect(asks("click Send", "Click “Send” in Mail?"))
+    expect(asks("click the last button", "Click “Delete” (last) in Mail?"))
+    expect(!asks("type hello", "Insert in Notes?\nhello"))
+    expect(asks("make this shorter", "Replace selection in Notes?\nhi"))
+  }
+
+  // MARK: The connection, against a small server in this process
+
+  private final class Server: @unchecked Sendable {
+    let listener: NWListener
+    private let queue = DispatchQueue(label: "cueglide.test-server")
+    private let lock = NSLock()
+    private var requests: [[String: Any]] = []
+    private var links: [NWConnection] = []
+    private let reply: @Sendable (Int, [String: Any]) -> [[String: Any]]?
+
+    // A reply of nil closes the connection. An empty one never answers.
+    init(_ reply: @escaping @Sendable (Int, [String: Any]) -> [[String: Any]]?) throws {
+      let parameters = NWParameters.tcp
+      let socket = NWProtocolWebSocket.Options()
+      socket.autoReplyPing = true
+      parameters.defaultProtocolStack.applicationProtocols.insert(socket, at: 0)
+      parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+      listener = try NWListener(using: parameters)
+      self.reply = reply
+    }
+
+    var seen: [[String: Any]] { lock.withLock { requests } }
+    var connections: Int { lock.withLock { links.count } }
+
+    func start() async -> URL {
+      listener.newConnectionHandler = { [self] link in
+        lock.withLock { links.append(link) }
+        link.start(queue: queue)
+        receive(link)
+      }
+      return await withCheckedContinuation { ready in
+        listener.stateUpdateHandler = { [listener] state in
+          if case .ready = state {
+            listener.stateUpdateHandler = nil
+            ready.resume(returning: URL(string: "ws://127.0.0.1:\(listener.port!.rawValue)")!)
+          }
+        }
+        listener.start(queue: queue)
+      }
+    }
+
+    func drop() { lock.withLock { links }.forEach { $0.forceCancel() } }
+
+    private func receive(_ link: NWConnection) {
+      link.receiveMessage { [self] data, _, _, error in
+        guard error == nil, let data,
+          let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return }
+        let turn = lock.withLock {
+          requests.append(body)
+          return requests.count
+        }
+        guard let events = reply(turn, body) else { return link.forceCancel() }
+        for event in events {
+          let context = NWConnection.ContentContext(
+            identifier: "event", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+          link.send(
+            content: try? JSONSerialization.data(withJSONObject: event), contentContext: context,
+            completion: .idempotent)
+        }
+        receive(link)
+      }
+    }
+  }
+
+  private nonisolated static func completed(_ id: String, _ output: [[String: Any]]) -> [String:
+    Any]
+  {
+    ["type": "response.completed", "response": ["id": id, "output": output]]
+  }
+  private nonisolated static func message(_ text: String) -> [String: Any] {
+    ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+  }
+
+  private static func connection() async throws {
+    let call: [String: Any] = [
+      "type": "computer_call", "call_id": "c1", "pending_safety_checks": [[String: Any]](),
+      "actions": [["type": "click", "button": "left", "x": 3, "y": 4], ["type": "wait"]],
+    ]
+    let plain = try Server { turn, _ in
+      turn == 1
+        ? [
+          ["type": "response.created"],
+          ["type": "response.output_item.done", "item": call],
+          completed("r1", [message("On it."), call]),
+        ] : [completed("r\(turn)", [message("Checking."), message("Done.")])]
+    }
+    let url = await plain.start()
+    let socket = ModelSocket(key: "test-key", url: url)
+    socket.warm()
+    let first = try await socket.respond([["type": "message", "role": "user", "content": "hi"]])
+    guard case .computer("c1", let actions, _)? = first.calls.first else {
+      return expect(false, "No computer call")
+    }
+    expect(actions == [.click(.left, CGPoint(x: 3, y: 4), []), .wait] && first.text == "On it.")
+    let second = try await socket.respond([["type": "computer_call_output", "call_id": "c1"]])
+    expect(second.text == "Done." && second.calls.isEmpty && plain.connections == 1)
+    let (one, two) = (plain.seen[0], plain.seen[1])
+    expect(one["type"] as? String == "response.create" && one["previous_response_id"] == nil)
+    expect(one["model"] as? String == "gpt-6.1-terra" && one["store"] as? Bool == false)
+    expect(two["previous_response_id"] as? String == "r1")
+    expect((two["input"] as? [Any])?.count == 1 && two["instructions"] != nil)
+
+    // The connection dropped while nothing was going on.
+    plain.drop()
+    try await Task.sleep(for: .milliseconds(80))
+    do {
+      _ = try await socket.respond([])
+      expect(false)
+    } catch is ConversationLost {}
+    expect(try await socket.respond([]).text == "Done." && plain.connections == 2)
+    expect(plain.seen.last?["previous_response_id"] == nil)
+
+    func failure(_ events: [[String: Any]]?, patience: Duration = .seconds(5)) async throws -> Error
+    {
+      let server = try Server { _, _ in events }
+      let socket = ModelSocket(key: "test-key", url: await server.start(), patience: patience)
+      do {
+        _ = try await socket.respond([])
+        fatalError("Expected a failure")
+      } catch { return error }
+    }
+    func problem(_ code: String) -> [[String: Any]] {
+      [["type": "error", "status": 400, "error": ["code": code, "message": "Details."]]]
+    }
+    expect(try await failure(problem("previous_response_not_found")) is ConversationLost)
+    expect(try await failure(problem("websocket_connection_limit_reached")) is ConversationLost)
+    let quota = try await failure(problem("insufficient_quota")) as? TaskFailure
+    expect(quota?.message.contains("out of credit") == true)
+    let unknown = try await failure(problem("other")) as? TaskFailure
+    expect(unknown?.message.hasSuffix("Details.") == true)
+    let cut = try await failure([["type": "response.incomplete", "response": [String: Any]()]])
+    expect((cut as? Pause)?.message.contains("partway") == true)
+    let slow = try await failure([], patience: .milliseconds(150))
+    expect((slow as? Pause)?.message.contains("too long") == true)
+    let closed = try await failure(nil)
+    expect(closed is Pause || closed is ConversationLost, "\(closed)")
+
+    // A bad key is refused before the connection opens.
+    let web = try NWListener(
+      using: {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        return parameters
+      }())
+    let port: UInt16 = await withCheckedContinuation { ready in
+      web.newConnectionHandler = { link in
+        link.start(queue: .global())
+        link.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+          let asked = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+          let status = asked.contains("Authorization: Bearer test-key") ? "401 No" : "500 Missing"
+          link.send(
+            content: Data("HTTP/1.1 \(status)\r\nContent-Length: 0\r\n\r\n".utf8),
+            completion: .contentProcessed { _ in link.cancel() })
+        }
+      }
+      web.stateUpdateHandler = { state in
+        if case .ready = state {
+          web.stateUpdateHandler = nil
+          ready.resume(returning: web.port!.rawValue)
+        }
+      }
+      web.start(queue: .global())
+    }
+    do {
+      let socket = ModelSocket(key: "test-key", url: URL(string: "ws://127.0.0.1:\(port)")!)
+      _ = try await socket.respond([])
+      expect(false)
+    } catch let failure as TaskFailure {
+      expect(failure.message.contains("didn’t accept the API key"), failure.message)
+    }
+    expect(JSONSerialization.isValidJSONObject(ModelSocket.request([], previous: nil)))
+  }
+}

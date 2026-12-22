@@ -91,8 +91,9 @@ struct ComputerTask {
         try Task.checkCancellation()
         if i != 0 { try await advance() }
         try await action(request) { message in try await review(prefix + message) }
-      } catch let failure as TaskFailure {
-        throw TaskFailure(prefix + failure.message)
+      } catch var failure as TaskFailure {
+        failure.message = prefix + failure.message
+        throw failure
       }
     }
   }
