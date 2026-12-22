@@ -32,7 +32,13 @@ struct ComputerTask {
       guard let range = Range(match.range, in: text) else { continue }
       let clause = String(text[start..<range.lowerBound])
       let intent = Request.direct(clause)?.intent
-      if intent == .insert || intent == .rewrite || intent == .goal { break }
+      // “Show me how to check Spelling then click Options” is one request
+      // for guidance. Never turn a later clause into an independent action.
+      if intent == .insert || intent == .rewrite || intent == .goal || intent == .locate
+        || intent == .visualLookup
+      {
+        break
+      }
       let rest = String(text[range.upperBound...])
       // Keep app names like "Maps and Routes" intact.
       if text[range].lowercased().trimmingCharacters(in: .whitespaces) == "and"

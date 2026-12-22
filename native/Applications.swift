@@ -187,13 +187,21 @@ enum Applications {
     }
   }
 
-  static func command(_ request: Request, review: Review) async throws -> NSRunningApplication {
+  private static func matching(_ value: String, runningOnly: Bool) -> [Target] {
     let normalized = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
-    let name = normalized(request.value)
-    let onlyRunning = request.intent == .activate
-    let matches = catalog(runningOnly: onlyRunning).filter { app in
+    let name = normalized(value)
+    return catalog(runningOnly: runningOnly).filter { app in
       ([app.label.name] + app.label.aliases).contains { normalized($0) == name }
     }
+  }
+
+  static func recognizes(_ name: String) -> Bool {
+    !matching(name, runningOnly: false).isEmpty
+  }
+
+  static func command(_ request: Request, review: Review) async throws -> NSRunningApplication {
+    let onlyRunning = request.intent == .activate
+    let matches = matching(request.value, runningOnly: onlyRunning)
     guard !matches.isEmpty else {
       throw TaskFailure(
         onlyRunning ? "No running app matches that name." : "No exact app match. Say the full name."

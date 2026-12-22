@@ -21,6 +21,8 @@ private final class SampleApp: DesktopAccess {
   var selected = "before"
   var checked = false
   var duplicate = false
+  var separated = false
+  var reversed = false
   var swapped = false
   var showFieldAfterPress = false
   var secure = false
@@ -68,9 +70,10 @@ private final class SampleApp: DesktopAccess {
     case kAXWindowAttribute: return window
     case kAXPositionAttribute:
       var origin = CGPoint.zero
+      if separated && item == (reversed ? button : second) { origin.x = 60 }
       return AXValueCreate(.cgPoint, &origin)
     case kAXSizeAttribute:
-      var size = CGSize(width: 100, height: 100)
+      var size = CGSize(width: separated && item != window ? 30 : 100, height: 100)
       return AXValueCreate(.cgSize, &size)
     case kAXNumberOfCharactersAttribute where item == field:
       return NSNumber(value: max(selected.utf16.count, replacement.utf16.count))
@@ -78,7 +81,8 @@ private final class SampleApp: DesktopAccess {
       var range = CFRange(location: 0, length: selected.utf16.count)
       return AXValueCreate(.cfRange, &range)
     case kAXSelectedTextAttribute: return selected.isEmpty ? nil : selected as CFString
-    case kAXExpandedAttribute where item == button: return NSNumber(value: expanded)
+    case kAXExpandedAttribute where item == button || item == second:
+      return NSNumber(value: expanded)
     case kAXValueAttribute where item == checkbox: return NSNumber(value: checked)
     case kAXValueAttribute where item == bar: return NSNumber(value: position)
     case kAXVerticalScrollBarAttribute where exposesBar: return bar
@@ -123,6 +127,9 @@ private final class SampleApp: DesktopAccess {
     } else if target == button {
       actions.append("press")
       if changedOnPress { expanded.toggle() }
+    } else if target == second && duplicate {
+      actions.append("second")
+      expanded.toggle()
     } else if target == second && swapped {
       actions.append("replacement")
       focused = field
@@ -318,7 +325,60 @@ enum ComputerTests {
     precondition(stalled.actions == ["scroll"] && stalled.reviews.count == 1)
   }
 
+  private static func understanding() async throws {
+    for phrase in [
+      "Check Spelling", "Turn on Spelling", "Help me turn on the spelling option",
+      "Turn on spell check", "Enable the spelling option",
+      "Can you make sure spelling is enabled?", "Spelling on karo",
+    ] {
+      let app = SampleApp()
+      try await app.run(phrase)
+      precondition(app.checked && app.actions == ["toggle"])
+      precondition(app.reviews == ["Check “Spelling” in Sample?"])
+      try await app.run(phrase)
+      precondition(app.actions == ["toggle"] && app.reviews.count == 1)
+      try await app.run("Ensure that Spelling is disabled")
+      precondition(!app.checked && app.reviews.last == "Uncheck “Spelling” in Sample?")
+    }
+    let city = try Goal.parse("Find hotels in Paris") { $0 == "Maps" }
+    precondition(city?.target == "hotels in Paris" && city?.app == nil)
+    let named = try Goal.parse("Find hotels in Paris in Maps") { $0 == "Maps" }
+    precondition(named?.target == "hotels in Paris" && named?.app?.value == "Maps")
+    precondition(named?.app?.inferred == true)
+    let proof = "Find errors in this paragraph"
+    let proofGoal = try Goal.parse(proof)
+    precondition(proofGoal == nil && Request.direct(proof)?.intent == .rewrite)
+    let guide = "Show me how to turn on Spelling"
+    let guideGoal = try Goal.parse(guide)
+    precondition(guideGoal == nil && Request.direct(guide)?.intent == .locate)
+    precondition(Request.direct(guide)?.value == "Spelling")
+    let tutorial = try await ComputerTask.parse(guide + " then click Options")
+    precondition(tutorial.steps.map(\.intent) == [.locate])
+    let chart = try await ComputerTask.parse("Make this a bar chart and move the legend below")
+    precondition(chart.steps.count == 1 && chart.steps.first?.intent == .goal)
+    precondition(Request.direct("Make this shorter")?.intent == .rewrite)
+    precondition(Request.direct("Type Spelling on karo.")?.value == "Spelling on karo.")
+    precondition(Request.direct("Don't check Spelling") == nil)
+
+    let pair = SampleApp()
+    pair.duplicate = true
+    pair.separated = true
+    try await pair.run("Click the second Options button")
+    precondition(pair.actions == ["second"] && pair.reviews.count == 1)
+    precondition(pair.reviews[0].contains("second Options button"))
+    try await pair.run("Click Options on the left")
+    precondition(pair.actions == ["second", "press"])
+    try await expectFailure("control changed") {
+      try await pair.run("Click the rightmost Options button") { pair.reversed = true }
+    }
+    precondition(pair.actions == ["second", "press"])
+    pair.separated = false
+    try await expectFailure("Several") { try await pair.run("Click the second Options button") }
+    precondition(pair.reviews.count == 3 && pair.actions.count == 2)
+  }
+
   static func run() async throws {
+    try await understanding()
     try await goals()
     try await recovery()
     let plan = try await ComputerTask.parse(

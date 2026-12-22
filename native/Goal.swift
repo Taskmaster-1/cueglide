@@ -10,7 +10,10 @@ struct Goal {
   let body: String?
   let app: Request?
 
-  static func parse(_ phrase: String) throws -> Self? {
+  @MainActor
+  static func parse(
+    _ phrase: String, recognizesApp: @MainActor (String) -> Bool = { Applications.recognizes($0) }
+  ) throws -> Self? {
     var text = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
     for prefix in ["could you ", "can you ", "please "] where text.lowercased().hasPrefix(prefix) {
       text.removeFirst(prefix.count)
@@ -26,6 +29,9 @@ struct Goal {
       app = named
       text = String(text[first.upperBound...])
     }
+
+    // Guidance is read-only. Never convert “show me how to…” to a press.
+    if Request.isGuidance(text) || Request.isProofreading(text) { return nil }
 
     let kind: Kind
     let pattern: String
@@ -55,7 +61,7 @@ struct Goal {
     }
     if app == nil, let split = text.range(of: " in ", options: [.caseInsensitive, .backwards]) {
       let name = Request.clean(String(text[split.upperBound...]))
-      if !name.isEmpty {
+      if !name.isEmpty && recognizesApp(name) {
         // A suffix can also be part of a search phrase. Confirm this inference.
         app = Request(intent: .open, value: name, inferred: true)
         text = String(text[..<split.lowerBound])
