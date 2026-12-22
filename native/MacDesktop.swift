@@ -1,0 +1,394 @@
+import AppKit
+import Carbon
+import ScreenCaptureKit
+
+// Everything the agent can see or do. Tests supply a pretend screen.
+@MainActor
+protocol ScreenDesktop: AnyObject {
+  // The time, the app in front and where the user is pointing.
+  var setting: String { get }
+  var layout: KeyLayout { get }
+  // What the user did with the mouse and keyboard since the last picture.
+  var activity: UserInput.Activity { get }
+  // Forget input that was expected, such as a click on Confirm.
+  func settled()
+  // Wait until the user stops. True if they did more than move the pointer.
+  func rest() async throws -> Bool
+  func look() async throws -> ScreenPicture
+  func settle(_ pace: ScreenPace) async throws
+  func shifted(_ pixel: CGPoint) -> Bool
+  func covered(_ pixel: CGPoint, in picture: ScreenPicture) -> Bool
+  func target(_ pixel: CGPoint, in picture: ScreenPicture) async -> ScreenTarget
+  func focus() -> ScreenFocus
+  func perform(
+    _ action: ScreenAction, in picture: ScreenPicture, keepGoing: @escaping () -> Bool
+  ) async throws
+  func openApp(_ name: String) async throws
+  func openPage(_ url: URL?) async throws
+  func close() async
+}
+
+@MainActor
+final class MacDesktop: ScreenDesktop {
+  let layout = KeyLayout()
+  private let screen = LiveScreen()
+  private let hands = Hands.shared
+  private let system = AXUIElementCreateSystemWide()
+  private var watched: (id: CGDirectDisplayID, frame: CGRect, hidden: Set<pid_t>)?
+  private var seen: CGImage?
+  private var user = UserInput()
+  private var editors: [String: Bool] = [:]
+
+  // MARK: Watching
+
+  // Password managers and sign-in codes never enter a picture, and are never clicked.
+  private static let secretive = [
+    "1password", "onepassword", "bitwarden", "com.apple.passwords", "com.apple.keychainaccess",
+    "dashlane", "lastpass", "keepass", "strongbox", "proton.pass", "nordpass", "enpass",
+    "keepersecurity", "roboform", "authy",
+  ]
+  static func isHidden(_ bundle: String?) -> Bool {
+    let name = bundle?.lowercased() ?? ""
+    return name == "io.github.taskmaster-1.cueglide" || secretive.contains(where: name.contains)
+  }
+
+  private func hiddenApps() -> Set<pid_t> {
+    let apps = NSWorkspace.shared.runningApplications.filter { Self.isHidden($0.bundleIdentifier) }
+    return Set(apps.map(\.processIdentifier)).union([getppid(), getpid()])
+  }
+
+  // Front to back. Needs no permission, and window titles are not included.
+  private func windows() -> [(owner: pid_t, app: String, layer: Int, frame: CGRect)] {
+    let list =
+      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    return list.compactMap { window in
+      guard let owner = window[kCGWindowOwnerPID as String] as? pid_t,
+        let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+        let frame = CGRect(dictionaryRepresentation: bounds),
+        (window[kCGWindowAlpha as String] as? Double ?? 1) > 0
+      else { return nil }
+      return (
+        owner, window[kCGWindowOwnerName as String] as? String ?? "",
+        window[kCGWindowLayer as String] as? Int ?? 0, frame
+      )
+    }
+  }
+
+  // The display with the window in use, or else the one with the pointer.
+  private func activeDisplay() -> CGDirectDisplayID {
+    let pid = front()?.processIdentifier
+    let window = windows().first { $0.owner == pid && $0.layer == 0 }?.frame
+    let point =
+      window.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGEvent(source: nil)?.location ?? .zero
+    var id = CGMainDisplayID()
+    var count: UInt32 = 0
+    CGGetDisplaysWithPoint(point, 1, &id, &count)
+    return count > 0 ? id : CGMainDisplayID()
+  }
+
+  private func follow() async throws {
+    let id = activeDisplay()
+    let hidden = hiddenApps()
+    if let watched, watched.id == id, watched.hidden == hidden { return }
+    guard CGPreflightScreenCaptureAccess() else {
+      CGRequestScreenCaptureAccess()
+      throw TaskFailure(
+        "Allow Cueglide in System Settings → Privacy & Security → Screen Recording, then reopen it."
+      )
+    }
+    do {
+      let content = try await SCShareableContent.excludingDesktopWindows(
+        false, onScreenWindowsOnly: true)
+      guard let display = content.displays.first(where: { $0.displayID == id }) else {
+        throw TaskFailure("Couldn’t find the active display.")
+      }
+      let frame = CGDisplayBounds(id)
+      // Starting again drops frames from before a private app was left out.
+      try await screen.start(
+        SCContentFilter(
+          display: display,
+          excludingApplications: content.applications.filter { hidden.contains($0.processID) },
+          exceptingWindows: []),
+        size: ScreenPicture.size(for: frame.size))
+      watched = (id, frame, hidden)
+    } catch let failure as TaskFailure { throw failure } catch {
+      throw TaskFailure("Couldn’t watch the screen. Check Screen Recording access.")
+    }
+  }
+
+  func look() async throws -> ScreenPicture {
+    guard AXIsProcessTrusted() else {
+      throw TaskFailure("Allow Cueglide in System Settings → Privacy & Security → Accessibility.")
+    }
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    guard session?["CGSSessionScreenIsLocked"] as? Bool != true else {
+      throw TaskFailure("Stopped, because the Mac is locked.")
+    }
+    // A stuck app must not hold up the task. Local commands keep their own limits.
+    AXUIElementSetMessagingTimeout(system, 0.25)
+    try await follow()
+    let deadline = ProcessInfo.processInfo.systemUptime + 3
+    var frame = try screen.latest()
+    while frame == nil {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        throw TaskFailure("Couldn’t see the screen. Try again.")
+      }
+      try await Task.sleep(for: .milliseconds(15))
+      frame = try screen.latest()
+    }
+    guard let frame, let watched else { throw TaskFailure("Couldn’t see the screen. Try again.") }
+    user.reset()
+    let image = try Pixels.image(frame)
+    seen = image
+    return ScreenPicture(
+      jpeg: try await Task.detached { try Pixels.jpeg(image) }.value,
+      size: CGSize(width: image.width, height: image.height), display: watched.frame)
+  }
+
+  func settle(_ pace: ScreenPace) async throws { try await screen.settle(pace) }
+
+  private var latest: CGImage? { (try? screen.latest()).flatMap { try? Pixels.image($0) } }
+
+  func shifted(_ pixel: CGPoint) -> Bool {
+    guard let seen, let latest else { return false }
+    return Pixels.differ(seen, latest, near: pixel)
+  }
+
+  func close() async {
+    watched = nil
+    seen = nil
+    AXUIElementSetMessagingTimeout(system, 0)
+    await screen.stop()
+  }
+
+  // MARK: The user
+
+  var activity: UserInput.Activity { user.activity }
+
+  func settled() { user.reset() }
+
+  func rest() async throws -> Bool {
+    let start = ProcessInfo.processInfo.systemUptime
+    var last = start
+    var acted = false
+    while ProcessInfo.processInfo.systemUptime - last < 0.8 {
+      let now = ProcessInfo.processInfo.systemUptime
+      guard now - start < 45 else {
+        throw Pause("You’re using the Mac, so I stopped. Say “continue” when you’re ready.")
+      }
+      if user.activity != .none {
+        acted = acted || user.activity == .input
+        last = now
+        user.reset()
+      }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    return acted
+  }
+
+  var setting: String {
+    let app = front()
+    let time = Date.now.formatted(date: .complete, time: .shortened)
+    var text = "Local time: \(time). App in front: \(app?.localizedName ?? "none")."
+    if Self.isHidden(app?.bundleIdentifier) {
+      text += " It is private, so it isn’t in the picture."
+    }
+    if let watched, let at = CGEvent(source: nil)?.location {
+      let picture = ScreenPicture(
+        jpeg: Data(), size: ScreenPicture.size(for: watched.frame.size), display: watched.frame)
+      if let pixel = picture.pixel(at) {
+        text += " The user’s pointer is at (\(Int(pixel.x)), \(Int(pixel.y)))."
+      }
+    }
+    return text
+  }
+
+  // MARK: What is there
+
+  private func read(_ item: AXUIElement, _ key: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(item, key as CFString, &value) == .success ? value : nil
+  }
+
+  private func element(_ item: AXUIElement, _ key: String) -> AXUIElement? {
+    guard let value = read(item, key), CFGetTypeID(value) == AXUIElementGetTypeID() else {
+      return nil
+    }
+    return (value as! AXUIElement)
+  }
+
+  private func name(_ item: AXUIElement, _ keys: [String]) -> String {
+    keys.lazy.compactMap { self.read(item, $0) as? String }.first { !$0.isEmpty } ?? ""
+  }
+
+  private func app(owning item: AXUIElement) -> NSRunningApplication? {
+    var pid: pid_t = 0
+    return AXUIElementGetPid(item, &pid) == .success
+      ? NSRunningApplication(processIdentifier: pid) : nil
+  }
+
+  private func front() -> NSRunningApplication? {
+    element(system, kAXFocusedApplicationAttribute).flatMap(app)
+      ?? NSWorkspace.shared.frontmostApplication
+  }
+
+  // The Dock and menu bar own see-through windows the size of the display.
+  private func top(_ point: CGPoint) -> (owner: pid_t, app: String)? {
+    let overlays = ["Dock", "Window Server", "Notification Center", "Control Center"]
+    return windows().first { $0.frame.contains(point) && !overlays.contains($0.app) }
+      .map { ($0.owner, $0.app) }
+  }
+
+  func covered(_ pixel: CGPoint, in picture: ScreenPicture) -> Bool {
+    guard let point = picture.place(pixel), let top = top(point) else { return false }
+    return hiddenApps().contains(top.owner)
+  }
+
+  private static let fields = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
+  private static let controls =
+    fields + [
+      kAXButtonRole, kAXMenuItemRole, kAXMenuBarItemRole, kAXPopUpButtonRole, kAXMenuButtonRole,
+      kAXCheckBoxRole, kAXRadioButtonRole, "AXLink",
+    ]
+
+  func target(_ pixel: CGPoint, in picture: ScreenPicture) async -> ScreenTarget {
+    var target = ScreenTarget()
+    guard let point = picture.place(pixel) else { return target }
+    var hit: AXUIElement?
+    if AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+      let item = hit
+    {
+      // A web page can belong to a helper process with a name of its own.
+      let owner = app(owning: item)
+      if owner?.activationPolicy != .prohibited { target.app = owner?.localizedName ?? "" }
+      // A click often lands on the text or icon inside a button.
+      for _ in 0..<5 {
+        guard let item = hit, let role = read(item, kAXRoleAttribute) as? String else { break }
+        let isField = Self.fields.contains(role)
+        let isControl = Self.controls.contains(role)
+        let label = name(
+          item,
+          [kAXTitleAttribute, kAXDescriptionAttribute] + (isField ? [] : [kAXValueAttribute])
+            + (isControl && !isField ? [kAXHelpAttribute] : []))
+        if !label.isEmpty, target.label.isEmpty || isControl { target.label = label }
+        target.role = role
+        if isControl { break }
+        hit = element(item, kAXParentAttribute)
+      }
+    }
+    if target.app.isEmpty { target.app = top(point)?.app ?? "" }
+    if target.label.isEmpty, !target.isEditor, let latest {
+      target.label = await Task.detached { Pixels.text(in: latest, near: pixel) }.value
+    }
+    return target
+  }
+
+  // VS Code and the many editors built from it all contain this file.
+  private func isCodeEditor(_ app: NSRunningApplication?) -> Bool {
+    guard let app, let bundle = app.bundleIdentifier else { return false }
+    if let known = editors[bundle] { return known }
+    let file = app.bundleURL?.appending(path: "Contents/Resources/app/product.json").path
+    let isOne =
+      Risk.isCodeEditor(bundle) || file.map(FileManager.default.fileExists(atPath:)) == true
+    editors[bundle] = isOne
+    return isOne
+  }
+
+  func focus() -> ScreenFocus {
+    var focus = ScreenFocus()
+    let app = front()
+    focus.app = app?.localizedName ?? "the current app"
+    focus.bundle = app?.bundleIdentifier ?? ""
+    focus.hasTerminal = isCodeEditor(app)
+    let field = element(system, kAXFocusedUIElementAttribute)
+    if let field {
+      focus.role = read(field, kAXRoleAttribute) as? String ?? ""
+      focus.subrole = read(field, kAXSubroleAttribute) as? String ?? ""
+      focus.label = name(field, [kAXTitleAttribute, kAXDescriptionAttribute])
+      focus.isSecret =
+        focus.subrole == kAXSecureTextFieldSubrole
+        || read(field, "AXProtectedContent") as? Bool == true
+      var size = CGSize.zero
+      if let value = read(field, kAXSizeAttribute), CFGetTypeID(value) == AXValueGetTypeID(),
+        AXValueGetValue(value as! AXValue, .cgSize, &size)
+      {
+        focus.height = size.height
+      }
+    }
+    // Password fields switch on secure input even in apps that describe nothing.
+    if focus.role.isEmpty, IsSecureEventInputEnabled(), !focus.isTerminal { focus.isSecret = true }
+    let owner = app.map { AXUIElementCreateApplication($0.processIdentifier) }
+    if let panel = field.flatMap({ element($0, kAXTopLevelUIElementAttribute) })
+      ?? owner.flatMap({ element($0, kAXFocusedWindowAttribute) })
+    {
+      focus.window = name(panel, [kAXTitleAttribute])
+      if let button = element(panel, kAXDefaultButtonAttribute) {
+        focus.defaultButton = name(button, [kAXTitleAttribute, kAXDescriptionAttribute])
+      }
+    }
+    return focus
+  }
+
+  // MARK: Acting
+
+  func perform(
+    _ action: ScreenAction, in picture: ScreenPicture, keepGoing: @escaping () -> Bool
+  ) async throws {
+    func place(_ pixel: CGPoint) throws -> CGPoint {
+      guard let point = picture.place(pixel) else { throw TaskFailure("Outside the picture.") }
+      return point
+    }
+    func flags(_ keys: [String]) throws -> CGEventFlags {
+      guard !keys.isEmpty else { return [] }
+      guard let chord = Chord(keys + ["SPACE"], layout: layout) else {
+        throw TaskFailure("Unknown key.")
+      }
+      return chord.flags
+    }
+    switch action {
+    case .click(let button, let at, let keys):
+      try await hands.click(button, at: place(at), flags: flags(keys))
+    case .doubleClick(let at, let keys):
+      try await hands.click(.left, at: place(at), times: 2, flags: flags(keys))
+    case .drag(let path, let keys):
+      try await hands.drag(path.map(place), flags: flags(keys), keepGoing: keepGoing)
+    case .move(let at): try hands.move(to: place(at))
+    case .scroll(let at, let dx, let dy, let keys):
+      let unit = picture.display.width / picture.size.width
+      try await hands.scroll(at: place(at), dx: dx * unit, dy: dy * unit, flags: flags(keys))
+    case .press(let keys):
+      guard let chord = Chord(keys, layout: layout) else { throw TaskFailure("Unknown key.") }
+      try hands.press(chord)
+    case .type(let text):
+      let owner = front()
+      for (index, character) in text.enumerated() {
+        guard keepGoing() else { throw TaskFailure("Interrupted.") }
+        // Something else came to the front. The rest was not meant for it.
+        if index > 0, index.isMultiple(of: 24), front() != owner {
+          throw TaskFailure("another app came to the front while typing.")
+        }
+        try hands.type(character)
+        try await Task.sleep(for: .microseconds(1800))
+      }
+    case .wait: try await settle(.patient)
+    case .look: break
+    }
+  }
+
+  func openApp(_ name: String) async throws {
+    guard (1...100).contains(name.count) else { throw TaskFailure("No app has that name.") }
+    _ = try await Applications.command(Request(intent: .open, value: name)) { _ in }
+  }
+
+  func openPage(_ url: URL?) async throws {
+    guard let url, ["http", "https"].contains(url.scheme?.lowercased()),
+      url.host()?.isEmpty == false, url.absoluteString.count <= 2000
+    else { throw TaskFailure("Only a full web address can be opened.") }
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = true
+    do { _ = try await NSWorkspace.shared.open(url, configuration: config) } catch {
+      throw TaskFailure("Couldn’t open that page.")
+    }
+  }
+}

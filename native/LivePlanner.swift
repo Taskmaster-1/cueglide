@@ -391,8 +391,9 @@ final class PlanningPreview {
     controls = []
   }
 
-  func prepare(_ text: String, front: NSRunningApplication?) {
-    guard let request = Request.direct(text) else {
+  // Goals that go to the model watching the screen need no local plan.
+  func prepare(_ text: String, front: NSRunningApplication?, goals: Bool = true) {
+    guard let request = Request.direct(text), goals || request.intent != .goal else {
       clear()
       return
     }

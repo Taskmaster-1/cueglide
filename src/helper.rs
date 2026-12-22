@@ -4,7 +4,11 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
 };
+
+// It takes a millisecond or two. A test on a busy machine can wait longer.
+const RELEASE: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 100 });
 
 #[derive(Deserialize, Debug)]
 pub struct Application {
@@ -22,6 +26,11 @@ pub enum Event {
     Advance,
     Typing,
     Review(String),
+    /// This session can watch the screen and takes in speech at any time.
+    Screen,
+    Step(String),
+    Heard,
+    Answer(String),
     Ready,
     Level(u8),
     Done,
@@ -31,7 +40,10 @@ pub enum Event {
     Error(String),
     Plan(String),
     Catalog(Vec<Application>),
-    AppIcon { index: usize, pixels: String },
+    AppIcon {
+        index: usize,
+        pixels: String,
+    },
 }
 
 // Each helper owns a separate channel. Dropping it revokes the session,
@@ -39,6 +51,8 @@ pub enum Event {
 pub struct Helper {
     child: Child,
     pub events: Receiver<Event>,
+    // It might be holding a mouse button. Closing its pipe makes it let go.
+    lets_go: bool,
 }
 
 impl Helper {
@@ -57,7 +71,7 @@ impl Helper {
     pub fn start(mode: &str, input: Option<&str>, wake: Waker) -> io::Result<Self> {
         let path = std::env::current_exe()?.with_file_name("cueglide-helper");
         let mut command = Command::new(path);
-        if mode != "--plan" {
+        if !matches!(mode, "--plan" | "--session") {
             command.env_remove("OPENAI_API_KEY");
         }
         let child = command
@@ -67,7 +81,11 @@ impl Helper {
             .stderr(Stdio::null())
             .spawn()?;
         let (tx, events) = mpsc::channel();
-        let mut job = Self { child, events };
+        let mut job = Self {
+            child,
+            events,
+            lets_go: mode.starts_with("--session"),
+        };
         if let Some(payload) = input {
             let mut stdin = job.child.stdin.take().unwrap();
             writeln!(stdin, "{payload}")?;
@@ -95,7 +113,44 @@ impl Helper {
 }
 impl Drop for Helper {
     fn drop(&mut self) {
+        if self.lets_go {
+            drop(self.child.stdin.take());
+            let end = Instant::now() + RELEASE;
+            while Instant::now() < end {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_can_let_go_of_the_mouse_before_it_ends() {
+        let marker = std::env::temp_dir().join(format!("cueglide-let-go-{}", std::process::id()));
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "echo ready; cat >/dev/null; echo >\"$0\""])
+            .arg(&marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        drop(Helper {
+            child,
+            events: mpsc::channel().1,
+            lets_go: true,
+        });
+        std::fs::remove_file(marker).unwrap();
     }
 }

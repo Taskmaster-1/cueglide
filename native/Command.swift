@@ -258,43 +258,62 @@ enum LocalModel {
 
 struct TaskFailure: Error {
   var message: String
+  private(set) var isCancelled = false
   init(_ message: String) { self.message = message }
+
+  static var cancelled: Self {
+    var failure = Self("Cancelled")
+    failure.isCancelled = true
+    return failure
+  }
 }
 
 @MainActor
 enum Computer {
+  static var ears = Ears(emit: { emit($0, $1) })
+
   // Feedback is rendered in place next to the logo, and never written to disk.
   static func review(_ message: String) async throws {
     guard message.count <= 1800 else { throw TaskFailure("Choose a shorter selection.") }
-    emit("review", message)
-    guard await input() == "confirm" else { throw TaskFailure("Cancelled") }
+    guard try await ears.approve(message) else {
+      throw TaskFailure("The user said something else instead of approving “\(message)”.")
+    }
   }
 
-  static func input() async -> String? {
-    await Task.detached { readLine() }.value
-  }
-
-  static func run(session: Bool) async {
+  static func run(session: Bool, control: ScreenControl? = nil) async {
+    Inbox.shared.read(session: session)
+    let control = session ? control ?? ScreenControl() : nil
     var last: EditReceipt?
     var pointed: ControlReference?
+    var answer: String?
     repeat {
-      if session, await input() != "begin" { return }
-      let front = NSWorkspace.shared.frontmostApplication
+      guard var line = session ? await ears.opening(after: answer ?? "") : "" else { return }
+      var front = NSWorkspace.shared.frontmostApplication
+      let screen = control?.isOn == true
+      if screen {
+        // The panel can now pass on whatever is said, at any time.
+        emit("screen")
+        control?.warm()
+      }
       if last?.fresh != true { last = nil }
       if last != nil { LocalModel.prepareEditor() }
       let preview = PlanningPreview()
       defer { preview.clear() }
-      var line = await input()
-      while session, let hint = line, hint.hasPrefix("preview\t") {
-        let partial = String(hint.dropFirst(8))
-        if partial.utf8.count <= 512 { preview.prepare(partial, front: front) }
-        line = await input()
+      if line.isEmpty, session {
+        line = await ears.request { partial in
+          if partial.utf8.count <= 512 { preview.prepare(partial, front: front, goals: !screen) }
+        }
+        if screen { front = NSWorkspace.shared.frontmostApplication }
+      } else if line.isEmpty {
+        line = await Inbox.shared.next() ?? ""
       }
-      guard let text = line, !text.isEmpty, text.utf8.count <= 4096 else { return }
-      preview.finish(text)
+      guard !line.isEmpty, line.utf8.count <= 4096 else { return }
+      preview.finish(line)
       do {
-        last = try await turn(text, front: front, last: last, preview: preview, pointed: &pointed)
-        emit("done")
+        answer = try await handle(
+          line, front: front, last: &last, preview: preview, pointed: &pointed,
+          control: control?.available == true ? control : nil)
+        if let answer { emit("answer", answer) } else { emit("done") }
       } catch let e as TaskFailure {
         emit("error", e.message)
         return
@@ -305,16 +324,89 @@ enum Computer {
     } while session
   }
 
+  // With screen control on, commands that name an exact app, control or text
+  // still run here at once. Everything else needs to see the screen.
+  static func isExact(_ text: String, pointed: Bool = false, edited: Bool = false) -> Bool {
+    if ControlReference.action(text) != nil { return pointed }
+    if isRepeat(text) { return edited }
+    guard let phrases = try? ComputerTask.clauses(text) else { return false }
+    return phrases.allSatisfy { phrase in
+      guard let request = Request.direct(phrase) else { return false }
+      switch request.intent {
+      case .goal, .visualLookup, .unsupported: return false
+      case .open, .activate: return Applications.recognizes(request.value)
+      default: return true
+      }
+    }
+  }
+
+  // A saved routine runs as saved, or not at all.
+  private static func isRoutine(_ text: String) -> Bool {
+    do { return try Workflow.Command.parse(text) != nil } catch { return true }
+  }
+
+  private static func isRepeat(_ text: String) -> Bool {
+    ["do the same here", "do that here", "same here"].contains(Request.clean(text).lowercased())
+  }
+
+  // The user named this control or spoke this text, which is approval enough
+  // unless the step is hard to undo.
+  static func needsReview(_ request: Request, _ question: String) -> Bool {
+    guard !request.inferred else { return true }
+    switch request.intent {
+    case .insert: return false
+    case .click, .menu, .focus, .check, .uncheck:
+      let shown = question.split(separator: "“").dropFirst().first?.split(separator: "”").first
+      return Risk.label(request.value) != nil || shown.map(String.init).flatMap(Risk.label) != nil
+    default: return true
+    }
+  }
+
+  // Returns closing words from the model that can see the screen, or nothing
+  // when the request was carried out here.
+  private static func handle(
+    _ text: String, front: NSRunningApplication?, last: inout EditReceipt?,
+    preview: PlanningPreview, pointed: inout ControlReference?, control: ScreenControl?
+  ) async throws -> String? {
+    let isRoutine = isRoutine(text)
+    let edited = last?.instruction != nil
+    var note: String?
+    if control == nil || isRoutine || isExact(text, pointed: pointed != nil, edited: edited) {
+      do {
+        last = try await turn(
+          text, front: front, last: last, preview: preview, pointed: &pointed,
+          trusting: control?.trustsDirectCommands == true)
+        return nil
+      } catch {
+        let failure = error as? TaskFailure
+        if control == nil || isRoutine || failure?.isCancelled == true { throw error }
+        note =
+          "A quicker attempt at this stopped: \(failure?.message ?? "it didn’t work.") Some of it "
+          + "may have happened, so check the picture before repeating anything."
+      }
+    }
+    guard let control else { return nil }
+    last = nil
+    pointed = nil
+    if !control.isOn {
+      try await control.agree(review)
+      emit("screen")
+    }
+    emit("step", "Looking at your screen")
+    defer { control.finishRequest() }
+    return try await control.agent().run(text, note: note)
+  }
+
   private static func turn(
     _ text: String, front initial: NSRunningApplication?, last: EditReceipt?,
-    preview: PlanningPreview, pointed: inout ControlReference?
+    preview: PlanningPreview, pointed: inout ControlReference?, trusting: Bool
   )
     async throws -> EditReceipt?
   {
     var front = initial
     func advance() async throws {
       emit("advance")
-      guard await input() == "next" else { throw TaskFailure("Cancelled") }
+      try await ears.next()
       guard let front, !front.isTerminated, NSWorkspace.shared.frontmostApplication == front
       else {
         throw TaskFailure("The active app changed. Task stopped.")
@@ -355,8 +447,7 @@ enum Computer {
       try await surface.pursue(goal, advance: advance, review: review)
       return surface.receipt
     }
-    let repeated = ["do the same here", "do that here", "same here"].contains(
-      Request.clean(text).lowercased())
+    let repeated = isRepeat(text)
     let plan: ComputerTask
     if repeated {
       guard let last, last.fresh, let instruction = last.instruction else {
@@ -367,7 +458,10 @@ enum Computer {
       plan = try await ComputerTask.parse(text)
     }
     var context: FocusedWindow?
-    try await plan.execute(advance: advance, review: review) { request, review in
+    try await plan.execute(advance: advance, review: review) { request, ask in
+      let review: Review = { question in
+        if !trusting || needsReview(request, question) { try await ask(question) }
+      }
       switch request.intent {
       case .open, .activate:
         front = try await Applications.command(request, review: review)

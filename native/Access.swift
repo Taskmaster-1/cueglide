@@ -52,7 +52,8 @@ struct MacAccess: DesktopAccess {
   // to a protection check.
   func attributes(_ element: AXUIElement, _ keys: [String]) -> [String: CFTypeRef]? {
     var results: CFArray?
-    guard AXUIElementCopyMultipleAttributeValues(element, keys as CFArray, [], &results) == .success,
+    guard
+      AXUIElementCopyMultipleAttributeValues(element, keys as CFArray, [], &results) == .success,
       let values = results as? [AnyObject], values.count == keys.count
     else { return nil }
     var snapshot: [String: CFTypeRef] = [:]

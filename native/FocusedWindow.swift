@@ -345,11 +345,13 @@ final class FocusedWindow {
       else { throw TaskFailure("Focus an empty web field that allows direct fill.") }
     }
     let verb =
-      request.fill ? "Fill empty field" : followUp != nil
-      ? "Revise last edit"
-      : web
-        ? (original.text.isEmpty ? "Type" : "Type over selection")
-        : (original.text.isEmpty ? "Insert" : "Replace selection")
+      request.fill
+      ? "Fill empty field"
+      : followUp != nil
+        ? "Revise last edit"
+        : web
+          ? (original.text.isEmpty ? "Type" : "Type over selection")
+          : (original.text.isEmpty ? "Insert" : "Replace selection")
     try await review("\(verb) in \(access.name)?\n\(replacement)")
     try checkFocus()
     guard original.stillMatches(try selection()) else {

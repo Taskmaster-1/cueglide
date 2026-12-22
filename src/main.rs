@@ -45,6 +45,20 @@ struct Panel {
 }
 
 impl Panel {
+    fn providers(&mut self) {
+        if self.mic != Mic::Off {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new(exe.with_file_name("cueglide-helper"))
+                .arg("--providers")
+                .status();
+        });
+    }
+
     fn toggle(&mut self) {
         if self.apps.as_ref().is_some_and(|apps| apps.pending) {
             return;
@@ -128,11 +142,13 @@ impl Panel {
                     self.caption = Some(text);
                 }
             }
-            Event::Final(text) if self.caption.take().is_some() => {
+            Event::Final(text) if self.caption.is_some() => {
                 if self.agent.compact {
                     self.voice_command(&text);
+                    self.caption = None;
                     return;
                 }
+                self.caption = None;
                 if self.apps.is_some() {
                     self.app_phrase(&text);
                     return;
@@ -298,6 +314,15 @@ fn main() {
             ("review", |s| {
                 s.agent.state =
                     companion::State::Review("Click “Export” in the current app?".into());
+            }),
+            ("working", |s| {
+                s.agent.state = companion::State::Screen("Clicking “Compose”".into());
+            }),
+            ("answer", |s| {
+                s.agent.state = companion::State::Answer(
+                    "Your reply to Sam is written. Want me to send it?".into(),
+                );
+                s.mic = Mic::Listening;
             }),
             ("draft", |s| {
                 s.agent.compact = false;
