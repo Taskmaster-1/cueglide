@@ -13,6 +13,8 @@ Cueglide sits at the edge of your screen. Click the logo or press **Control + Op
   <img src="docs/review.png" width="364" alt="A short confirmation asks whether to click Export">
 </p>
 
+[Natural commands](docs/understanding.md) · [Point to controls](docs/vision.md) · [Fill browser fields](docs/web.md) · [Planning during speech](docs/streaming.md)
+
 ## Give Cueglide a goal
 
 Try **“Open Notes and create a new note with Meeting agenda”**. Cueglide looks for a matching control or menu item, previews the action, waits for a new empty editor and verifies the text it writes. The words after “with” are the content. Cueglide doesn't look up an agenda on your calendar.
@@ -147,11 +149,13 @@ Build the app first and allow Accessibility. These opt-in tests bring temporary 
 ~~~sh
 scripts/test-desktop
 scripts/test-desktop --model
+scripts/test-desktop --phrasing
+scripts/test-desktop --preview
 scripts/test-desktop --vision
 scripts/test-desktop --typing
 ~~~
 
-The first run switches between two temporary apps, scrolls, changes a checkbox and fills Search. It feeds synthesized speech through the packaged recognizer and replaces a button during review. It checks for fresh approval, one created card and the exact dictated text. The model run requires Apple Intelligence and checks the live planner and both rewrite follow-ups. Results can vary with model and OS versions. The vision run checks exact recognition and coordinate mapping on a generated image, then tries the temporary test window only if Screen Recording access is already available. The typing run measures verified native field edits at 15 and 60 seconds.
+The first run switches between two temporary apps, scrolls, changes a checkbox and fills Search. It feeds synthesized speech through the packaged recognizer and replaces a button during review. It checks for fresh approval, one created card and the exact dictated text. The model run requires Apple Intelligence and checks the live planner and both rewrite follow-ups. Results can vary with model and OS versions. The phrasing run verifies common paraphrases, guidance and a follow-up. The preview run times the first model proposal with and without a stable partial transcript. The vision run checks exact recognition and coordinate mapping on a generated image, then tries the temporary test window only if Screen Recording access is already available. The typing run measures verified native field edits at 15 and 60 seconds.
 
 The browser test uses Node.js and Playwright Core only to host and inspect a local page in an isolated offline Chromium window. The built Cueglide helper sends the characters. The timed run measures accepted characters in the first 15 seconds and verifies the full passage.
 

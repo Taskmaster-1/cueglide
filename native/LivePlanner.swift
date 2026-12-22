@@ -128,11 +128,19 @@ extension FocusedWindow {
     }.sorted { $0.0 > $1.0 }.prefix(32).map { $0.1 }
   }
 
-  func snapshot(_ goal: String, menu: Bool, budget: TimeInterval = 1.8) throws -> (
+  func snapshot(
+    _ goal: String, menu: Bool, budget: TimeInterval = 1.8, previewCache: PreviewControls? = nil
+  ) throws -> (
     [Control], [VisibleControl]
   ) {
     let focus = focused
-    let available = try controls(menu: menu, budget: budget).filter {
+    let all: [Control]
+    if !menu, let previewCache {
+      all = try previewCache.read(self, budget: budget)
+    } else {
+      all = try controls(menu: menu, budget: budget)
+    }
+    let available = all.filter {
       ($0.isField || !$0.label.isEmpty) && $0.label.utf8.count <= 96
         && $0.label.rangeOfCharacter(from: .controlCharacters.union(.illegalCharacters)) == nil
     }
@@ -289,10 +297,79 @@ extension FocusedWindow {
   }
 }
 
+// The session helper owns a single command stream. Listen only while a partial
+// goal is active. Any relevant notification invalidates the entire short-lived
+// cache. No unmanaged callback context, captured pixels or field values.
+@MainActor
+final class PreviewControls {
+  private static var revision: UInt64 = 0
+  private var observer: AXObserver?
+  private var window: AXUIElement?
+  private var revision: UInt64 = 0
+  private var expires: TimeInterval = 0
+  private var items: [FocusedWindow.Control] = []
+
+  func invalidate() {
+    expires = 0
+    items = []
+  }
+
+  func stop() {
+    if let observer {
+      CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+    observer = nil
+    window = nil
+    invalidate()
+  }
+
+  private func watch(_ surface: FocusedWindow) {
+    stop()
+    window = surface.window
+    guard surface.access is MacAccess else { return }
+    let root = surface.access.root
+    var pid: pid_t = 0
+    var candidate: AXObserver?
+    guard AXUIElementGetPid(root, &pid) == .success, pid > 0,
+      AXObserverCreate(
+        pid,
+        { _, _, _, _ in
+          MainActor.assumeIsolated { PreviewControls.revision &+= 1 }
+        }, &candidate) == .success, let candidate
+    else { return }
+    // macOS apps vary in notification support. The TTL also bounds reuse
+    // when a notification is missing. Every final decision gets a new scan.
+    for event in [
+      kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification,
+      kAXLayoutChangedNotification, kAXUIElementDestroyedNotification,
+      kAXTitleChangedNotification, kAXMovedNotification, kAXResizedNotification,
+    ] {
+      _ = AXObserverAddNotification(candidate, root, event as CFString, nil)
+    }
+    observer = candidate
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(candidate), .commonModes)
+  }
+
+  func read(_ surface: FocusedWindow, budget: TimeInterval) throws -> [FocusedWindow.Control] {
+    try surface.checkFocus()
+    guard let current = surface.window else { return [] }
+    if window != current { watch(surface) }
+    let now = ProcessInfo.processInfo.systemUptime
+    if now < expires, revision == Self.revision { return items }
+    invalidate()
+    let generation = Self.revision
+    items = try surface.controls(menu: false, budget: budget)
+    revision = generation
+    expires = now + 0.75
+    return items
+  }
+}
+
 // One pending, read-only decision per utterance. This object has no action or
 // approval channel. Neither a partial nor a stale model response can drive UI.
 @MainActor
 final class PlanningPreview {
+  private let cache = PreviewControls()
   private var task: Task<LiveStep?, Never>?
   private var goal: String?
   private var window: AXUIElement?
@@ -301,6 +378,11 @@ final class PlanningPreview {
   private var started = 0.0
 
   func clear() {
+    cache.stop()
+    cancelDecision()
+  }
+
+  private func cancelDecision() {
     task?.cancel()
     task = nil
     goal = nil
@@ -334,7 +416,7 @@ final class PlanningPreview {
     decide: @escaping NextStep = LocalModel.next
   ) {
     if goal == text { return }
-    clear()
+    cancelDecision()
     goal = text
     task = Task { @MainActor [weak self] in
       do {
@@ -344,7 +426,8 @@ final class PlanningPreview {
         let view = try surface()
         guard let window = view.window else { return nil }
         // A slow app should not stall later, unrelated commands.
-        let (items, description) = try view.snapshot(text, menu: false, budget: 0.08)
+        let (items, description) = try view.snapshot(
+          text, menu: false, budget: 0.08, previewCache: self.cache)
         guard !items.isEmpty else { return nil }
         self.started = ProcessInfo.processInfo.systemUptime
         self.window = window
@@ -358,6 +441,7 @@ final class PlanningPreview {
   }
 
   func finish(_ text: String) {
+    cache.stop()
     // Do not wait for the debounce timer or speculate across punctuation changes
     // in dictated text. Speech is compared literally, including case.
     if window == nil || goal != text { clear() }

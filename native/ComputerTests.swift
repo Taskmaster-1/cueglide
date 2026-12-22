@@ -26,6 +26,7 @@ private final class SampleApp: DesktopAccess {
   var swapped = false
   var showFieldAfterPress = false
   var secure = false
+  var windowReads = 0
   var hiddenReads = 0
   var readbackDelay = 0
   var changedOnPress = true
@@ -52,6 +53,7 @@ private final class SampleApp: DesktopAccess {
       if item == menu { return kAXMenuItemRole as CFString }
       return kAXButtonRole as CFString
     case kAXChildrenAttribute where item == window:
+      windowReads += 1
       if hiddenReads > 0 {
         hiddenReads -= 1
         return [] as NSArray
@@ -336,7 +338,32 @@ enum ComputerTests {
     }
   }
 
+  private static func previewCache() throws {
+    let app = SampleApp()
+    let surface = try FocusedWindow(access: app)
+    let cache = PreviewControls()
+    defer { cache.stop() }
+    let (first, _) = try surface.snapshot("Options", menu: false, previewCache: cache)
+    app.checked = true
+    let (_, second) = try surface.snapshot("Spelling", menu: false, previewCache: cache)
+    precondition(app.windowReads == 1 && first.first?.node == app.button)
+    precondition(second.first { $0.label == "Spelling" }?.checked == true)
+    // A missed notification still cannot make a stale observation executable.
+    app.swapped = true
+    let (final, _) = try surface.snapshot("Options", menu: false)
+    precondition(final.first?.node == app.second && app.windowReads == 2)
+    cache.invalidate()
+    let (updated, _) = try surface.snapshot("Options", menu: false, previewCache: cache)
+    precondition(updated.first?.node == app.second && app.windowReads == 3)
+    app.moved = true
+    do {
+      _ = try surface.snapshot("Options", menu: false, previewCache: cache)
+      preconditionFailure("Reused a tree from another window")
+    } catch let error as TaskFailure { precondition(error.message.contains("window changed")) }
+  }
+
   private static func previews() async throws {
+    try previewCache()
     let goal = "Help me open the Options pane"
     for change in ["none", "wording", "replacement", "state", "cancel"] {
       let app = SampleApp()
