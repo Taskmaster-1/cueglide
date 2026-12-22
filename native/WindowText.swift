@@ -87,10 +87,32 @@ enum LabelQuery {
     " link": ["AXLink"], " menu item": ["AXMenuItem"],
   ]
 
-  static func hasQualifiers(_ query: String) -> Bool {
-    var name = query.lowercased()
-    return name.hasPrefix("the ") || types.keys.contains(where: { name.hasSuffix($0) })
-      || parse(&name, guidance: false) != nil
+  private struct Parsed {
+    var literals: [String] = []
+    var position: Position?
+    var name: String
+    var typed: (label: String, allowed: [String])?
+
+    init(_ query: String, guidance: Bool) {
+      name = query.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+      if name.lowercased().hasPrefix("the ") {
+        literals.append(name)
+        name.removeFirst(4)
+      }
+      let original = name
+      position = parse(&name, guidance: guidance)
+      if position != nil { literals.append(original) }
+      for (suffix, allowed) in types where name.lowercased().hasSuffix(suffix) {
+        typed = (String(name.dropLast(suffix.count)), allowed)
+        break
+      }
+    }
+  }
+
+  // Pre-filter AX reads without losing literal matches such as “Last Name”.
+  static func candidates(_ query: String) -> [String] {
+    let parsed = Parsed(query, guidance: false)
+    return parsed.literals + [parsed.name, parsed.typed?.label].compactMap { $0 }
   }
 
   static func resolve(
@@ -113,21 +135,16 @@ enum LabelQuery {
       guard indices.count < 2 else { throw Failure.ambiguous }
       return indices.first
     }
-    var name = query.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-    if let literal = try unique(matches(name)) { return literal }
-    if name.lowercased().hasPrefix("the ") {
-      name.removeFirst(4)
-      if let literal = try unique(matches(name)) { return literal }
+
+    let parsed = Parsed(query, guidance: guidance)
+    for literal in parsed.literals {
+      if let index = try unique(matches(literal)) { return index }
     }
-    let position = parse(&name, guidance: guidance)
-    var hits = matches(name)
-    if hits.isEmpty, let roles {
-      for (suffix, allowed) in types where name.lowercased().hasSuffix(suffix) {
-        hits = matches(String(name.dropLast(suffix.count))).filter { allowed.contains(roles[$0]) }
-        break
-      }
+    var hits = matches(parsed.name)
+    if hits.isEmpty, let roles, let typed = parsed.typed {
+      hits = matches(typed.label).filter { typed.allowed.contains(roles[$0]) }
     }
-    guard let position else { return try unique(hits) }
+    guard let position = parsed.position else { return try unique(hits) }
     guard !hits.isEmpty else { return nil }
     func bounds(_ index: Int) throws -> CGRect {
       guard let rect = frame(index), !rect.isEmpty, !rect.isInfinite, !rect.isNull,
