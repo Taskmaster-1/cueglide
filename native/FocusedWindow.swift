@@ -19,8 +19,78 @@ struct EditReceipt {
   }
 }
 
+// Stored only for the next turn, in the same helper as the original outline.
+// A visual text match cannot produce a reference or authorize an action.
+struct ControlReference {
+  let window: AXUIElement
+  let control: FocusedWindow.Control
+  let bounds: CGRect
+  let query: String
+  let expires: TimeInterval
+
+  @MainActor
+  func verify(in surface: FocusedWindow) throws {
+    try surface.checkFocus()
+    guard expires > ProcessInfo.processInfo.systemUptime, surface.window == window,
+      surface.access.frame(control.node) == bounds,
+      try surface.controls(menu: false).contains(where: {
+        $0.node == control.node && $0.label == control.label && $0.role == control.role
+      })
+    else { throw TaskFailure("That control changed. Point to it again.") }
+  }
+
+  static func action(_ phrase: String) -> Intent? {
+    guard let named = Request.direct(phrase),
+      [.click, .focus, .check, .uncheck].contains(named.intent),
+      ["it", "that", "this"].contains(named.value.lowercased())
+    else { return nil }
+    return named.intent
+  }
+
+  @MainActor
+  func follow(_ action: Intent, in surface: FocusedWindow, review: Review) async throws {
+    try verify(in: surface)
+    let name = control.label == query ? "“\(query)”" : "“\(control.label)” (\(query))"
+    let verb: String
+    let expected: Bool?
+    switch action {
+    case .click where !control.isField && control.role != kAXCheckBoxRole:
+      verb = "Click"
+      expected = nil
+    case .focus where control.isField:
+      verb = "Focus"
+      expected = nil
+    case .check, .uncheck:
+      guard control.role == kAXCheckBoxRole, let state = surface.checked(control.node) else {
+        throw TaskFailure("Point to a checkbox first.")
+      }
+      if state == (action == .check) { return }
+      verb = action == .check ? "Check" : "Uncheck"
+      expected = !state
+    default:
+      throw TaskFailure("Name the action and control directly.")
+    }
+    try await review("\(verb) \(name) in \(surface.access.name)?")
+    try verify(in: surface)
+    if let expected {
+      guard surface.checked(control.node) == !expected, surface.access.press(control.node) else {
+        throw TaskFailure("That option changed or couldn’t be set.")
+      }
+      try await observe("Couldn’t verify the change.") { () -> Void? in
+        try surface.checkFocus()
+        return surface.checked(control.node) == expected ? () : nil
+      }
+    } else if action == .focus {
+      try await surface.focus(control)
+    } else {
+      try await surface.pressOnce(control.node)
+    }
+  }
+}
+
 @MainActor
 final class FocusedWindow {
+  var pointed: ControlReference?
   var previous: EditReceipt?
   private(set) var receipt: EditReceipt?
   let access: any DesktopAccess

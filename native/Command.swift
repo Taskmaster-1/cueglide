@@ -274,6 +274,7 @@ enum Computer {
 
   static func run(session: Bool) async {
     var last: EditReceipt?
+    var pointed: ControlReference?
     repeat {
       if session, await input() != "begin" { return }
       let front = NSWorkspace.shared.frontmostApplication
@@ -290,7 +291,7 @@ enum Computer {
       guard let text = line, !text.isEmpty, text.utf8.count <= 4096 else { return }
       preview.finish(text)
       do {
-        last = try await turn(text, front: front, last: last, preview: preview)
+        last = try await turn(text, front: front, last: last, preview: preview, pointed: &pointed)
         emit("done")
       } catch let e as TaskFailure {
         emit("error", e.message)
@@ -304,7 +305,7 @@ enum Computer {
 
   private static func turn(
     _ text: String, front initial: NSRunningApplication?, last: EditReceipt?,
-    preview: PlanningPreview
+    preview: PlanningPreview, pointed: inout ControlReference?
   )
     async throws -> EditReceipt?
   {
@@ -316,6 +317,14 @@ enum Computer {
       else {
         throw TaskFailure("The active app changed. Task stopped.")
       }
+    }
+    let previousControl = pointed
+    pointed = nil
+    if let action = ControlReference.action(text) {
+      guard let previousControl, let front else { throw TaskFailure("Point to a control first.") }
+      let surface = try FocusedWindow(access: MacAccess(front))
+      try await previousControl.follow(action, in: surface, review: review)
+      return nil
     }
     if let workflow = try Workflow.Command.parse(text) {
       guard let front, let bundle = front.bundleIdentifier else {
@@ -377,6 +386,7 @@ enum Computer {
         try await surface.perform(request, review: review)
       }
     }
+    if plan.steps.last?.intent == .locate { pointed = context?.pointed }
     return context?.receipt
   }
 

@@ -61,6 +61,8 @@ Explicit app, field focus and scroll commands run immediately. Clicks, checkbox 
 
 Click the logo or use the shortcut again to stop a task. Actions already sent to macOS can’t be recalled. Drag the logo to move it. Right-click for the optional editor, app search and **Quit**.
 
+After **“Point to Spelling”**, say **“Turn it on”**. You can also say **“Click that”** or **“Focus it”** for a compatible control. This works only on the next turn within 60 seconds, in the same window, with the same accessible control and position. Every change needs confirmation. A visual text lookup cannot authorize a follow-up action.
+
 ## Save a routine for one app
 
 Say **“Save workflow setup as check Spelling then focus Search”**. Review the exact steps and app before saving. Say **“Run workflow setup”** in that same app to review and replay it, or **“Forget workflow setup”** to remove it. Each click, menu choice or checkbox change still needs fresh confirmation. Focus and scrolling can run under the overview approval.

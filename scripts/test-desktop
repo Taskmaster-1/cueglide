@@ -164,6 +164,28 @@ def test_desktop(model):
             helper.stdin.close()
 
 
+def test_phrasing():
+    with window() as target, subprocess.Popen(
+            [binary, "--session"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
+        try:
+            name, fixture = target
+            run(helper, target, "focus Search")
+            for phrase in ("check Spelling", "turn on spell check", "enable the spelling option",
+                           "can you make sure spelling is enabled?", "help me turn on the spelling option"):
+                run(helper, target, phrase, ["Check “Spelling”"], switch=False)
+                assert exchange(fixture, "state")["checked"]
+                run(helper, target, "turn spelling off", ["Uncheck “Spelling”"], switch=False)
+                assert not exchange(fixture, "state")["checked"]
+            run(helper, target, "show me how to turn on Spelling", switch=False)
+            assert not exchange(fixture, "state")["checked"]
+            run(helper, target, "turn it on", ["Check “Spelling”"], switch=False)
+            assert exchange(fixture, "state")["checked"]
+            run(helper, target, "find hotels in Paris", ["hotels in Paris"], switch=False)
+            assert exchange(fixture, "state")["search"] == "hotels in Paris"
+        finally:
+            helper.stdin.close()
+
+
 def test_preview():
     # Reproduce a stable partial while the speaker finishes. No review is
     # confirmed. Compare time from final transcript to first correct proposal.
@@ -197,7 +219,9 @@ def test_preview():
                     helper.stdin.close()
 
 
-if sys.argv[1:] == ["--preview"]:
+if sys.argv[1:] == ["--phrasing"]:
+    test_phrasing()
+elif sys.argv[1:] == ["--preview"]:
     test_preview()
 elif sys.argv[1:] == ["--typing"]:
     test_typing()

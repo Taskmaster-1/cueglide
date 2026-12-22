@@ -263,6 +263,33 @@ enum ComputerTests {
     }
   }
 
+  private static func references() async throws {
+    let app = SampleApp()
+    let surface = try FocusedWindow(access: app)
+    let (control, bounds) = try surface.pointTarget("Spelling", pointer: nil)
+    let item = ControlReference(
+      window: app.window, control: control, bounds: bounds,
+      query: "Spelling", expires: ProcessInfo.processInfo.systemUptime + 60)
+    precondition(ControlReference.action("Turn it on") == .check)
+    precondition(ControlReference.action("Type it") == nil)
+    try await item.follow(.check, in: surface) { app.reviews.append($0) }
+    precondition(app.checked && app.reviews == ["Check “Spelling” in Sample?"])
+    let (button, frame) = try surface.pointTarget("Options", pointer: nil)
+    let reference = ControlReference(
+      window: app.window, control: button, bounds: frame,
+      query: "Options", expires: ProcessInfo.processInfo.systemUptime + 60)
+    try await expectFailure("control changed") {
+      try await reference.follow(.click, in: surface) { _ in app.swapped = true }
+    }
+    try await expectFailure("control changed") {
+      let expired = ControlReference(
+        window: app.window, control: control, bounds: bounds,
+        query: "Spelling", expires: 0)
+      try await expired.follow(.uncheck, in: surface) { _ in preconditionFailure() }
+    }
+    precondition(app.actions == ["toggle"])
+  }
+
   private static func workflows() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -456,6 +483,7 @@ enum ComputerTests {
     try await recovery()
     try await previews()
     try await workflows()
+    try await references()
     let plan = try await ComputerTask.parse(
       "Open Maps and Routes, then focus Search and type bread and cheese then click Go")
     precondition(plan.steps.map(\.intent) == [.open, .focus, .insert])

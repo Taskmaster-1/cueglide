@@ -129,6 +129,9 @@ extension FocusedWindow {
     } else {
       let (target, bounds) = try pointTarget(request.value, pointer: pointer)
       try await highlight(bounds, in: frame, target: target.node)
+      pointed = ControlReference(
+        window: window, control: target, bounds: bounds, query: request.value,
+        expires: ProcessInfo.processInfo.systemUptime + 60)
     }
   }
 }
