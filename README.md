@@ -61,6 +61,12 @@ Explicit app, field focus and scroll commands run immediately. Clicks, checkbox 
 
 Click the logo or use the shortcut again to stop a task. Actions already sent to macOS can’t be recalled. Drag the logo to move it. Right-click for the optional editor, app search and **Quit**.
 
+## Save a routine for one app
+
+Say **“Save workflow setup as check Spelling then focus Search”**. Review the exact steps and app before saving. Say **“Run workflow setup”** in that same app to review and replay it, or **“Forget workflow setup”** to remove it. Each click, menu choice or checkbox change still needs fresh confirmation. Focus and scrolling can run under the overview approval.
+
+Each app can have up to 32 named routines of up to eleven direct steps. Use named controls, menu items and scrolling. Text insertion, rewrites, app switching, visual lookup and model-generated actions are excluded. Only explicitly saved names and step descriptions are stored, in plain text under `~/Library/Application Support/Cueglide/Workflows`. Avoid sensitive names. For browsers, the scope is the whole browser application, including different sites. Check the active tab before confirming.
+
 ## What Cueglide can reach
 
 - **Microphone** is requested when you start listening. The speech model loads in advance with the microphone off. Single-command mode closes the microphone while working. Hands-free mode also listens for interruptions.
@@ -118,7 +124,7 @@ open target/Cueglide.app
 
 [Rune](https://github.com/anomalyco/rune) draws the floating control. A Swift helper streams audio through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Command audio passes through a high-pass filter for rumble and a soft gate for quiet background noise. Other voices can still be recognized. Only a completed phrase can trigger a task. The language model can propose a supported action, and the native helper resolves the target.
 
-The packaged app uses no API key. Only an explicit visual lookup can capture the current window. Cueglide keeps no screen image, audio recording or transcript history on disk. Native text edits use Accessibility directly. A successful turn can keep a helper idle for up to one minute with the microphone off. Follow-ups use a field and window reference, a range, a character count, a digest of the verified text and the last rewrite instruction. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
+The packaged app uses no API key. Only an explicit visual lookup can capture the current window. Cueglide saves no screen images, audio recordings or automatic transcript history. Workflows you explicitly save persist on this Mac. Native text edits use Accessibility directly. A successful turn can keep a helper idle for up to one minute with the microphone off. Follow-ups use a field and window reference, a range, a character count, a digest of the verified text and the last rewrite instruction. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
 
 ## Check the build
 

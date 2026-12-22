@@ -263,6 +263,52 @@ enum ComputerTests {
     }
   }
 
+  private static func workflows() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = WorkflowStore(directory: dir)
+    let app = SampleApp()
+    let surface = try FocusedWindow(access: app)
+    let review: Review = { app.reviews.append($0) }
+    let save = try Workflow.Command.parse(
+      "Save workflow Setup as check Spelling then focus Search")!
+    let run = try Workflow.Command.parse("Run workflow setup.")!
+    let forget = try Workflow.Command.parse("Forget workflow setup")!
+    for source in [
+      "type secrets", "click it", "open Notes", "look on screen for Save", "help me make a card",
+    ] {
+      try await expectFailure("Save only") {
+        _ = try Workflow.Command.parse("Save workflow test as " + source)
+      }
+    }
+    try await expectFailure("window changed") {
+      _ = try await store.handle(
+        save, bundle: "app", appName: "Test", review: { _ in app.moved = true },
+        verify: surface.checkFocus)
+    }
+    app.moved = false
+    precondition(!FileManager.default.fileExists(atPath: dir.path))
+    _ = try await store.handle(
+      save, bundle: "app", appName: "Test", review: review, verify: surface.checkFocus)
+    try await expectFailure("No workflow") {
+      _ = try await store.handle(
+        run, bundle: "other", appName: "Test", review: review, verify: surface.checkFocus)
+    }
+    let plan = try await store.handle(
+      run, bundle: "app", appName: "Test", review: review, verify: surface.checkFocus)!
+    precondition(app.actions.isEmpty && app.reviews.count == 2)
+    try await plan.execute(advance: {}, review: review) { step, ask in
+      try await surface.perform(step, review: ask)
+    }
+    precondition(app.actions == ["toggle", "focus"] && app.reviews.count == 3)
+    _ = try await store.handle(
+      forget, bundle: "app", appName: "Test", review: review, verify: surface.checkFocus)
+    try await expectFailure("No workflow") {
+      _ = try await store.handle(
+        run, bundle: "app", appName: "Test", review: review, verify: surface.checkFocus)
+    }
+  }
+
   private static func previews() async throws {
     let goal = "Help me open the Options pane"
     for change in ["none", "wording", "replacement", "state", "cancel"] {
@@ -409,6 +455,7 @@ enum ComputerTests {
     try await goals()
     try await recovery()
     try await previews()
+    try await workflows()
     let plan = try await ComputerTask.parse(
       "Open Maps and Routes, then focus Search and type bread and cheese then click Go")
     precondition(plan.steps.map(\.intent) == [.open, .focus, .insert])

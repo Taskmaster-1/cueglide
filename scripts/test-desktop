@@ -87,7 +87,7 @@ def test_typing():
     runner = root / "typing"
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-O", "tests/desktop/Typing.swift",
                     "native/Command.swift", "native/Access.swift", "native/WebTyping.swift",
-                    "native/ComputerTask.swift", "native/Applications.swift", "native/FocusedWindow.swift",
+                    "native/ComputerTask.swift", "native/Workflow.swift", "native/Applications.swift", "native/FocusedWindow.swift",
                     "native/Goal.swift", "native/GoalLoop.swift", "native/LivePlanner.swift",
                     "native/WindowText.swift", "native/Locate.swift",
                     "-o", runner], check=True)

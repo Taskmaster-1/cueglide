@@ -24,7 +24,7 @@ struct ComputerTask {
 
   // Parse the entire utterance before touching an app. Once literal dictation
   // starts, even a phrase like "then click Send" belongs to the text.
-  private static func clauses(_ text: String) throws -> [String] {
+  static func clauses(_ text: String) throws -> [String] {
     let separator = try NSRegularExpression(pattern: #"(?i)\s+(and then|then|and)\s+"#)
     var start = text.startIndex
     var result: [String] = []

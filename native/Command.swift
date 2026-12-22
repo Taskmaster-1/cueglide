@@ -317,6 +317,23 @@ enum Computer {
         throw TaskFailure("The active app changed. Task stopped.")
       }
     }
+    if let workflow = try Workflow.Command.parse(text) {
+      guard let front, let bundle = front.bundleIdentifier else {
+        throw TaskFailure("No active app.")
+      }
+      let surface = try FocusedWindow(access: MacAccess(front))
+      if let plan = try await WorkflowStore.local.handle(
+        workflow, bundle: bundle, appName: surface.access.name, review: review,
+        verify: surface.checkFocus)
+      {
+        try await advance()
+        try surface.checkFocus()
+        try await plan.execute(advance: advance, review: review) { request, review in
+          try await surface.perform(request, review: review)
+        }
+      }
+      return nil
+    }
     if let goal = try Goal.parse(text) {
       if let app = goal.app {
         front = try await Applications.command(app, review: review)
