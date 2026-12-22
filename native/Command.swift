@@ -20,10 +20,89 @@ struct Proposal {
 struct Request {
   let intent: Intent
   let value: String
+  var fill = false
   var inferred = false
+  // Only user-spoken names can contain positional qualifiers. A label returned
+  // by the planner is always literal, even when an app names it “Last Item”.
+  var spokenTarget = false
 
   static func clean(_ text: String) -> String {
     text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,?!")))
+  }
+
+  private static let guidancePrefixes = [
+    "show me how to ", "show me where to ", "where do i ", "how do i ", "how can i ",
+  ]
+
+  static func isGuidance(_ text: String) -> Bool {
+    guidancePrefixes.contains(where: text.lowercased().hasPrefix)
+  }
+
+  static func isProofreading(_ text: String) -> Bool {
+    let words = clean(text).lowercased()
+    return ["find errors in ", "find typos in ", "find mistakes in "].contains { prefix in
+      words.hasPrefix(prefix)
+        && ["this paragraph", "this text", "the selection", "the selected text"]
+          .contains(String(words.dropFirst(prefix.count)))
+    }
+  }
+
+  private static func toggleLabel(_ label: String) -> String {
+    var name = label
+    if name.lowercased().hasPrefix("the ") { name.removeFirst(4) }
+    for suffix in [" option", " checkbox", " check box", " setting"]
+    where name.lowercased().hasSuffix(suffix) {
+      name.removeLast(suffix.count)
+      break
+    }
+    return name
+  }
+
+  // The actual label always wins. Fall back to a small, symmetric vocabulary
+  // of checkbox aliases. Never fuzzy-match arbitrary buttons or menu items.
+  static func toggleAliases(_ label: String) -> [String] {
+    let name = toggleLabel(label)
+    let synonyms = [
+      ["Spelling", "Spell Check", "Spellcheck", "Spell Checking", "Check Spelling"],
+      ["AutoCorrect", "Auto Correct", "Autocorrection", "Auto Correction"],
+      ["Dark Mode", "Dark Theme"],
+    ]
+    let names =
+      synonyms.first { group in
+        group.contains { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }
+      } ?? [name]
+    return names.filter { !$0.isEmpty && $0.localizedCaseInsensitiveCompare(label) != .orderedSame }
+  }
+
+  private static func toggle(_ phrase: String) -> Request? {
+    let words = phrase.lowercased()
+    func make(_ name: Substring, _ on: Bool) -> Request? {
+      let target = clean(String(name))
+      guard !target.isEmpty else { return nil }
+      return Request(intent: on ? .check : .uncheck, value: target, spokenTarget: true)
+    }
+    for (prefix, on) in [
+      ("enable ", true), ("disable ", false), ("check ", true), ("uncheck ", false),
+      ("turn on ", true), ("turn off ", false), ("switch on ", true), ("switch off ", false),
+    ] where words.hasPrefix(prefix) {
+      return make(phrase.dropFirst(prefix.count), on)
+    }
+    for prefix in ["make sure ", "ensure ", "turn ", "switch "] where words.hasPrefix(prefix) {
+      let predicate = prefix == "make sure " || prefix == "ensure "
+      var rest = phrase.dropFirst(prefix.count)
+      if predicate && rest.lowercased().hasPrefix("that ") { rest = rest.dropFirst(5) }
+      for state in ["enabled", "disabled", "on", "off"] {
+        let suffix = (predicate ? " is " : " ") + state
+        if rest.lowercased().hasSuffix(suffix) {
+          return make(rest.dropLast(suffix.count), state == "enabled" || state == "on")
+        }
+      }
+    }
+    for (suffix, on) in [(" on karo", true), (" off karo", false), (" band karo", false)]
+    where words.hasSuffix(suffix) {
+      return make(phrase.dropLast(suffix.count), on)
+    }
+    return nil
   }
 
   static func direct(_ text: String) -> Request? {
@@ -33,39 +112,66 @@ struct Request {
     ] {
       if phrase.lowercased().hasPrefix(prefix) { phrase.removeFirst(prefix.count) }
     }
-    if phrase.lowercased().hasPrefix("help me ") {
-      return Request(intent: .goal, value: phrase)
-    }
     // Preserve dictated punctuation and words like “please” in literal insertions.
-    for prefix in ["replace the selection with ", "replace this with ", "type ", "insert "]
+    let fill = "fill field with "
+    for prefix in [fill, "replace the selection with ", "replace this with ", "type ", "insert "]
     where phrase.lowercased().hasPrefix(prefix) {
       let value = String(phrase.dropFirst(prefix.count)).trimmingCharacters(
         in: .whitespacesAndNewlines)
-      return value.isEmpty ? nil : Request(intent: .insert, value: value)
+      return value.isEmpty ? nil : Request(intent: .insert, value: value, fill: prefix == fill)
     }
     phrase = clean(phrase)
     for suffix in [" please", " for me", " instead"] {
       if phrase.lowercased().hasSuffix(suffix) { phrase.removeLast(suffix.count) }
     }
     let words = phrase.lowercased()
+    if words.hasPrefix("help me ") {
+      let task = String(phrase.dropFirst("help me ".count))
+      if let request = toggle(task) { return request }
+      return Request(intent: .goal, value: text)
+    }
+    if isProofreading(phrase) {
+      return Request(intent: .rewrite, value: "Correct only errors and typos in the selection.")
+    }
+    for prefix in guidancePrefixes where words.hasPrefix(prefix) {
+      let instruction = String(phrase.dropFirst(prefix.count))
+      if let request = toggle(instruction) {
+        return Request(intent: .locate, value: toggleLabel(request.value))
+      }
+      for verb in ["click on ", "click ", "find ", "open ", "choose ", "change "]
+      where instruction.lowercased().hasPrefix(verb) {
+        return Request(intent: .locate, value: clean(String(instruction.dropFirst(verb.count))))
+      }
+      return Request(intent: .locate, value: instruction)
+    }
+    if ["make ", "turn ", "change ", "convert "].contains(where: words.hasPrefix),
+      words.range(
+        of:
+          #"^(?:make|turn|change|convert) (?:this|it|the chart) (?:into |to )?(?:an? )?(?:bar|column|line|pie|area|scatter|donut|doughnut|stacked bar) (?:chart|graph)\b"#,
+        options: .regularExpression) != nil
+    {
+      return Request(intent: .goal, value: phrase)
+    }
     if ["scroll down", "page down", "go down a page"].contains(words) {
       return Request(intent: .scrollDown, value: "")
     }
     if ["scroll up", "page up", "go up a page"].contains(words) {
       return Request(intent: .scrollUp, value: "")
     }
+    if let request = toggle(phrase) { return request }
     let patterns: [(String, Intent)] = [
       ("point to ", .locate), ("where is ", .locate), ("look on screen for ", .visualLookup),
       ("switch to ", .activate), ("bring up ", .open), ("pull up ", .open),
       ("open ", .open), ("launch ", .open), ("click on ", .click), ("click ", .click),
       ("focus on ", .focus), ("focus ", .focus), ("put my cursor in ", .focus),
-      ("enable ", .check), ("disable ", .uncheck),
-      ("check ", .check), ("uncheck ", .uncheck), ("turn on ", .check), ("turn off ", .uncheck),
       ("press ", .click), ("tap ", .click), ("choose ", .menu),
     ]
     for (prefix, intent) in patterns where words.hasPrefix(prefix) {
       let value = clean(String(phrase.dropFirst(prefix.count)))
-      if !value.isEmpty { return Request(intent: intent, value: value) }
+      if !value.isEmpty {
+        return Request(
+          intent: intent, value: value, spokenTarget: intent == .click || intent == .focus)
+      }
     }
     if [
       "make this ", "make it ", "rewrite ", "fix the grammar", "fix this ", "shorten ",
@@ -170,14 +276,24 @@ enum Computer {
 
   static func run(session: Bool) async {
     var last: EditReceipt?
+    var pointed: ControlReference?
     repeat {
       if session, await input() != "begin" { return }
       let front = NSWorkspace.shared.frontmostApplication
       if last?.fresh != true { last = nil }
       if last != nil { LocalModel.prepareEditor() }
-      guard let text = await input(), !text.isEmpty, text.utf8.count <= 4096 else { return }
+      let preview = PlanningPreview()
+      defer { preview.clear() }
+      var line = await input()
+      while session, let hint = line, hint.hasPrefix("preview\t") {
+        let partial = String(hint.dropFirst(8))
+        if partial.utf8.count <= 512 { preview.prepare(partial, front: front) }
+        line = await input()
+      }
+      guard let text = line, !text.isEmpty, text.utf8.count <= 4096 else { return }
+      preview.finish(text)
       do {
-        last = try await turn(text, front: front, last: last)
+        last = try await turn(text, front: front, last: last, preview: preview, pointed: &pointed)
         emit("done")
       } catch let e as TaskFailure {
         emit("error", e.message)
@@ -189,7 +305,10 @@ enum Computer {
     } while session
   }
 
-  private static func turn(_ text: String, front initial: NSRunningApplication?, last: EditReceipt?)
+  private static func turn(
+    _ text: String, front initial: NSRunningApplication?, last: EditReceipt?,
+    preview: PlanningPreview, pointed: inout ControlReference?
+  )
     async throws -> EditReceipt?
   {
     var front = initial
@@ -200,6 +319,31 @@ enum Computer {
       else {
         throw TaskFailure("The active app changed. Task stopped.")
       }
+    }
+    let previousControl = pointed
+    pointed = nil
+    if let action = ControlReference.action(text) {
+      guard let previousControl, let front else { throw TaskFailure("Point to a control first.") }
+      let surface = try FocusedWindow(access: MacAccess(front))
+      try await previousControl.follow(action, in: surface, review: review)
+      return nil
+    }
+    if let workflow = try Workflow.Command.parse(text) {
+      guard let front, let bundle = front.bundleIdentifier else {
+        throw TaskFailure("No active app.")
+      }
+      let surface = try FocusedWindow(access: MacAccess(front))
+      if let plan = try await WorkflowStore.local.handle(
+        workflow, bundle: bundle, appName: surface.access.name, review: review,
+        verify: surface.checkFocus)
+      {
+        try await advance()
+        try surface.checkFocus()
+        try await plan.execute(advance: advance, review: review) { request, review in
+          try await surface.perform(request, review: review)
+        }
+      }
+      return nil
     }
     if let goal = try Goal.parse(text) {
       if let app = goal.app {
@@ -235,7 +379,7 @@ enum Computer {
         if request.intent == .goal {
           try await surface.pursueLive(
             request.value, limit: ComputerTask.maxSteps + 1 - plan.steps.count, advance: advance,
-            review: review)
+            review: review, preview: preview)
           return
         }
         if !repeated && plan.steps.count == 1 && request.intent == .rewrite {
@@ -244,6 +388,7 @@ enum Computer {
         try await surface.perform(request, review: review)
       }
     }
+    if plan.steps.last?.intent == .locate { pointed = context?.pointed }
     return context?.receipt
   }
 

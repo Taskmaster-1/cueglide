@@ -19,8 +19,78 @@ struct EditReceipt {
   }
 }
 
+// Stored only for the next turn, in the same helper as the original outline.
+// A visual text match cannot produce a reference or authorize an action.
+struct ControlReference {
+  let window: AXUIElement
+  let control: FocusedWindow.Control
+  let bounds: CGRect
+  let query: String
+  let expires: TimeInterval
+
+  @MainActor
+  func verify(in surface: FocusedWindow) throws {
+    try surface.checkFocus()
+    guard expires > ProcessInfo.processInfo.systemUptime, surface.window == window,
+      surface.access.frame(control.node) == bounds,
+      try surface.controls(menu: false).contains(where: {
+        $0.node == control.node && $0.label == control.label && $0.role == control.role
+      })
+    else { throw TaskFailure("That control changed. Point to it again.") }
+  }
+
+  static func action(_ phrase: String) -> Intent? {
+    guard let named = Request.direct(phrase),
+      [.click, .focus, .check, .uncheck].contains(named.intent),
+      ["it", "that", "this"].contains(named.value.lowercased())
+    else { return nil }
+    return named.intent
+  }
+
+  @MainActor
+  func follow(_ action: Intent, in surface: FocusedWindow, review: Review) async throws {
+    try verify(in: surface)
+    let name = control.label == query ? "“\(query)”" : "“\(control.label)” (\(query))"
+    let verb: String
+    let expected: Bool?
+    switch action {
+    case .click where !control.isField && control.role != kAXCheckBoxRole:
+      verb = "Click"
+      expected = nil
+    case .focus where control.isField:
+      verb = "Focus"
+      expected = nil
+    case .check, .uncheck:
+      guard control.role == kAXCheckBoxRole, let state = surface.checked(control.node) else {
+        throw TaskFailure("Point to a checkbox first.")
+      }
+      if state == (action == .check) { return }
+      verb = action == .check ? "Check" : "Uncheck"
+      expected = !state
+    default:
+      throw TaskFailure("Name the action and control directly.")
+    }
+    try await review("\(verb) \(name) in \(surface.access.name)?")
+    try verify(in: surface)
+    if let expected {
+      guard surface.checked(control.node) == !expected, surface.access.press(control.node) else {
+        throw TaskFailure("That option changed or couldn’t be set.")
+      }
+      try await observe("Couldn’t verify the change.") { () -> Void? in
+        try surface.checkFocus()
+        return surface.checked(control.node) == expected ? () : nil
+      }
+    } else if action == .focus {
+      try await surface.focus(control)
+    } else {
+      try await surface.pressOnce(control.node)
+    }
+  }
+}
+
 @MainActor
 final class FocusedWindow {
+  var pointed: ControlReference?
   var previous: EditReceipt?
   private(set) var receipt: EditReceipt?
   let access: any DesktopAccess
@@ -89,16 +159,66 @@ final class FocusedWindow {
     var isMenu: Bool { role == kAXMenuItemRole }
   }
 
-  private func control(_ request: Request) throws -> AXUIElement? {
-    let candidates = try controls(menu: request.intent == .menu, matching: request)
-    guard candidates.count < 2 else {
-      throw TaskFailure("Several controls match. Choose one manually.")
-    }
-    return candidates.first?.node
+  // A positional request is bound to both the selected element and the
+  // arrangement of matching controls. A relayout invalidates the preview.
+  private struct NamedTarget: Equatable {
+    let node: AXUIElement
+    let role: String
+    let label: String
+    let frames: [CGRect]
+    let qualifier: String
+
+    var description: String { "“\(label)”" + qualifier }
   }
 
-  func controls(menu: Bool, matching request: Request? = nil) throws -> [Control] {
+  private func control(_ request: Request) throws -> NamedTarget? {
+    let names = request.spokenTarget ? LabelQuery.candidates(request.value) : [request.value]
+    let aliases =
+      request.spokenTarget && [.check, .uncheck].contains(request.intent)
+      ? Request.toggleAliases(request.value) : []
+    let items = try controls(
+      menu: request.intent == .menu, matching: request, labels: names + aliases)
+    guard !items.isEmpty else { return nil }
+    func target(_ item: Control, frames: [CGRect] = [], qualifier: String = "") -> NamedTarget {
+      NamedTarget(
+        node: item.node, role: item.role, label: item.label,
+        frames: frames, qualifier: qualifier)
+    }
+
+    let exact = items.filter { Self.matches(request.value, $0.label) }
+    let ambiguous = TaskFailure("Several controls match. Choose one manually.")
+    guard exact.count <= 1 else { throw ambiguous }
+    if let hit = exact.first { return target(hit) }
+    guard request.spokenTarget else { return nil }
+
+    if names.count > 1 {
+      let boxes = items.map { access.frame($0.node) }
+      guard boxes.allSatisfy({ $0 != nil }) else { throw TaskFailure("The controls moved.") }
+      do {
+        if let index = try LabelQuery.resolve(
+          request.value, labels: items.map(\.label),
+          roles: items.map(\.role), frame: { boxes[$0] })
+        {
+          return target(
+            items[index], frames: boxes.compactMap { $0 }, qualifier: " (\(request.value))")
+        }
+      } catch LabelQuery.Failure.ambiguous { throw ambiguous }
+    }
+    let alternatives = items.filter { item in
+      aliases.contains { Self.matches($0, item.label) }
+    }
+    guard alternatives.count <= 1 else { throw ambiguous }
+    return alternatives.first.map { target($0) }
+  }
+
+  func controls(
+    menu: Bool, matching request: Request? = nil, labels: [String]? = nil,
+    budget: TimeInterval = 1.8
+  ) throws
+    -> [Control]
+  {
     try checkFocus()
+    let labels = labels ?? request.map { [$0.value] }
     let root = menu ? access.element(access.root, kAXMenuBarAttribute) : window
     guard let root else { return [] }
     let bounds = menu ? nil : access.frame(root)
@@ -123,7 +243,7 @@ final class FocusedWindow {
     var queue = [root]
     var cursor = 0
     var matches: [Control] = []
-    let deadline = ProcessInfo.processInfo.systemUptime + 1.8
+    let deadline = ProcessInfo.processInfo.systemUptime + budget
     while cursor < queue.count {
       guard ProcessInfo.processInfo.systemUptime < deadline else {
         throw TaskFailure("This window took too long to inspect.")
@@ -134,7 +254,7 @@ final class FocusedWindow {
       let field = role == kAXTextFieldRole || role == kAXTextAreaRole
       if roles.contains(role), !field || regularField(item) {
         let title = label(item, field: field)
-        if request.map({ Self.matches($0.value, title) }) ?? true,
+        if labels?.contains(where: { Self.matches($0, title) }) ?? true,
           access.attribute(item, kAXEnabledAttribute) as? Bool != false,
           access.attribute(item, "AXHidden") as? Bool != true
         {
@@ -219,8 +339,13 @@ final class FocusedWindow {
     }
     guard !replacement.isEmpty else { throw TaskFailure("Say what to type.") }
     if web { try WebTyping.validate(replacement) }
+    if request.fill {
+      guard web, original.count == 0, original.range.location == 0, original.range.length == 0,
+        access.canSetValue(original.field)
+      else { throw TaskFailure("Focus an empty web field that allows direct fill.") }
+    }
     let verb =
-      followUp != nil
+      request.fill ? "Fill empty field" : followUp != nil
       ? "Revise last edit"
       : web
         ? (original.text.isEmpty ? "Type" : "Type over selection")
@@ -245,7 +370,9 @@ final class FocusedWindow {
       else { throw TaskFailure("Couldn’t verify the last edit.") }
     }
     try checkFocus()
-    if web {
+    if request.fill {
+      try await fillOnWeb(replacement, field: original.field)
+    } else if web {
       try await typeOnWeb(
         replacement, field: original.field, range: followUp?.range ?? original.range,
         count: original.count)
@@ -282,17 +409,18 @@ final class FocusedWindow {
   }
 
   private func namedAction(_ request: Request, review: Review) async throws {
-    let target = try await observe("Couldn’t find “\(request.value)” in \(access.name).") {
+    let hit = try await observe("Couldn’t find “\(request.value)” in \(access.name).") {
       try control(request)
     }
     try checkFocus()
+    let target = hit.node
     let desired: Bool?
     let verb: String
     switch request.intent {
     case .focus:
-      if request.inferred {
-        try await review("Focus “\(request.value)” in \(access.name)?")
-        guard try control(request) == target else { throw TaskFailure("The field changed.") }
+      if request.inferred || !hit.qualifier.isEmpty {
+        try await review("Focus \(hit.description) in \(access.name)?")
+        guard try control(request) == hit else { throw TaskFailure("The field changed.") }
       }
       try checkFocus()
       if focused != target && !access.write(target, kAXFocusedAttribute, kCFBooleanTrue) {
@@ -313,8 +441,8 @@ final class FocusedWindow {
       desired = nil
       verb = request.intent == .menu ? "Choose" : "Click"
     }
-    try await review("\(verb) “\(request.value)” in \(access.name)?")
-    guard try control(request) == target else { throw TaskFailure("The control changed.") }
+    try await review("\(verb) \(hit.description) in \(access.name)?")
+    guard try control(request) == hit else { throw TaskFailure("The control changed.") }
     try checkFocus()
     if let desired {
       guard let current = checked(target) else { throw TaskFailure("Can’t read that checkbox.") }

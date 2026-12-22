@@ -21,9 +21,12 @@ private final class SampleApp: DesktopAccess {
   var selected = "before"
   var checked = false
   var duplicate = false
+  var separated = false
+  var reversed = false
   var swapped = false
   var showFieldAfterPress = false
   var secure = false
+  var windowReads = 0
   var hiddenReads = 0
   var readbackDelay = 0
   var changedOnPress = true
@@ -50,6 +53,7 @@ private final class SampleApp: DesktopAccess {
       if item == menu { return kAXMenuItemRole as CFString }
       return kAXButtonRole as CFString
     case kAXChildrenAttribute where item == window:
+      windowReads += 1
       if hiddenReads > 0 {
         hiddenReads -= 1
         return [] as NSArray
@@ -68,9 +72,10 @@ private final class SampleApp: DesktopAccess {
     case kAXWindowAttribute: return window
     case kAXPositionAttribute:
       var origin = CGPoint.zero
+      if separated && item == (reversed ? button : second) { origin.x = 60 }
       return AXValueCreate(.cgPoint, &origin)
     case kAXSizeAttribute:
-      var size = CGSize(width: 100, height: 100)
+      var size = CGSize(width: separated && item != window ? 30 : 100, height: 100)
       return AXValueCreate(.cgSize, &size)
     case kAXNumberOfCharactersAttribute where item == field:
       return NSNumber(value: max(selected.utf16.count, replacement.utf16.count))
@@ -78,7 +83,8 @@ private final class SampleApp: DesktopAccess {
       var range = CFRange(location: 0, length: selected.utf16.count)
       return AXValueCreate(.cfRange, &range)
     case kAXSelectedTextAttribute: return selected.isEmpty ? nil : selected as CFString
-    case kAXExpandedAttribute where item == button: return NSNumber(value: expanded)
+    case kAXExpandedAttribute where item == button || item == second:
+      return NSNumber(value: expanded)
     case kAXValueAttribute where item == checkbox: return NSNumber(value: checked)
     case kAXValueAttribute where item == bar: return NSNumber(value: position)
     case kAXVerticalScrollBarAttribute where exposesBar: return bar
@@ -123,6 +129,9 @@ private final class SampleApp: DesktopAccess {
     } else if target == button {
       actions.append("press")
       if changedOnPress { expanded.toggle() }
+    } else if target == second && duplicate {
+      actions.append("second")
+      expanded.toggle()
     } else if target == second && swapped {
       actions.append("replacement")
       focused = field
@@ -256,6 +265,131 @@ enum ComputerTests {
     }
   }
 
+  private static func references() async throws {
+    let app = SampleApp()
+    let surface = try FocusedWindow(access: app)
+    let (control, bounds) = try surface.pointTarget("Spelling", pointer: nil)
+    let item = ControlReference(
+      window: app.window, control: control, bounds: bounds,
+      query: "Spelling", expires: ProcessInfo.processInfo.systemUptime + 60)
+    precondition(ControlReference.action("Turn it on") == .check)
+    precondition(ControlReference.action("Type it") == nil)
+    try await item.follow(.check, in: surface) { app.reviews.append($0) }
+    precondition(app.checked && app.reviews == ["Check “Spelling” in Sample?"])
+    let (button, frame) = try surface.pointTarget("Options", pointer: nil)
+    let reference = ControlReference(
+      window: app.window, control: button, bounds: frame,
+      query: "Options", expires: ProcessInfo.processInfo.systemUptime + 60)
+    try await expectFailure("control changed") {
+      try await reference.follow(.click, in: surface) { _ in app.swapped = true }
+    }
+    try await expectFailure("control changed") {
+      let expired = ControlReference(
+        window: app.window, control: control, bounds: bounds,
+        query: "Spelling", expires: 0)
+      try await expired.follow(.uncheck, in: surface) { _ in preconditionFailure() }
+    }
+    precondition(app.actions == ["toggle"])
+  }
+
+  private static func workflows() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = WorkflowStore(directory: dir)
+    let app = SampleApp()
+    let surface = try FocusedWindow(access: app)
+    let review: Review = { app.reviews.append($0) }
+    let save = try Workflow.Command.parse(
+      "Save workflow Setup as check Spelling then focus Search")!
+    let run = try Workflow.Command.parse("Run workflow setup.")!
+    let forget = try Workflow.Command.parse("Forget workflow setup")!
+    for source in [
+      "type secrets", "click it", "open Notes", "look on screen for Save", "help me make a card",
+    ] {
+      try await expectFailure("Save only") {
+        _ = try Workflow.Command.parse("Save workflow test as " + source)
+      }
+    }
+    try await expectFailure("window changed") {
+      _ = try await store.handle(
+        save, bundle: "app", appName: "Test", review: { _ in app.moved = true },
+        verify: surface.checkFocus)
+    }
+    app.moved = false
+    precondition(!FileManager.default.fileExists(atPath: dir.path))
+    _ = try await store.handle(
+      save, bundle: "app", appName: "Test", review: review, verify: surface.checkFocus)
+    try await expectFailure("No workflow") {
+      _ = try await store.handle(
+        run, bundle: "other", appName: "Test", review: review, verify: surface.checkFocus)
+    }
+    let plan = try await store.handle(
+      run, bundle: "app", appName: "Test", review: review, verify: surface.checkFocus)!
+    precondition(app.actions.isEmpty && app.reviews.count == 2)
+    try await plan.execute(advance: {}, review: review) { step, ask in
+      try await surface.perform(step, review: ask)
+    }
+    precondition(app.actions == ["toggle", "focus"] && app.reviews.count == 3)
+    _ = try await store.handle(
+      forget, bundle: "app", appName: "Test", review: review, verify: surface.checkFocus)
+    try await expectFailure("No workflow") {
+      _ = try await store.handle(
+        run, bundle: "app", appName: "Test", review: review, verify: surface.checkFocus)
+    }
+  }
+
+  private static func previewCache() throws {
+    let app = SampleApp()
+    let surface = try FocusedWindow(access: app)
+    let cache = PreviewControls()
+    defer { cache.stop() }
+    let (first, _) = try surface.snapshot("Options", menu: false, previewCache: cache)
+    app.checked = true
+    let (_, second) = try surface.snapshot("Spelling", menu: false, previewCache: cache)
+    precondition(app.windowReads == 1 && first.first?.node == app.button)
+    precondition(second.first { $0.label == "Spelling" }?.checked == true)
+    // A missed notification still cannot make a stale observation executable.
+    app.swapped = true
+    let (final, _) = try surface.snapshot("Options", menu: false)
+    precondition(final.first?.node == app.second && app.windowReads == 2)
+    cache.invalidate()
+    let (updated, _) = try surface.snapshot("Options", menu: false, previewCache: cache)
+    precondition(updated.first?.node == app.second && app.windowReads == 3)
+    app.moved = true
+    do {
+      _ = try surface.snapshot("Options", menu: false, previewCache: cache)
+      preconditionFailure("Reused a tree from another window")
+    } catch let error as TaskFailure { precondition(error.message.contains("window changed")) }
+  }
+
+  private static func previews() async throws {
+    try previewCache()
+    let goal = "Help me open the Options pane"
+    for change in ["none", "wording", "replacement", "state", "cancel"] {
+      let app = SampleApp()
+      let surface = try FocusedWindow(access: app)
+      let preview = PlanningPreview()
+      var started = false
+      preview.schedule(goal, delay: .zero, surface: { surface }) { _, _, _ in
+        started = true
+        return LiveStep(action: .press, id: 1, text: "", finalAction: false)
+      }
+      try await observe("Preview did not start.") { started ? () : nil }
+      precondition(app.actions.isEmpty && app.reviews.isEmpty)
+      if change == "replacement" { app.swapped = true }
+      if change == "state" { app.checked = true }
+      if change == "cancel" { preview.clear() }
+      let final = change == "wording" ? goal + " instead" : goal
+      preview.finish(final)
+      let (items, visible) = try surface.snapshot(final, menu: false)
+      let prediction = await preview.consume(
+        final, surface: surface, items: items, visible: visible)
+      precondition((prediction?.action == .press) == (change == "none"))
+      let twice = await preview.consume(final, surface: surface, items: items, visible: visible)
+      precondition(twice == nil && app.actions.isEmpty && app.reviews.isEmpty)
+    }
+  }
+
   private static func recovery() async throws {
     let app = SampleApp()
     app.hiddenReads = 1
@@ -318,9 +452,65 @@ enum ComputerTests {
     precondition(stalled.actions == ["scroll"] && stalled.reviews.count == 1)
   }
 
+  private static func understanding() async throws {
+    for phrase in [
+      "Check Spelling", "Turn on Spelling", "Help me turn on the spelling option",
+      "Turn on spell check", "Enable the spelling option",
+      "Can you make sure spelling is enabled?", "Spelling on karo",
+    ] {
+      let app = SampleApp()
+      try await app.run(phrase)
+      precondition(app.checked && app.actions == ["toggle"])
+      precondition(app.reviews == ["Check “Spelling” in Sample?"])
+      try await app.run(phrase)
+      precondition(app.actions == ["toggle"] && app.reviews.count == 1)
+      try await app.run("Ensure that Spelling is disabled")
+      precondition(!app.checked && app.reviews.last == "Uncheck “Spelling” in Sample?")
+    }
+    let city = try Goal.parse("Find hotels in Paris") { $0 == "Maps" }
+    precondition(city?.target == "hotels in Paris" && city?.app == nil)
+    let named = try Goal.parse("Find hotels in Paris in Maps") { $0 == "Maps" }
+    precondition(named?.target == "hotels in Paris" && named?.app?.value == "Maps")
+    precondition(named?.app?.inferred == true)
+    let proof = "Find errors in this paragraph"
+    let proofGoal = try Goal.parse(proof)
+    precondition(proofGoal == nil && Request.direct(proof)?.intent == .rewrite)
+    let guide = "Show me how to turn on Spelling"
+    let guideGoal = try Goal.parse(guide)
+    precondition(guideGoal == nil && Request.direct(guide)?.intent == .locate)
+    precondition(Request.direct(guide)?.value == "Spelling")
+    let tutorial = try await ComputerTask.parse(guide + " then click Options")
+    precondition(tutorial.steps.map(\.intent) == [.locate])
+    let chart = try await ComputerTask.parse("Make this a bar chart and move the legend below")
+    precondition(chart.steps.count == 1 && chart.steps.first?.intent == .goal)
+    precondition(Request.direct("Make this shorter")?.intent == .rewrite)
+    precondition(Request.direct("Type Spelling on karo.")?.value == "Spelling on karo.")
+    precondition(Request.direct("Don't check Spelling") == nil)
+
+    let pair = SampleApp()
+    pair.duplicate = true
+    pair.separated = true
+    try await pair.run("Click the second Options button")
+    precondition(pair.actions == ["second"] && pair.reviews.count == 1)
+    precondition(pair.reviews[0].contains("second Options button"))
+    try await pair.run("Click Options on the left")
+    precondition(pair.actions == ["second", "press"])
+    try await expectFailure("control changed") {
+      try await pair.run("Click the rightmost Options button") { pair.reversed = true }
+    }
+    precondition(pair.actions == ["second", "press"])
+    pair.separated = false
+    try await expectFailure("Several") { try await pair.run("Click the second Options button") }
+    precondition(pair.reviews.count == 3 && pair.actions.count == 2)
+  }
+
   static func run() async throws {
+    try await understanding()
     try await goals()
     try await recovery()
+    try await previews()
+    try await workflows()
+    try await references()
     let plan = try await ComputerTask.parse(
       "Open Maps and Routes, then focus Search and type bread and cheese then click Go")
     precondition(plan.steps.map(\.intent) == [.open, .focus, .insert])

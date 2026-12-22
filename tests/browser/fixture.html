@@ -67,6 +67,7 @@
     let keyed = false;
     let first;
     events.within15s = 0;
+    if (mode === "fill-occupied") box.value = "Existing text";
     if (mode === "selection") box.value = "Before old after";
     box.addEventListener("keydown", (e) => {
       if (
