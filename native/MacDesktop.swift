@@ -259,14 +259,18 @@ final class MacDesktop: ScreenDesktop {
     if AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
       let item = hit
     {
-      target.app = app(owning: item)?.localizedName ?? ""
+      // A web page can belong to a helper process with a name of its own.
+      let owner = app(owning: item)
+      if owner?.activationPolicy != .prohibited { target.app = owner?.localizedName ?? "" }
       // A click often lands on the text or icon inside a button.
       for _ in 0..<5 {
         guard let item = hit, let role = read(item, kAXRoleAttribute) as? String else { break }
         let isField = Self.fields.contains(role)
-        let label = name(
-          item, [kAXTitleAttribute, kAXDescriptionAttribute] + (isField ? [] : [kAXValueAttribute]))
         let isControl = Self.controls.contains(role)
+        let label = name(
+          item,
+          [kAXTitleAttribute, kAXDescriptionAttribute] + (isField ? [] : [kAXValueAttribute])
+            + (isControl && !isField ? [kAXHelpAttribute] : []))
         if !label.isEmpty, target.label.isEmpty || isControl { target.label = label }
         target.role = role
         if isControl { break }

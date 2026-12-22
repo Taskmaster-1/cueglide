@@ -67,4 +67,4 @@ These checks can miss something. A web page can also try to trick the model with
 
 `scripts/check` runs these rules against a pretend desktop, a scripted model and a local server, and rehearses a whole session between the panel and the helper. It never contacts OpenAI.
 
-`scripts/test-desktop --screen` is the real thing. It opens a temporary window, gives the model two short tasks and checks the result. It needs your key, takes over the screen for about a minute and sends pictures of it to OpenAI.
+`scripts/test-desktop --screen` is the real thing. It opens a temporary window, gives the model two short tasks and checks the result. It needs your key, takes over the screen for about a minute and sends pictures of it to OpenAI. Run it from an app that has Accessibility and Screen Recording access, such as Terminal.
