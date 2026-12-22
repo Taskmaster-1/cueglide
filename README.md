@@ -5,7 +5,9 @@
 <h1 align="center">Cueglide</h1>
 <p align="center"><strong>Click once. Say what to do. Watch it happen on your Mac.</strong></p>
 
-Cueglide sits at the edge of your screen. Click the logo or press **Control + Option + Space**, then say what you want in one English phrase. When the bars turn mint, the microphone is listening. Pause after your request. The logo shows dots while Cueglide works and a check when the action finishes.
+Cueglide lets you control your Mac by voice. Open apps, fill fields and edit text locally, or connect ChatGPT or Claude for tasks that need a view of your screen.
+
+Click the floating logo or press **Control + Option + Space**. When the bars turn mint, say your request in English and pause. Dots mean Cueglide is working. A check means the action finished.
 
 <p align="center">
   <img src="docs/listening.png" width="54" alt="Mint bars show microphone activity">
@@ -13,20 +15,49 @@ Cueglide sits at the edge of your screen. Click the logo or press **Control + Op
   <img src="docs/review.png" width="364" alt="A short confirmation asks whether to click Export">
 </p>
 
-[Use your whole screen](docs/screen.md) · [Natural commands](docs/understanding.md) · [Point to controls](docs/vision.md) · [Fill browser fields](docs/web.md) · [Planning during speech](docs/streaming.md)
+[Build on macOS](#build-on-macos) · [Connect ChatGPT or Claude](#connect-chatgpt-or-claude) · [Voice commands](#give-cueglide-a-goal) · [Check the build](#check-the-build) · [Task timings](#screen-task-timings)
 
-## Let it see and work
+## Build on macOS
 
-Right-click the logo and choose **⚙ → Screen control**. Choose **ChatGPT via Codex** to use your existing ChatGPT sign-in, or **Claude Code via MCP** to connect an interactive Claude Code session. You can also use your own OpenAI API key. New installations without a configured key start in **Local only**.
+This development build targets Apple Silicon and macOS 26 or later. Install full Xcode with the macOS 26 SDK, rustup and Python 3. Rust 1.99.1 is pinned. The first build downloads Rust dependencies and about 297 MB of speech assets. The SDK and speech model are verified against pinned SHA-256 digests.
 
-> “Find the cheapest direct flight to Goa on Friday.”<br>
-> “Actually, make it Saturday.”
+~~~sh
+scripts/build-app
+open target/Cueglide.app
+~~~
 
-Cueglide asks before sharing your words and display images with a provider. Subscription mode also asks before each proposed click, shortcut or text entry. [Turn it on, and see what it sends and what it asks first](docs/screen.md).
+Click the logo, allow microphone access and say **“Open Calculator”**. For named controls and text edits, enable **Accessibility** in **System Settings → Privacy & Security**. New installs start in **Local only** unless you already have an OpenAI API key configured. You can open apps, use named controls and dictate on your Mac without a provider account.
 
-The rest of this page describes Cueglide in Local only mode, where everything stays on your Mac.
+## Connect ChatGPT or Claude
+
+For tasks like **“What does this error mean?”** or **“Find the cheapest direct flight to Goa on Friday”**, Cueglide can share your screen with a model. **You can use your existing ChatGPT or Claude subscription without an API key.** Your plan limits and workspace policies apply.
+
+1. In **System Settings → Privacy & Security**, grant Cueglide **Accessibility** and **Screen Recording** access. Reopen Cueglide.
+2. Right-click the logo, click the gear beside **Apps**, choose a provider under **Screen control** and click **Save**.
+3. Follow the sign-in steps for your provider below. Close any private windows on the active display before approving screen sharing.
+
+| Provider | How to start |
+| --- | --- |
+| **ChatGPT via Codex** | Install the Codex CLI, run `codex login` and choose ChatGPT. Check `codex login status`, then speak to Cueglide. Codex selects the model. |
+| **Claude Code via MCP** | Sign in to Claude Code. From a trusted folder, run the command shown after saving. Ask Claude Code to call `cueglide_listen`, approve the tool if prompted and speak to Cueglide within 90 seconds. Keep the terminal open and request a new listener for each task. |
+
+**Auto** uses a waiting Claude Code session first, then an installed Codex CLI, then **Local only**. It never selects API billing or retries a failed request with another provider. The optional **OpenAI API key** mode uses `gpt-6.1-terra` through the separately billed Responses API. See the [provider setup guide](docs/screen.md#choose-a-provider) for commands and key storage.
+
+### While Cueglide works
+
+<p align="center"><img src="docs/working.png" width="340" alt="Cueglide shows the current step, Clicking Compose"></p>
+
+Simple commands run locally first. With screen control enabled, more complex requests or failed commands can use the selected provider. Cueglide asks for sharing permission separately for each provider. **Images can include other windows on the active display.** [See what leaves your Mac](docs/screen.md#what-leaves-your-mac).
+
+- **Review the next action.** With ChatGPT or Claude, Cueglide can plan up to four steps from one image. One confirmation can cover focusing a named empty field and entering the exact text shown. Cueglide verifies the field again after focus moves. Other clicks, shortcuts and risky actions need separate review. Moving the pointer, scrolling and waiting can happen without a prompt.
+- **Change your mind.** Say **“Actually, make it Saturday”** to interrupt the remaining steps or **“Stop”** to end the task. Cueglide looks again when the view changes. Completed actions stay in place.
+- **Stay nearby.** [API mode has different approval rules](docs/screen.md#what-it-asks-first). An approval can cover another action in the same risk category for up to a minute. Avoid tasks you couldn’t undo.
 
 ## Give Cueglide a goal
+
+The examples below use **Local only**.
+
+[Natural commands](docs/understanding.md) · [Point to controls](docs/vision.md) · [Fill browser fields](docs/web.md) · [Planning during speech](docs/streaming.md)
 
 Try **“Open Notes and create a new note with Meeting agenda”**. Cueglide looks for a matching control or menu item, previews the action, waits for a new empty editor and verifies the text it writes. The words after “with” are the content. Cueglide doesn't look up an agenda on your calendar.
 
@@ -128,20 +159,14 @@ Cueglide searches the system, local and user Applications folders, including nes
 
 </details>
 
-## Build on macOS
-
-This development build targets Apple Silicon and macOS 26 or later. Install full Xcode with the macOS 26 SDK, rustup and Python 3. Rust 1.99.1 is pinned. The first build downloads Rust dependencies and about 297 MB of speech assets. The SDK and speech model are verified against pinned SHA-256 digests.
-
-~~~sh
-scripts/build-app
-open target/Cueglide.app
-~~~
-
-## Local processing
+## Processing and privacy
 
 [Rune](https://github.com/anomalyco/rune) draws the floating control. A Swift helper streams audio through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Command audio passes through a high-pass filter for rumble and a soft gate for quiet background noise. Other voices can still be recognized. Only a completed phrase can trigger a task. The language model can propose a supported action, and the native helper resolves the target.
 
-In Local only mode, speech and screen processing stay on this Mac and only an explicit visual lookup can capture the current window. [Screen control](docs/screen.md) sends your words and pictures of the display to your selected provider while a task runs. Cueglide saves no screen images, audio recordings or automatic transcript history. Workflows you explicitly save persist on this Mac. Native text edits use Accessibility directly. A successful turn can keep a helper idle for up to one minute with the microphone off. Follow-ups use a field and window reference, a range, a character count, a digest of the verified text and the last rewrite instruction. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
+- **Local only** keeps speech, planning and visual lookup on your Mac. Only an explicit visual lookup captures the active window. Selecting this mode clears saved screen sharing approvals.
+- **Screen control** can send your transcribed request, display images, active app name, local time, pointer position and short failure notes to the selected provider. Audio stays on your Mac. The connected client may retain transcripts and images.
+- **Local storage** includes workflows you save. Cueglide keeps no audio recordings, screen images or automatic transcript files. For follow-ups, a helper can stay idle for up to a minute with the microphone off. It keeps a field and window reference, range, character count, text digest and last rewrite instruction.
+- **Text edits** use Accessibility directly. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
 
 ## Check the build
 
@@ -151,23 +176,24 @@ scripts/build-app
 CUEGLIDE_TEST_HELPER=target/Cueglide.app/Contents/MacOS/cueglide-helper scripts/test-voice
 ~~~
 
-The checks cover Rust formatting, tests, Clippy, native command routing, selection checks, app discovery, audio conversion and signing. The native task tests use a simulated app to check delayed controls, changed selections, ambiguous labels, checkbox state and unverified clicks. The voice tests synthesize English speech to files and replay it without a microphone or external app actions. Screen control is tested with a pretend desktop, a scripted model and a local server, without contacting OpenAI. The voice tests include a hands-free session with a spoken interruption, a two-step request and confirmation, a command mixed with hum and hiss, noise alone, a draft correction, a change of app and a [chart edit](docs/studio.md).
+These checks run without a provider account.
+
+- `scripts/check` covers Rust formatting, tests, Clippy, native command routing, selections, app discovery and audio conversion. A simulated app tests delayed controls, changed selections, ambiguous labels, checkbox state and unverified clicks. Screen tests use a simulated desktop, a scripted model and a local server, including a Claude MCP exchange.
+- `scripts/build-app` packages the app and checks its signature.
+- `scripts/test-voice` replays synthesized English speech without a microphone or external app actions. It covers hands-free interruption, two-step commands, confirmation, background noise, draft correction, app switching and a [chart edit](docs/studio.md).
 
 ### Live checks on a development Mac
 
 Build the app first and allow Accessibility. These opt-in tests bring temporary test windows to the front. Leave them focused until they close. They use generated input and programmatic approvals, so timings exclude listening and human review.
 
-~~~sh
-scripts/test-desktop
-scripts/test-desktop --model
-scripts/test-desktop --phrasing
-scripts/test-desktop --preview
-scripts/test-desktop --vision
-scripts/test-desktop --typing
-scripts/test-desktop --screen
-~~~
-
-The first run switches between two temporary apps, scrolls, changes a checkbox and fills Search. It feeds synthesized speech through the packaged recognizer and replaces a button during review. It checks for fresh approval, one created card and the exact dictated text. The model run requires Apple Intelligence and checks the live planner and both rewrite follow-ups. Results can vary with model and OS versions. The phrasing run verifies common paraphrases, guidance and a follow-up. The preview run times the first model proposal with and without a stable partial transcript. The vision run checks exact recognition and coordinate mapping on a generated image, then tries the temporary test window only if Screen Recording access is already available. The typing run measures verified native field edits at 15 and 60 seconds. The optional screen run exercises the API-key mode and [sends pictures of your display](docs/screen.md) to OpenAI. The separate subscription probes use generated cards only.
+| Command | What it checks |
+| --- | --- |
+| `scripts/test-desktop` | Switches apps, scrolls, changes a checkbox and fills Search. Replaces a button during review and checks for fresh approval, one card and the exact dictated text. |
+| `scripts/test-desktop --model` | Tests the live planner and both rewrite follow-ups. Requires Apple Intelligence. Results vary with model and OS versions. |
+| `scripts/test-desktop --phrasing` | Checks common paraphrases, guidance and a follow-up. |
+| `scripts/test-desktop --preview` | Times the first model proposal with and without a stable partial transcript. |
+| `scripts/test-desktop --vision` | Checks text recognition and coordinates on a generated image. Tries a temporary window only if Screen Recording access is already available. |
+| `scripts/test-desktop --typing` | Measures verified native field edits at 15 and 60 seconds. |
 
 The browser test uses Node.js and Playwright Core only to host and inspect a local page in an isolated offline Chromium window. The built Cueglide helper sends the characters. The timed run measures accepted characters in the first 15 seconds and verifies the full passage.
 
@@ -178,3 +204,23 @@ scripts/test-browser --timed
 ~~~
 
 For a manual test, open a disposable document. Select a sentence, say “make this shorter” and review the proposal. Change the selection before confirming and verify that the original text stays intact. Repeat without changing the selection and verify the replacement.
+
+### Optional provider tests
+
+After `scripts/check`, choose a probe below. Both count toward your plan limits and use a generated card. They check a proposed action and a follow-up without capturing your display or controlling your Mac.
+
+- **ChatGPT** — Run `target/debug/cueglide-helper --test-subscription chatgpt` after signing in to Codex.
+- **Claude** — Run `target/debug/cueglide-helper --claude` and ask Claude Code to call `cueglide_listen`. In a second terminal, run `target/debug/cueglide-helper --test-subscription claude`.
+
+**Live display test with an API key.** `scripts/test-desktop --screen` automatically approves screen sharing, sends display images to OpenAI and controls a temporary window. Run it only on a display safe to share. API charges apply.
+
+### Screen task timings
+
+[PR #17](https://github.com/Taskmaster-1/cueglide/pull/17) compared the same task in a temporary Mac app before and after Cueglide began grouping steps. Both providers checked Spelling, filled Search, created exactly one card and changed the day to Friday when interrupted.
+
+| Provider | Before grouping steps | After grouping steps | Action confirmations |
+| --- | ---: | ---: | ---: |
+| ChatGPT via Codex | 24.2 s | 14.9 s | 5 → 4 |
+| Claude Code via MCP | 17.8 s | 9.9 s | 6 → 4 |
+
+These are single successful runs for each version and provider. The test used the app’s own rendered image, scripted corrections and automated confirmations, with Claude already listening. Timings exclude full display capture, speech recognition and human review. Model, network and app response times vary.
