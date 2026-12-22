@@ -12,6 +12,7 @@ struct ScreenReply {
 
 @MainActor
 protocol ScreenModel: AnyObject {
+  var reviewsActions: Bool { get }
   func warm()
   // Takes only what is new since the last turn.
   func respond(_ input: [[String: Any]]) async throws -> ScreenReply
@@ -25,6 +26,7 @@ struct ConversationLost: Error {}
 // picture. Nothing is stored on the server once the connection closes.
 @MainActor
 final class ModelSocket: ScreenModel {
+  let reviewsActions = false
   static let model = "gpt-6.1-terra"
   nonisolated static let address = URL(string: "wss://api.openai.com/v1/responses")!
 

@@ -72,6 +72,7 @@ private final class PretendDesktop: ScreenDesktop {
 
 @MainActor
 private final class PretendModel: ScreenModel {
+  var reviewsActions = false
   var turns: [() throws -> ScreenReply] = []
   var inputs: [[[String: Any]]] = []
   var closed = 0
@@ -136,6 +137,56 @@ private func expect(
 
 @MainActor
 enum ScreenTests {
+  // Explicit opt-in only. No display capture, microphone, or desktop actions.
+  static func probe(_ provider: ScreenProvider) async throws {
+    let model = try SubscriptionModel(provider)
+    let image = NSImage(size: NSSize(width: 400, height: 150), flipped: false) { rect in
+      NSColor.white.setFill()
+      rect.fill()
+      ("LIME 472" as NSString).draw(
+        at: NSPoint(x: 35, y: 40),
+        withAttributes: [
+          .font: NSFont.systemFont(ofSize: 62), .foregroundColor: NSColor.black,
+        ])
+      return true
+    }
+    guard let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+      throw TaskFailure("Couldn’t render the test card.")
+    }
+    let url = "data:image/jpeg;base64," + (try Pixels.jpeg(bitmap)).base64EncodedString()
+    let first = try await model.respond([
+      [
+        "role": "user",
+        "content": [
+          [
+            "type": "input_text",
+            "text":
+              "Test only. Read the card. Propose a type action with only the exact text on the card. No input will be posted.",
+          ],
+          ["type": "input_image", "image_url": url],
+        ],
+      ]
+    ])
+    guard case .computer(_, let actions, _)? = first.calls.first,
+      actions == [.type("LIME 472")]
+    else { throw TaskFailure("Unexpected response to card.") }
+    let second = try await model.respond([
+      [
+        "role": "user",
+        "content": [
+          [
+            "type": "input_text",
+            "text": "Simulation complete. Finish with the same card text as your entire answer.",
+          ]
+        ],
+      ]
+    ])
+    guard second.calls.isEmpty, second.text == "LIME 472" else {
+      throw TaskFailure("Unexpected follow-up.")
+    }
+    print("Passed synthetic image, action and follow-up for " + provider.title)
+  }
+
   static func run() async throws {
     actions()
     try chords()
@@ -149,6 +200,7 @@ enum ScreenTests {
     try await recovery()
     try await listening()
     routing()
+    try await subscriptions()
     try await connection()
   }
 
@@ -767,6 +819,56 @@ enum ScreenTests {
     expect(await s.ears.opening(after: "") == nil)
   }
 
+  private static func subscriptions() async throws {
+    expect(ClaudeBridge.subscription(["loggedIn": true, "authMethod": "claude.ai"]))
+    expect(!ClaudeBridge.subscription(["loggedIn": true, "authMethod": "apiKey"]))
+    expect(!ClaudeBridge.subscription(["loggedIn": false, "authMethod": "claude.ai"]))
+    for mode in [ScreenProvider.local, .chatgpt, .claude, .api] {
+      expect(ScreenProvider.resolve(mode, listening: true, installed: true) == mode)
+    }
+    expect(ScreenProvider.resolve(.auto, listening: true, installed: true) == .claude)
+    expect(ScreenProvider.resolve(.auto, listening: false, installed: true) == .chatgpt)
+    expect(ScreenProvider.resolve(.auto, listening: false, installed: false) == .local)
+    expect(ScreenProvider.chatgpt.consent != ScreenProvider.api.consent)
+    expect(ScreenProvider.chatgpt.consent != ScreenProvider.claude.consent)
+    let isolated = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: isolated) }
+    let control = ScreenControl(provider: .chatgpt, consent: isolated.appending(path: "allow"))
+    expect(!control.isOn)
+    do { _ = try await control.agent(); expect(false) } catch is TaskFailure {}
+    try await control.agree { text in expect(text.contains("ChatGPT")) }
+    expect(control.isOn && !control.trustsDirectCommands)
+    let (text, image) = SubscriptionModel.unpack([
+      ["role": "user", "content": [["text": "Search"], ["image_url": "first"]]],
+      ["output": ["image_url": "current"]],
+      ["role": "user", "content": [["text": "Actually stop"]]],
+    ])
+    expect(text.contains("Search") && text.hasSuffix("Actually stop") && image == "current")
+    func parse(_ name: String, _ text: String = "", _ x: Int = 10) throws -> ScreenReply {
+      try SubscriptionModel.decode(
+        JSONEncoder().encode(
+          SubscriptionModel.Proposal(action: name, text: text, x: x, y: 20, dy: 0)))
+    }
+    for invalid in [("exec", "", 0), ("type", "a\nb", 0), ("click", "", -1), ("finish", "", 0)] {
+      do { _ = try parse(invalid.0, invalid.1, invalid.2); expect(false) } catch is TaskFailure {}
+    }
+    expect(try parse("finish", "Done").text == "Done")
+    let denied = Stage()
+    denied.model.reviewsActions = true
+    denied.answers = ["reply\tno"]
+    denied.plan({ try parse("type", "Draft") })
+    do { _ = try await denied.run(); expect(false) } catch let stop as TaskFailure {
+      expect(stop.isCancelled)
+    }
+    expect(denied.desktop.log.isEmpty && denied.reviews.first?.contains("Draft") == true)
+    let approved = Stage()
+    approved.model.reviewsActions = true
+    approved.answers = ["confirm"]
+    approved.plan({ try parse("click") }, { words("Done") })
+    _ = try await approved.run()
+    expect(approved.desktop.log == ["click 10,20"] && approved.reviews.count == 1)
+  }
+
   private static func routing() {
     for text in [
       "scroll down", "click Save", "type hello there", "make this shorter", "where is Search",
@@ -818,7 +920,7 @@ enum ScreenTests {
     let agent = ScreenAgent(
       desktop: desktop, model: model, ears: Computer.ears, emit: { emit($0, $1) })
     await Computer.run(
-      session: true, control: ScreenControl(hasKey: true, consent: consent, agent: agent))
+      session: true, control: ScreenControl(provider: .api, consent: consent, agent: agent))
   }
 
   // MARK: The connection, against a small server in this process

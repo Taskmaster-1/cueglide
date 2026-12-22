@@ -312,7 +312,7 @@ enum Computer {
       do {
         answer = try await handle(
           line, front: front, last: &last, preview: preview, pointed: &pointed,
-          control: control?.hasKey == true ? control : nil)
+          control: control?.available == true ? control : nil)
         if let answer { emit("answer", answer) } else { emit("done") }
       } catch let e as TaskFailure {
         emit("error", e.message)
@@ -375,7 +375,7 @@ enum Computer {
       do {
         last = try await turn(
           text, front: front, last: last, preview: preview, pointed: &pointed,
-          trusting: control?.isOn == true)
+          trusting: control?.trustsDirectCommands == true)
         return nil
       } catch {
         let failure = error as? TaskFailure
@@ -393,6 +393,7 @@ enum Computer {
       emit("screen")
     }
     emit("step", "Looking at your screen")
+    defer { control.finishRequest() }
     return try await control.agent().run(text, note: note)
   }
 

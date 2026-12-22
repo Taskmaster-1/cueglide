@@ -1,37 +1,51 @@
 import Foundation
 import Security
 
-// Screen control needs two things from the user: their own OpenAI key, and
-// their word that pictures of the screen may go there. Without both, every
-// request stays on this Mac.
+// The provider is fixed for a session. Changing providers requires fresh consent.
 @MainActor
 final class ScreenControl {
-  nonisolated static let consentFile = URL.applicationSupportDirectory
-    .appending(path: "Cueglide/Screen control allowed")
-
-  let hasKey: Bool
+  private let provider: ScreenProvider
+  var available: Bool { provider != .local }
+  var trustsDirectCommands: Bool { provider == .api && isOn }
   private let consent: URL
   private var key: Task<String?, Never>?
   private var current: ScreenAgent?
+  private var paired = false
 
-  init(
-    hasKey: Bool = ModelKey.isSaved, consent: URL = ScreenControl.consentFile,
-    agent: ScreenAgent? = nil
-  ) {
-    self.hasKey = hasKey
-    self.consent = consent
+  init(provider: ScreenProvider = .active, consent: URL? = nil, agent: ScreenAgent? = nil) {
+    self.provider = provider
+    self.consent = consent ?? provider.consent
     current = agent
   }
 
-  var isOn: Bool { hasKey && FileManager.default.fileExists(atPath: consent.path) }
+  var isOn: Bool {
+    if provider == .claude { return paired }
+    return available && FileManager.default.fileExists(atPath: consent.path)
+  }
 
   func agree(_ review: Review) async throws {
+    let destination: String
+    switch provider {
+    case .chatgpt:
+      destination = "OpenAI through your signed-in Codex client. ChatGPT usage limits apply."
+    case .claude:
+      guard ClaudeBridge.listening else {
+        throw TaskFailure("Ask Claude Code to call cueglide_listen, then try again.")
+      }
+      destination =
+        "the waiting Claude Code session. Only confirm if you started it. Its transcript settings apply."
+    case .api: destination = "OpenAI under your API key. API charges apply."
+    default: throw TaskFailure("Screen control is off.")
+    }
     try await review(
       """
       Let Cueglide see and use your screen for requests like this?
-      While it works, your words and pictures of your screen go to OpenAI under your API key. \
-      Password managers are left out. Say “stop” at any time.
+      Your words and display images go to \(destination) Say “stop” at any time.
       """)
+    if provider == .claude {
+      paired = true
+      return
+    }
     let folder = consent.deletingLastPathComponent()
     do {
       try FileManager.default.createDirectory(
@@ -41,16 +55,31 @@ final class ScreenControl {
   }
 
   static func forget() -> Bool {
-    let files = FileManager.default
-    if files.fileExists(atPath: consentFile.path) { try? files.removeItem(at: consentFile) }
-    return ModelKey.forget() && !files.fileExists(atPath: consentFile.path)
+    do { try ScreenProvider.local.save() } catch { return false }
+    return ModelKey.forget()
   }
 
   // Connecting takes a moment, so it starts while the user is still speaking.
   func warm() { Task { try? await agent().warm() } }
 
+  func finishRequest() {
+    // A future MCP listener might belong to a different Claude Code session.
+    if provider == .claude {
+      paired = false
+      current = nil
+    }
+  }
+
   func agent() async throws -> ScreenAgent {
+    guard isOn else { throw TaskFailure("Screen control needs consent.") }
     if let current { return current }
+    if provider == .chatgpt || provider == .claude {
+      let agent = ScreenAgent(
+        desktop: MacDesktop(), model: try SubscriptionModel(provider),
+        ears: Computer.ears, emit: { emit($0, $1) })
+      current = agent
+      return agent
+    }
     // macOS may ask the user to unlock the key. Don't hold up other commands.
     let loading = key ?? Task.detached { ModelKey.load() }
     key = loading
@@ -128,6 +157,10 @@ enum ModelKey {
     }
     guard save(key) else {
       print("Couldn’t save the key to your keychain.")
+      return false
+    }
+    do { try ScreenProvider.api.save() } catch {
+      print("Saved the key. Select OpenAI API key in Cueglide.")
       return false
     }
     print("Saved to your keychain. Cueglide uses it from your next request.")

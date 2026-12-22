@@ -226,7 +226,11 @@ def test_preview():
 
 def test_screen():
     """Let the real model use the test window. Sends pictures of the screen to OpenAI."""
-    consent = Path.home() / "Library/Application Support/Cueglide/Screen control allowed"
+    config = Path.home() / "Library/Application Support/Cueglide"
+    choice = config / "Screen provider"
+    if choice.exists() and choice.read_text() != "api":
+        raise RuntimeError("Select OpenAI API key first. For subscriptions use --test-subscription.")
+    consent = config / "Screen control allowed"
     agreed = consent.exists()
     with window() as (name, fixture), subprocess.Popen(
             [binary, "--session"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:

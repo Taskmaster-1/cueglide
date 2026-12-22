@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Local Claude MCP protocol test. Never calls a model or captures a display."""
+from pathlib import Path
+import json
+import os
+import select
+import subprocess
+import tempfile
+import time
+
+os.chdir(Path(__file__).resolve().parents[1])
+binary = os.environ.get("CUEGLIDE_TEST_HELPER", "target/debug/cueglide-helper")
+with tempfile.TemporaryDirectory(prefix="cue-provider-") as tmp:
+    env = dict(os.environ, CUEGLIDE_TEST_MCP_DIR=tmp, OPENAI_API_KEY="")
+    with subprocess.Popen([binary, "--claude-mcp"], text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, env=env) as server:
+        def send(i, method, **params):
+            print(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)),
+                  file=server.stdin, flush=True)
+
+        def result(i):
+            assert select.select([server.stdout], [], [], 12)[0], "Timed out waiting for MCP"
+            response = json.loads(server.stdout.readline())
+            assert response["id"] == i, response
+            return response["result"]
+
+        send(1, "initialize", protocolVersion="2025-06-18")
+        assert "tools" in result(1)["capabilities"]
+        send(2, "tools/list")
+        assert [t["name"] for t in result(2)["tools"]] == ["cueglide_listen", "cueglide_step"]
+        send(3, "tools/call", name="cueglide_step", arguments={})
+        assert result(3)["isError"]
+        send(4, "tools/call", name="cueglide_listen", arguments={})
+        for _ in range(200):
+            if (Path(tmp)/"cueglide-mcp.sock").exists():
+                break
+            time.sleep(.01)
+        with subprocess.Popen([binary, "--test-subscription", "claude"], env=env) as test:
+            assert result(4)["content"][1]["mimeType"] == "image/jpeg"
+            args = dict(action="type", x=0, y=0, dy=0, text="LIME 472")
+            send(5, "tools/call", name="cueglide_step", arguments=args)
+            assert "Simulation complete" in result(5)["content"][0]["text"]
+            send(6, "tools/call", name="cueglide_step", arguments=dict(args, action="finish"))
+            assert "Finished" in result(6)["content"][0]["text"]
+            assert test.wait(timeout=10) == 0
+        assert not (Path(tmp)/"cueglide-mcp.sock").exists()

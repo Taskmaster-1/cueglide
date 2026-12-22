@@ -143,6 +143,13 @@ struct Voice {
       return
     }
     #if COMPUTER_TESTS
+      if mode == "--test-subscription", args.count == 3,
+        let provider = ScreenProvider(rawValue: args[2]) {
+        do { try await ScreenTests.probe(provider) }
+        catch let failure as TaskFailure { print(failure.message); exit(1) }
+        catch { print("Provider test failed."); exit(1) }
+        return
+      }
       if mode == "--session-rehearsal" {
         await ScreenTests.rehearse()
         return
@@ -152,6 +159,9 @@ struct Voice {
       await Applications.run()
       return
     }
+    if mode == "--providers" { ScreenProvider.settings(); return }
+    if mode == "--claude-mcp" { ClaudeBridge.serve(); return }
+    if mode == "--claude" { exit(ClaudeBridge.launch()) }
     if mode == "--key" { exit(ModelKey.ask() ? 0 : 1) }
     if mode == "--forget-key" {
       let gone = ScreenControl.forget()
