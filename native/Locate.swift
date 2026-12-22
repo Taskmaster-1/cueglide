@@ -4,7 +4,8 @@ import ScreenCaptureKit
 
 extension FocusedWindow {
   // An outline never takes the keyboard, moves the pointer, or clicks.
-  private func highlight(_ rect: CGRect, in frame: CGRect) async throws {
+  private func highlight(_ rect: CGRect, in frame: CGRect, target: AXUIElement? = nil) async throws
+  {
     try checkFocus()
     guard let window, access.frame(window) == frame, let primary = NSScreen.screens.first else {
       throw TaskFailure("The window moved. Try again.")
@@ -40,6 +41,7 @@ extension FocusedWindow {
       try await Task.sleep(for: .milliseconds(100))
       try checkFocus()
       guard access.frame(window) == frame else { throw TaskFailure("The window moved.") }
+      if let target, access.frame(target) != rect { throw TaskFailure("The control moved.") }
     }
   }
 
@@ -58,7 +60,9 @@ extension FocusedWindow {
 
   // Only an explicit visual request plus a separate approval reaches this
   // path. No desktop-wide capture, saved images or recognized text in prompts.
-  private func visualMatch(_ query: String, frame: CGRect, review: Review) async throws -> CGRect {
+  private func visualMatch(_ query: String, frame: CGRect, pointer: CGPoint?, review: Review)
+    async throws -> CGRect
+  {
     try verifyWindow(frame)
     guard CGPreflightScreenCaptureAccess() else {
       throw TaskFailure(
@@ -93,26 +97,38 @@ extension FocusedWindow {
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
     try verifyWindow(frame)
-    guard let rect = try WindowText.locate(query, in: image, frame: frame) else {
+    guard let rect = try WindowText.locate(query, in: image, frame: frame, pointer: pointer) else {
       throw TaskFailure("Couldn’t find one clear match for “\(query)”.")
     }
     return rect
+  }
+
+  func pointTarget(_ query: String, pointer: CGPoint?) throws -> (Control, CGRect) {
+    let items = try controls(menu: false)
+    let index = try? LabelQuery.resolve(
+      query, labels: items.map(\.label), roles: items.map(\.role), pointer: pointer, guidance: true
+    ) { access.frame(items[$0].node) }
+    guard let index, let bounds = access.frame(items[index].node) else {
+      throw TaskFailure("No unique control. Try “look on screen for \(query)”.")
+    }
+    return (items[index], bounds)
   }
 
   func locate(_ request: Request, review: Review) async throws {
     guard let window, let frame = access.frame(window), request.value.count <= 100,
       !request.value.isEmpty
     else { throw TaskFailure("Name a short label in the active window.") }
-    let rect: CGRect
+    // Save the pointer before the user moves it to approve a visual lookup.
+    let location = CGEvent(source: nil)?.location
+    let pointer = location.flatMap { frame.contains($0) ? $0 : nil }
     if request.intent == .visualLookup {
-      rect = try await visualMatch(request.value, frame: frame, review: review)
+      let rect = try await visualMatch(
+        request.value, frame: frame, pointer: pointer, review: review)
+      try verifyWindow(frame)
+      try await highlight(rect, in: frame)
     } else {
-      let hits = try controls(menu: false).filter { Self.matches(request.value, $0.label) }
-      guard hits.count == 1, let target = hits.first, let bounds = access.frame(target.node) else {
-        throw TaskFailure("No unique control. Try “look on screen for \(request.value)”.")
-      }
-      rect = bounds
+      let (target, bounds) = try pointTarget(request.value, pointer: pointer)
+      try await highlight(bounds, in: frame, target: target.node)
     }
-    try await highlight(rect, in: frame)
   }
 }
