@@ -829,6 +829,10 @@ mod tests {
 
         // Speech that began in time counts, even if it ends late.
         s.control_event(Event::Answer("Sent.".into()));
+        // A hint added below it leaves the microphone alone.
+        s.levels[0] = 9;
+        s.control_event(Event::Answer("Sent.\nSound is playing.".into()));
+        assert_eq!(s.levels[0], 9);
         s.speech(Event::Onset);
         s.agent.until = Some(Instant::now() - Duration::from_secs(1));
         s.speech(Event::Final("And archive it".into()));

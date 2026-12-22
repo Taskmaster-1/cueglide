@@ -4,8 +4,11 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+// It takes a millisecond or two. A test on a busy machine can wait longer.
+const RELEASE: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 100 });
 
 #[derive(Deserialize, Debug)]
 pub struct Application {
@@ -112,7 +115,8 @@ impl Drop for Helper {
     fn drop(&mut self) {
         if self.lets_go {
             drop(self.child.stdin.take());
-            for _ in 0..50 {
+            let end = Instant::now() + RELEASE;
+            while Instant::now() < end {
                 if matches!(self.child.try_wait(), Ok(Some(_))) {
                     return;
                 }
