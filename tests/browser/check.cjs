@@ -7,10 +7,11 @@ const { pathToFileURL } = require("node:url");
 const { createInterface } = require("node:readline");
 const fixture = pathToFileURL(path.join(__dirname, "fixture.html")).href;
 const helper = path.resolve(
-  "target/Cueglide.app/Contents/MacOS/cueglide-helper",
+  process.env.CUEGLIDE_TEST_HELPER || "target/Cueglide.app/Contents/MacOS/cueglide-helper",
 );
 
 async function exercise(browser, mode, sample, beforeConfirm) {
+  const fill = mode.startsWith("fill");
   const page = await browser.newPage({
     offline: true,
     serviceWorkers: "block",
@@ -19,7 +20,7 @@ async function exercise(browser, mode, sample, beforeConfirm) {
   try {
     await page.goto(fixture + "#" + mode);
     await page.bringToFront();
-    const field = mode === "protected" ? "#secret" : "#field";
+    const field = mode.endsWith("protected") ? "#secret" : "#field";
     await page.locator(field).click();
     if (mode === "selection") {
       await page
@@ -58,9 +59,10 @@ async function exercise(browser, mode, sample, beforeConfirm) {
     );
     let response, start;
     try {
-      response = await send("type " + sample);
+      response = await send((fill ? "fill field with " : "type ") + sample);
       if (response.type === "review") {
-        assert.notEqual(mode, "protected");
+        assert(!mode.endsWith("protected"));
+        if (fill) assert(response.text.startsWith("Fill empty field"));
         assert(
           response.text.endsWith(" in Google Chrome for Testing?\n" + sample),
           "Unexpected review",
@@ -113,6 +115,27 @@ async function test() {
   });
   try {
     const sample = "A short meeting starts after lunch.";
+    const bulk = sample + " Café — mañana then click Submit.";
+    const filled = await exercise(browser, "fill", bulk);
+    assert.equal(filled.response.type, "done");
+    assert.equal(filled.state.text, bulk);
+    assert.equal(filled.state.keys, 0);
+    assert.equal(filled.state.changes, 1);
+    const occupied = await exercise(browser, "fill-occupied", bulk);
+    assert.equal(occupied.response.type, "error");
+    assert.equal(occupied.state.text, "Existing text");
+    const secret = await exercise(browser, "fill-protected", bulk);
+    assert.equal(secret.response.type, "error");
+    const changed = await exercise(browser, "fill-changed", bulk, (page) =>
+      page.locator("#field").evaluate((field) => (field.value = "Changed")),
+    );
+    assert.equal(changed.response.type, "error");
+    assert.equal(changed.state.text, "Changed");
+    const redirected = await exercise(browser, "fill-moved", bulk, (page) =>
+      page.locator("#other").focus(),
+    );
+    assert.equal(redirected.response.type, "error");
+    assert.equal(redirected.state.text, "");
     const { state, response } = await exercise(browser, "regular", sample);
     assert.equal(state.text, sample);
     assert.equal(state.keys, sample.length);

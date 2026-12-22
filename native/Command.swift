@@ -20,6 +20,7 @@ struct Proposal {
 struct Request {
   let intent: Intent
   let value: String
+  var fill = false
   var inferred = false
   // Only user-spoken names can contain positional qualifiers. A label returned
   // by the planner is always literal, even when an app names it “Last Item”.
@@ -112,11 +113,12 @@ struct Request {
       if phrase.lowercased().hasPrefix(prefix) { phrase.removeFirst(prefix.count) }
     }
     // Preserve dictated punctuation and words like “please” in literal insertions.
-    for prefix in ["replace the selection with ", "replace this with ", "type ", "insert "]
+    let fill = "fill field with "
+    for prefix in [fill, "replace the selection with ", "replace this with ", "type ", "insert "]
     where phrase.lowercased().hasPrefix(prefix) {
       let value = String(phrase.dropFirst(prefix.count)).trimmingCharacters(
         in: .whitespacesAndNewlines)
-      return value.isEmpty ? nil : Request(intent: .insert, value: value)
+      return value.isEmpty ? nil : Request(intent: .insert, value: value, fill: prefix == fill)
     }
     phrase = clean(phrase)
     for suffix in [" please", " for me", " instead"] {

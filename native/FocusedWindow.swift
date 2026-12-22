@@ -339,8 +339,13 @@ final class FocusedWindow {
     }
     guard !replacement.isEmpty else { throw TaskFailure("Say what to type.") }
     if web { try WebTyping.validate(replacement) }
+    if request.fill {
+      guard web, original.count == 0, original.range.location == 0, original.range.length == 0,
+        access.canSetValue(original.field)
+      else { throw TaskFailure("Focus an empty web field that allows direct fill.") }
+    }
     let verb =
-      followUp != nil
+      request.fill ? "Fill empty field" : followUp != nil
       ? "Revise last edit"
       : web
         ? (original.text.isEmpty ? "Type" : "Type over selection")
@@ -365,7 +370,9 @@ final class FocusedWindow {
       else { throw TaskFailure("Couldn’t verify the last edit.") }
     }
     try checkFocus()
-    if web {
+    if request.fill {
+      try await fillOnWeb(replacement, field: original.field)
+    } else if web {
       try await typeOnWeb(
         replacement, field: original.field, range: followUp?.range ?? original.range,
         count: original.count)

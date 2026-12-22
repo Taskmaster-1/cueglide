@@ -86,7 +86,9 @@ Each step checks its result before continuing. After a click, Cueglide looks for
 
 If a goal’s control disappears before a click, Cueglide can look again and request fresh approval for its replacement. It stops on ambiguous targets, unexpected app changes or unverified effects. Earlier changes stay in place.
 
-Web text fields use individual printable characters directed to the active app. Cueglide checks the field, caret and readback as it goes. Web edits are single-line. If a page clears the field after each word, rejects a character or moves focus, typing stops. Inspect any partial text before retrying.
+For an empty, editable browser field, say **“Fill field with Friday at four”** for one reviewed write with full readback. This uses macOS Accessibility and sends no individual keystrokes. Some pages require keyboard events or update the field while you work. [Learn when to use direct fill](docs/web.md).
+
+**“Type…”** uses individual printable characters directed to the active app. Cueglide checks the field, caret and readback as it goes. Web edits are single-line. If a page clears the field after each word, rejects a character or moves focus, typing stops. Inspect any partial text before retrying.
 
 <details>
 <summary><strong>Dictate and correct a draft</strong></summary>

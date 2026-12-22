@@ -8,6 +8,7 @@ protocol DesktopAccess {
   var name: String { get }
   var active: Bool { get }
   func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef?
+  func attributes(_ element: AXUIElement, _ keys: [String]) -> [String: CFTypeRef]?
   func branch(_ item: AXUIElement, menu: Bool) -> (String, [AXUIElement])?
   func canEdit(_ field: AXUIElement) -> Bool
   func canSetValue(_ item: AXUIElement) -> Bool
@@ -44,6 +45,27 @@ struct MacAccess: DesktopAccess {
       return nil
     }
     return value
+  }
+
+  // Keep related checks in the same AX request. Optional attributes can be
+  // unsupported, but a timeout must never be treated as a negative answer
+  // to a protection check.
+  func attributes(_ element: AXUIElement, _ keys: [String]) -> [String: CFTypeRef]? {
+    var results: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(element, keys as CFArray, [], &results) == .success,
+      let values = results as? [AnyObject], values.count == keys.count
+    else { return nil }
+    var snapshot: [String: CFTypeRef] = [:]
+    for (key, value) in zip(keys, values) {
+      if value is NSNull { continue }
+      var error = AXError.success
+      if read(value, .axError, into: &error) {
+        guard error == .attributeUnsupported || error == .noValue else { return nil }
+        continue
+      }
+      snapshot[key] = value
+    }
+    return snapshot
   }
 
   // One cross-process request per node in the common case. Values and
@@ -134,6 +156,12 @@ struct MacAccess: DesktopAccess {
 }
 
 extension DesktopAccess {
+  func attributes(_ element: AXUIElement, _ keys: [String]) -> [String: CFTypeRef]? {
+    var snapshot: [String: CFTypeRef] = [:]
+    for key in keys { snapshot[key] = attribute(element, key) }
+    return snapshot
+  }
+
   func readBranch(_ item: AXUIElement, menu: Bool) -> (String, [AXUIElement])? {
     guard let role = attribute(item, kAXRoleAttribute) as? String else { return nil }
     if role == kAXTextFieldRole || role == kAXTextAreaRole { return (role, []) }
