@@ -174,7 +174,7 @@ enum ClaudeBridge {
               throw unavailable
             }
             try pipe.send(args)
-            if args["action"] as? String == "finish" {
+            if SubscriptionModel.finished(args) {
               session = nil
               result = [
                 "content": [

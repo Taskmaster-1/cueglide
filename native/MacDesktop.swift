@@ -273,7 +273,16 @@ final class MacDesktop: ScreenDesktop {
             + (isControl && !isField ? [kAXHelpAttribute] : []))
         if !label.isEmpty, target.label.isEmpty || isControl { target.label = label }
         target.role = role
-        if isControl { break }
+        if isControl {
+          target.element = item
+          if isField, read(item, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
+            read(item, "AXProtectedContent") as? Bool != true,
+            let length = read(item, kAXNumberOfCharactersAttribute) as? Int
+          {
+            target.canFill = length == 0
+          }
+          break
+        }
         hit = element(item, kAXParentAttribute)
       }
     }
@@ -303,6 +312,7 @@ final class MacDesktop: ScreenDesktop {
     focus.hasTerminal = isCodeEditor(app)
     let field = element(system, kAXFocusedUIElementAttribute)
     if let field {
+      focus.element = field
       focus.role = read(field, kAXRoleAttribute) as? String ?? ""
       focus.subrole = read(field, kAXSubroleAttribute) as? String ?? ""
       focus.label = name(field, [kAXTitleAttribute, kAXDescriptionAttribute])
