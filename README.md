@@ -50,6 +50,7 @@ For tasks like **“What does this error mean?”** or **“Find the cheapest di
 Simple commands run locally first. With screen control enabled, more complex requests or failed commands can use the selected provider. Cueglide asks for sharing permission separately for each provider. **Images can include other windows on the active display.** [See what leaves your Mac](docs/screen.md#what-leaves-your-mac).
 
 - **Review the next action.** With ChatGPT or Claude, Cueglide can plan up to four steps from one image. One confirmation can cover focusing a named empty field and entering the exact text shown. Cueglide verifies the field again after focus moves. Other clicks, shortcuts and risky actions need separate review. Moving the pointer, scrolling and waiting can happen without a prompt.
+- **[Draw a sketch](docs/screen.md#draw-or-drag).** Select a pencil on a blank canvas and say **“Make a sketch of the Mona Lisa.”** ChatGPT and Claude can drag the mouse along a continuous path. You approve each stroke separately.
 - **Change your mind.** Say **“Actually, make it Saturday”** to interrupt the remaining steps or **“Stop”** to end the task. Cueglide looks again when the view changes. Completed actions stay in place.
 - **Stay nearby.** [API mode has different approval rules](docs/screen.md#what-it-asks-first). An approval can cover another action in the same risk category for up to a minute. Avoid tasks you couldn’t undo.
 

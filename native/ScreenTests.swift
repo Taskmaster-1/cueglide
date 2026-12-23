@@ -16,6 +16,10 @@ private final class PretendDesktop: ScreenDesktop {
   var target = ScreenTarget(label: "Options", role: "AXButton", app: "Sample")
   var focused = ScreenFocus(app: "Sample", bundle: "com.example.sample", role: "AXTextField")
   var isCovered = false
+  var window: DragWindow? = DragWindow(id: 1, frame: CGRect(x: 0, y: 0, width: 2000, height: 1200))
+  func dragWindow(_ path: [CGPoint], in picture: ScreenPicture) -> DragWindow? {
+    isCovered ? nil : window
+  }
   var shifts = 0
   var log: [String] = []
   var pictures = 0
@@ -203,6 +207,7 @@ enum ScreenTests {
     routing()
     try await subscriptions()
     try await batches()
+    try await strokes()
     try await connection()
   }
 
@@ -371,6 +376,22 @@ enum ScreenTests {
     events = []
     try await hands().click(.right, at: at)
     expect(events.map(\.0) == [.mouseMoved, .rightMouseDown, .rightMouseUp])
+
+    // A path with a corner keeps the button down until the last point.
+    events = []
+    let corner = CGPoint(x: 110, y: 60)
+    let finish = CGPoint(x: 110, y: 140)
+    try await hands().drag([at, corner, finish]) { true }
+    expect(events[0].0 == .mouseMoved && events[1].0 == .leftMouseDown)
+    expect(events.dropFirst(2).dropLast().allSatisfy { $0.0 == .leftMouseDragged })
+    expect(events.contains { $0.1 == corner })
+    expect(events.last?.0 == .leftMouseUp && events.last?.1 == finish)
+    events = []
+    do {
+      try await hands().drag([at, corner]) { events.isEmpty }
+      expect(false)
+    } catch {}
+    expect(events.map(\.0) == [.mouseMoved])
 
     // An interrupted drag lets go where it is, not at the destination.
     events = []
@@ -948,6 +969,77 @@ enum ScreenTests {
     expect(risky.desktop.log.isEmpty && risky.reviews.isEmpty)
   }
 
+  private static func strokes() async throws {
+    typealias Proposal = SubscriptionModel.Proposal
+    func decode(_ path: String, other: Bool = false) throws -> ScreenReply {
+      var steps = [Proposal(action: "drag", text: path, x: 20, y: 30, dy: 0)]
+      if other { steps.append(Proposal(action: "click", text: "", x: 50, y: 20, dy: 0)) }
+      return try SubscriptionModel.decode(JSONEncoder().encode(SubscriptionModel.Plan(steps: steps)))
+    }
+    for invalid in [
+      "", "20,30", "21,31", "3,4,5", "30,", ",10", "-3,45", "8,3.0", "0,65536", "60,40\n4,5",
+      "60,30 bad", "2200,30 20,30", String(repeating: "50,50 ", count: 128),
+    ] {
+      do { _ = try decode(invalid); expect(false, invalid) } catch is TaskFailure {}
+    }
+    do { _ = try decode("55,50", other: true); expect(false) } catch is TaskFailure {}
+    let path = [CGPoint(x: 20, y: 30), CGPoint(x: 80, y: 30), CGPoint(x: 20, y: 30)]
+    let loop = try decode("80,30 20,30")
+    guard case .computer(_, let actions, _)? = loop.calls.first else { expect(false); return }
+    expect(actions == [.drag(path, [])])
+    let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+    let window = DragWindow(id: 1, frame: frame)
+    expect(window.contains(path, excluding: []))
+    expect(!window.contains(path, excluding: [CGRect(x: 41, y: 29, width: 2, height: 2)]))
+    expect(!window.contains(path + [CGPoint(x: 100, y: 50)], excluding: []))
+
+    func drawing() -> Stage {
+      let s = Stage()
+      s.model.reviewsActions = true
+      s.desktop.target = ScreenTarget(label: "Paper", role: "AXGroup", app: "Sample")
+      s.answers = ["confirm"]
+      s.plan({ loop }, { words("Done") })
+      return s
+    }
+    let approved = drawing()
+    _ = try await approved.run()
+    expect(approved.desktop.log == ["drag"] && approved.desktop.pictures == 2)
+    expect(approved.reviews.count == 1 && approved.reviews[0].contains("Drag in Sample through 3"))
+    let denied = drawing()
+    denied.answers = ["reply\tno"]
+    do { _ = try await denied.run(); expect(false) } catch let e as TaskFailure {
+      expect(e.isCancelled)
+    }
+    expect(denied.desktop.log.isEmpty)
+    for issue in [
+      "outside", "private", "secret", "protected target", "risky", "other app", "new window", "changed",
+    ] {
+      let s = drawing()
+      switch issue {
+      case "outside": s.plan({ try decode("1001,50 20,30") })
+      case "private": s.desktop.isCovered = true
+      case "secret": s.desktop.focused.isSecret = true
+      case "protected target": s.desktop.target.isSecret = true
+      case "risky": s.desktop.target.label = "Trash"
+      case "other app": s.desktop.target.app = "Finder"
+      default:
+        var reads = 0
+        s.desktop.asked = { [unowned s] in
+          reads += 1
+          guard reads == 3 else { return }
+          if issue == "new window" {
+            s.desktop.window = DragWindow(id: 2, frame: s.desktop.window!.frame)
+          } else {
+            s.desktop.target.label = "Other"
+          }
+        }
+      }
+      do { _ = try await s.run(); expect(false, issue) } catch is TaskFailure {}
+      expect(s.desktop.log.isEmpty, issue)
+      expect(s.reviews.count == (["new window", "changed"].contains(issue) ? 1 : 0), issue)
+    }
+  }
+
   private static func routing() {
     for text in [
       "scroll down", "click Save", "type hello there", "make this shorter", "where is Search",
@@ -957,6 +1049,7 @@ enum ScreenTests {
       "reply to Sam that I’m late", "help me tidy this up", "open my last email from Sam",
       "scroll down and find the cheapest one", "search for flights to Paris", "what is this error",
       "click it", "do the same here", "look on screen for Total",
+      "make a sketch of the Mona Lisa on this blank canvas", "drag the slider to halfway",
     ] { expect(!Computer.isExact(text), text) }
     expect(Computer.isExact("click it", pointed: true))
     expect(Computer.isExact("do the same here", edited: true))

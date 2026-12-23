@@ -10,6 +10,7 @@ struct ScreenTarget: Equatable {
   // Local Accessibility identities never leave the helper.
   var element: AXUIElement?
   var canFill = false
+  var isSecret = false
 
   var isEditor: Bool { ScreenFocus.editors.contains(role) }
 }
