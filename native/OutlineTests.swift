@@ -618,6 +618,13 @@ enum OutlineTests {
     expect(app.log == ["press Save"])
     copy.about[kAXEnabledAttribute] = kCFBooleanFalse
     expect(try await attempt(.set(1, false)) == "it’s disabled." && app.log.isEmpty)
+    // One that is about to be ready gets a moment.
+    let soon = Task {
+      try await Task.sleep(for: .milliseconds(60))
+      copy.about[kAXEnabledAttribute] = kCFBooleanTrue
+    }
+    expect(try await attempt(.set(1, false)) == "" && app.log == ["press Keep a copy"])
+    try await soon.value
     expect(try await attempt(.press(3), keepGoing: { false }) == "the user took over.")
     app.active = false
     expect(try await attempt(.press(3)).contains("another window") && app.log.isEmpty)

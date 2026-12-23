@@ -22,7 +22,14 @@ struct ControlHands {
     case .fill, .add, .press, .set, .choose: break
     }
     guard let listed = control else { throw TaskFailure("there is no control with that number.") }
-    let control = try check(listed)
+    var control = try check(listed)
+    // A button can take a moment to notice what was just filled in.
+    if !control.isEnabled,
+      try await wait(0.6, for: { reader.control(listed.element)?.isEnabled != false })
+    {
+      control = try check(listed)
+    }
+    guard control.isEnabled else { throw TaskFailure("it’s disabled.") }
     switch step {
     case .fill(_, let text): try await write(text, into: control, replacing: true)
     case .add(_, let text): try await write(text, into: control, replacing: false)
@@ -56,7 +63,6 @@ struct ControlHands {
     guard var now = reader.control(listed.element, onWeb: listed.onWeb), now.kind == listed.kind,
       now.label == listed.label
     else { throw TaskFailure("it’s gone or has changed.") }
-    guard now.isEnabled else { throw TaskFailure("it’s disabled.") }
     guard !now.isSecret else { throw TaskFailure("the user has to fill that in.") }
     now.isVisible = listed.isVisible
     return now
