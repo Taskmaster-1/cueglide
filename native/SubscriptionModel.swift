@@ -12,14 +12,16 @@ private actor ProviderSession {
     codex = client
   }
 
-  func turn(_ provider: ScreenProvider, text: String, image: String?) throws -> Data {
+  func turn(_ provider: ScreenProvider, text: String, image: String?, stopper: Stopper) throws
+    -> Data
+  {
     if provider == .chatgpt {
       if let codex, !codex.process.isRunning {
         self.codex = nil
         throw ConversationLost()
       }
       try prepare()
-      return try codex!.turn(.screen, text, image: image)
+      return try codex!.turn(.screen, text, image: image, stopper: stopper)
     }
     if claude == nil { claude = try ClaudeBridge.connect() }
     let pipe = claude!
@@ -39,15 +41,17 @@ private actor ProviderSession {
 
   // Codex keeps a second conversation for these. Claude Code answers in the
   // one it has, and its next reply waits for the picture if it needs one.
-  func answer(_ provider: ScreenProvider, _ question: String) throws -> String? {
+  func answer(_ provider: ScreenProvider, _ question: String, stopper: Stopper) throws -> String? {
     if provider == .claude {
       let text = "developer: \(Lookup.withoutPicture)\n\(question)"
-      let reply = try SubscriptionModel.decode(turn(provider, text: text, image: nil))
+      let reply = try SubscriptionModel.decode(
+        turn(provider, text: text, image: nil, stopper: stopper))
       return reply.calls.isEmpty ? reply.text : nil
     }
     try prepare()
     guard let codex, codex.canSearch else { return nil }
-    return Lookup.answer(in: String(decoding: try codex.turn(.web, question), as: UTF8.self))
+    let answer = try codex.turn(.web, question, stopper: stopper)
+    return Lookup.answer(in: String(decoding: answer, as: UTF8.self))
   }
 
   // Claude Code is still waiting for the result of its last step.
@@ -63,6 +67,7 @@ final class SubscriptionModel: ScreenModel {
   let reviewsActions: Bool
   private let provider: ScreenProvider
   private var session = ProviderSession()
+  private var stopper = Stopper()
 
   init(_ provider: ScreenProvider, carefully: Bool = false) throws {
     guard [.chatgpt, .claude].contains(provider) else {
@@ -83,8 +88,12 @@ final class SubscriptionModel: ScreenModel {
     guard provider == .claude else { return }
     Task { [session] in await session.finish() }
   }
+  // Claude Code can't be stopped halfway. Its reply is dropped when it comes.
+  func interrupt() { stopper.stop() }
   func answer(_ question: String, about: String) async throws -> String? {
-    try await session.answer(provider, "developer: \(about)\nuser: \(question)")
+    stopper = Stopper()
+    return try await session.answer(
+      provider, "developer: \(about)\nuser: \(question)", stopper: stopper)
   }
 
   nonisolated static let instructions =
@@ -273,7 +282,8 @@ final class SubscriptionModel: ScreenModel {
 
   func respond(_ input: [AgentJSON]) async throws -> ScreenReply {
     let (text, image) = Self.unpack(input)
-    let data = try await session.turn(provider, text: text, image: image)
+    stopper = Stopper()
+    let data = try await session.turn(provider, text: text, image: image, stopper: stopper)
     return try Self.decode(data)
   }
 }

@@ -130,6 +130,12 @@ final class Ears {
     return words.isEmpty && now >= pausedUntil
   }
 
+  // Something new was said and nobody has taken it yet.
+  var hasWords: Bool {
+    drain()
+    return !words.isEmpty
+  }
+
   // Wait out a sentence in progress, then hand over what was said.
   func listen() async throws -> [String] {
     while !quiet, words.isEmpty { try await Task.sleep(for: .milliseconds(20)) }

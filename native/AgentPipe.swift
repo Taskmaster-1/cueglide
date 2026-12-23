@@ -70,6 +70,31 @@ final class AgentPipe {
   }
 }
 
+// Stops one reply that is still being written. The user can speak at any
+// moment, while another thread waits for that reply.
+final class Stopper: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stopped = false
+  private var action: (() -> Void)?
+  var isStopped: Bool { lock.withLock { stopped } }
+
+  func stop() {
+    lock.withLock {
+      stopped = true
+      action?()
+      action = nil
+    }
+  }
+
+  // How to stop it, once there is something to stop.
+  func arm(_ action: @escaping () -> Void) {
+    lock.withLock { if stopped { action() } else { self.action = action } }
+  }
+
+  // Waits for an action that is under way, so nothing else is sent meanwhile.
+  func disarm() { lock.withLock { action = nil } }
+}
+
 // One Codex per helper, with a conversation about the screen and another for
 // web lookups. The installed Codex owns sign-in and token refresh. Only final
 // structured messages can propose native actions.
@@ -223,7 +248,7 @@ final class CodexClient {
     return ConversationLost()
   }
 
-  func turn(_ topic: Topic, _ text: String, image: String? = nil) throws -> Data {
+  func turn(_ topic: Topic, _ text: String, image: String? = nil, stopper: Stopper) throws -> Data {
     pipe.deadline = Date().addingTimeInterval(topic == .web ? 45 : 90)
     guard let thread = threads[topic] else { throw ConversationLost() }
     var inputs: [AgentJSON] = [["type": "text", "text": text]]
@@ -232,6 +257,13 @@ final class CodexClient {
     if topic == .screen { params["outputSchema"] = SubscriptionModel.schema }
     let started = try result(of: send("turn/start", params))?["turn"] as? AgentJSON
     guard let id = started?["id"] as? String else { throw try failure(started) }
+    stopper.arm { [pipe] in
+      // The reply to this is of no interest, so it has no number.
+      try? pipe.send([
+        "id": "stop", "method": "turn/interrupt", "params": ["threadId": thread, "turnId": id],
+      ])
+    }
+    defer { stopper.disarm() }
     var answer: String?
     do {
       while true {
@@ -249,6 +281,9 @@ final class CodexClient {
         case "turn/completed":
           guard let completed = params["turn"] as? AgentJSON, completed["id"] as? String == id
           else { continue }
+          if completed["status"] as? String == "interrupted", stopper.isStopped {
+            throw Interrupted(isRemembered: true)
+          }
           guard completed["status"] as? String == "completed", let answer else {
             throw try failure(completed)
           }

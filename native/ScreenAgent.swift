@@ -162,20 +162,35 @@ final class ScreenAgent {
   private var setting: String { [desktop.setting, note].compactMap { $0 }.joined(separator: " ") }
   private var summary: String { "Steps so far: " + steps.suffix(40).joined(separator: "; ") + "." }
 
+  // Empty if the user said something new before the reply was ready.
   private func respond() async throws -> ScreenReply {
     let input = forgotten ? try await recap() : unsent
     unsent = []
     forgotten = false
     return try await waiting {
-      do { return try await model.respond(input) } catch is ConversationLost {}
-      do { return try await model.respond(try await recap()) } catch is ConversationLost {
-        throw Pause("I lost the connection to OpenAI. Say “continue” to try again.")
+      do {
+        do { return try await model.respond(input) } catch is ConversationLost {}
+        do { return try await model.respond(try await recap()) } catch is ConversationLost {
+          throw Pause("I lost the connection to OpenAI. Say “continue” to try again.")
+        }
+      } catch let stop as Interrupted {
+        forgotten = !stop.isRemembered
+        return ScreenReply()
       }
     }
   }
 
-  // Keeps the panel informed through a long wait.
+  // Keeps the panel informed through a long wait, and ends it when the user
+  // says something, because a reply to the old words is no use then.
   private func waiting<T>(_ work: () async throws -> T) async throws -> T {
+    let listening = Task { [ears, model] in
+      // It must not run once more after this, and take the answer to a question.
+      while !Task.isCancelled {
+        if ears.hasWords { model.interrupt() }
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+    }
+    defer { listening.cancel() }
     let pulse = Task {
       while true {
         try await Task.sleep(for: .seconds(15))
@@ -241,7 +256,7 @@ final class ScreenAgent {
     show("Looking it up")
     let answer = try await waiting { () -> String? in
       do { return try await model.answer(request, about: Lookup.about) } catch let error
-        where error is TaskFailure || error is ConversationLost
+        where error is TaskFailure || error is ConversationLost || error is Interrupted
       { return nil }
     }
     said += try await ears.listen()
@@ -275,8 +290,10 @@ final class ScreenAgent {
       if reply.calls.isEmpty {
         if words.isEmpty { return reply.text.isEmpty ? "Done." : reply.text }
         said += words
-        let picture = try await look()
-        unsent.append(Self.message("user", words.joined(separator: "\n"), picture))
+        // Otherwise the next turn starts with everything that was said.
+        if !forgotten {
+          unsent.append(Self.message("user", words.joined(separator: "\n"), try await look()))
+        }
         continue
       }
       if words.isEmpty, !reply.text.isEmpty { show(reply.text) }

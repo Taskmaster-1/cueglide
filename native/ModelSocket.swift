@@ -19,6 +19,9 @@ protocol ScreenModel: AnyObject {
   // A question about the world, without a picture. Nil if it needs the screen
   // after all, or if this model can't look things up.
   func answer(_ question: String, about: String) async throws -> String?
+  // The user said something new. If the model can stop the reply it is writing,
+  // `respond` and `answer` then throw `Interrupted`.
+  func interrupt()
   // The request is done and needs no further reply.
   func finish()
   func close()
@@ -31,6 +34,11 @@ extension ScreenModel {
 
 // The service holds a conversation only for as long as its connection lives.
 struct ConversationLost: Error {}
+
+struct Interrupted: Error {
+  // The conversation goes on, and it holds what the model was told last.
+  let isRemembered: Bool
+}
 
 // OpenAI's Responses API over one WebSocket. Later turns send just the new
 // picture. Nothing is stored on the server once the connection closes.
@@ -50,6 +58,7 @@ final class ModelSocket: ScreenModel {
   // search the web and never sees a picture.
   private let web: ModelSocket?
   private var asked: [[String: Any]] = []
+  private var stop: (() -> Void)?
 
   init(
     key: String, url: URL = ModelSocket.address, patience: Duration = .seconds(45),
@@ -78,6 +87,11 @@ final class ModelSocket: ScreenModel {
     task?.cancel(with: .goingAway, reason: nil)
     task = nil
     previous = nil
+  }
+
+  func interrupt() {
+    stop?()
+    web?.interrupt()
   }
 
   func answer(_ question: String, about: String) async throws -> String? {
@@ -116,6 +130,13 @@ final class ModelSocket: ScreenModel {
     let body = try JSONSerialization.data(
       withJSONObject: Self.request(input, previous: previous, isWeb: web == nil),
       options: .withoutEscapingSlashes)
+    // This ends the conversation too. Waiting for the rest would take longer.
+    var stopped = false
+    stop = {
+      stopped = true
+      task.cancel(with: .goingAway, reason: nil)
+    }
+    defer { stop = nil }
     // Covers a stalled connection, a stalled upload and a stalled reply alike.
     var late = false
     func timer() -> Task<Void, Error> {
@@ -164,6 +185,7 @@ final class ModelSocket: ScreenModel {
     } catch {
       let status = (task.response as? HTTPURLResponse)?.statusCode
       drop()
+      if stopped { throw Interrupted(isRemembered: false) }
       if late { throw Pause("The model took too long. Say “continue” to try again.") }
       if let status, status != 101 { throw Self.refusal(status) }
       // An idle connection can drop without notice. That is worth one new try.

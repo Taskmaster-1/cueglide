@@ -132,8 +132,18 @@ private final class PretendModel: ScreenModel {
   func finish() { finished += 1 }
   func warm() {}
   func close() { closed += 1 }
+  // Turns that go on until the user says something, and whether the
+  // conversation survives that.
+  var endless: [Int: Bool] = [:]
+  private var stopped = false
+  func interrupt() { stopped = true }
   func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
     inputs.append(input)
+    stopped = false
+    if let isRemembered = endless[inputs.count - 1] {
+      while !stopped { try await Task.sleep(for: .milliseconds(2)) }
+      throw Interrupted(isRemembered: isRemembered)
+    }
     return try turns.removeFirst()()
   }
 
@@ -199,6 +209,16 @@ enum ScreenTests {
       do { return try await model.respond(input) } catch is ConversationLost {
         return try await model.respond(input)
       }
+    }
+    if ProcessInfo.processInfo.environment["CUEGLIDE_TEST_CASE"] == "interrupted" {
+      Task {
+        try? await Task.sleep(for: .milliseconds(150))
+        model.interrupt()
+      }
+      do {
+        _ = try await respond([["role": "user", "content": "Take your time."]])
+        throw TaskFailure("The reply was not interrupted.")
+      } catch let stop as Interrupted where stop.isRemembered {}
     }
     let image = NSImage(size: NSSize(width: 400, height: 150), flipped: false) { rect in
       NSColor.white.setFill()
@@ -272,6 +292,7 @@ enum ScreenTests {
     try await safety()
     try await recovery()
     try await listening()
+    try await interruptions()
     try await controls()
     questions()
     try await lookups()
@@ -1502,6 +1523,28 @@ enum ScreenTests {
     expect(heard.contains("Stopped at line 2 of 2: the user started speaking."), heard)
   }
 
+  // New words end the wait for a reply to the old ones.
+  private static func interruptions() async throws {
+    for isRemembered in [true, false] {
+      let stage = Stage()
+      stage.plan({ words("The blue one is open.") })
+      stage.model.endless[0] = isRemembered
+      let task = Task { try await stage.run("open the red one") }
+      try await Task.sleep(for: .milliseconds(60))
+      // Speech that turns out to be nothing doesn’t.
+      stage.inbox.push("hold")
+      stage.inbox.push("resume")
+      try await Task.sleep(for: .milliseconds(60))
+      expect(stage.model.inputs.count == 1)
+      stage.inbox.push("say\tno, the blue one")
+      expect(try await task.value == "The blue one is open.")
+      let told = stage.model.told(1)
+      expect(stage.model.inputs.count == 2 && told.contains("no, the blue one"), told)
+      expect(told.contains("open the red one") == !isRemembered, told)
+      expect(told.components(separatedBy: "no, the blue one").count == 2, told)
+    }
+  }
+
   // A video that was playing before a step doesn’t hold it up.
   private static func motion(in screen: CGSize) {
     let video = CGRect(x: 100, y: 100, width: 700, height: 400)
@@ -1821,6 +1864,25 @@ enum ScreenTests {
     } catch is ConversationLost {}
     expect(try await socket.respond([]).text == "Done." && plain.connections == 3)
     expect(plain.seen.last?["previous_response_id"] == nil)
+
+    // New words end a reply that is still being written.
+    let endless = try Server { turn, _ in
+      turn == 1 ? [["type": "response.created"]] : [completed("n\(turn)", [message("Done.")])]
+    }
+    let stopping = ModelSocket(key: "test-key", url: await endless.start())
+    let start = ProcessInfo.processInfo.systemUptime
+    Task {
+      try? await Task.sleep(for: .milliseconds(100))
+      stopping.interrupt()
+    }
+    do {
+      _ = try await stopping.respond([])
+      expect(false)
+    } catch let stop as Interrupted { expect(!stop.isRemembered) }
+    expect(ProcessInfo.processInfo.systemUptime - start < 1)
+    stopping.interrupt()
+    expect(try await stopping.respond([]).text == "Done." && endless.connections == 2)
+    expect(endless.seen.last?["previous_response_id"] == nil)
 
     // A question about the world can search, sees no picture and names its sources.
     let cited: [String: Any] = [
