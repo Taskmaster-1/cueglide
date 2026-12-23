@@ -189,16 +189,67 @@ enum Applications {
     }
   }
 
+  // What people call an app when they leave out its maker, year or kind.
+  static func shortNames(_ name: String) -> Set<String> {
+    let extra: Set = ["microsoft", "google", "adobe", "browser", "us"]
+    let known = [
+      "visual studio code": ["vscode", "code"],
+      "system settings": ["settings", "preferences", "systempreferences"],
+    ]
+    let words = Risk.words(name)
+    let short = words.filter { !extra.contains($0) && !$0.allSatisfy(\.isNumber) }
+    return Set(
+      [words.joined(), short.joined()] + (known[words.joined(separator: " ")] ?? [])
+    ).subtracting([""])
+  }
+
   private static func matching(_ value: String, runningOnly: Bool) -> [Target] {
     let normalized = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
     let name = normalized(value)
-    return catalog(runningOnly: runningOnly).filter { app in
+    let apps = catalog(runningOnly: runningOnly)
+    let exact = apps.filter { app in
       ([app.label.name] + app.label.aliases).contains { normalized($0) == name }
     }
+    guard exact.isEmpty else { return exact }
+    // “The Calculator app” or “Word”, as long as only one app fits.
+    var words = Risk.words(value)
+    if ["the", "my"].contains(words.first) { words.removeFirst() }
+    if ["app", "application"].contains(words.last) { words.removeLast() }
+    let short = words.joined()
+    let close = apps.filter { app in
+      ([app.label.name] + app.label.aliases).contains { shortNames($0).contains(short) }
+    }
+    return close.count == 1 ? close : []
   }
 
   static func recognizes(_ name: String) -> Bool {
     !matching(name, runningOnly: false).isEmpty
+  }
+
+  static func running(_ name: String) -> NSRunningApplication? {
+    let matches = matching(name, runningOnly: true)
+    return matches.count == 1 ? matches[0].running : nil
+  }
+
+  // In the default browser, or in the one that was named.
+  static func open(_ page: URL, in browser: String? = nil) async throws {
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = true
+    let app: NSRunningApplication
+    do {
+      if let browser {
+        let matches = matching(browser, runningOnly: false)
+        guard matches.count == 1 else { throw TaskFailure("Several apps match that name.") }
+        app = try await NSWorkspace.shared.open(
+          [page], withApplicationAt: matches[0].url, configuration: config)
+      } else {
+        app = try await NSWorkspace.shared.open(page, configuration: config)
+      }
+    } catch let failure as TaskFailure { throw failure } catch {
+      throw TaskFailure("Couldn’t open that page.")
+    }
+    // What comes next is meant for the page. A slow launch is not a failure.
+    try? await observe("", timeout: 2) { app.isActive ? () : nil }
   }
 
   static func command(_ request: Request, review: Review) async throws -> NSRunningApplication {

@@ -143,8 +143,7 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     }
   }
 
-  func settle(_ pace: ScreenPace) async throws {
-    let start = ProcessInfo.processInfo.systemUptime
+  func settle(_ pace: ScreenPace, since start: TimeInterval) async throws {
     while true {
       let changed = try lock.withLock {
         if let failure { throw failure }

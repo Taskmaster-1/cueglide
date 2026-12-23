@@ -43,7 +43,7 @@ private final class PretendDesktop: ScreenDesktop {
       jpeg: Data("picture \(pictures)".utf8), size: CGSize(width: 1000, height: 600),
       display: CGRect(x: 0, y: 0, width: 2000, height: 1200))
   }
-  func settle(_ pace: ScreenPace) async throws {}
+  func settle(_ pace: ScreenPace, since: TimeInterval) async throws {}
   func shifted(_ pixel: CGPoint) -> Bool {
     shifts -= 1
     return shifts >= 0
@@ -1161,9 +1161,14 @@ enum ScreenTests {
     let desktop = PretendDesktop()
     desktop.pace = .milliseconds(120)
     let model = PretendModel()
+    // Pages are only written down, never opened.
+    var opened: [String] = []
+    Instant.act = { step, _, _ in opened.append(step.label) }
     func answer() -> ScreenReply {
       let heard = model.told(model.inputs.count - 1)
       switch true {
+      case heard.contains("Steps already taken for this request: Opening YouTube. Do the rest."):
+        return words("\(opened.count) pages open.")
       case heard.hasSuffix("make it Friday"):
         desktop.target = ScreenTarget(label: "Send", role: "AXButton", app: "Calendar")
         return steps(button)

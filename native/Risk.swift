@@ -177,6 +177,7 @@ enum Risk: CaseIterable {
 
   static func isTerminal(_ bundle: String) -> Bool { matches(bundle, terminals) }
   static func isCodeEditor(_ bundle: String) -> Bool { matches(bundle, codeEditors) }
+  static func isBrowser(_ bundle: String) -> Bool { matches(bundle, browsers) }
 
   // Web apps where Return starts a new line or moves to the next cell.
   private static let documents = [

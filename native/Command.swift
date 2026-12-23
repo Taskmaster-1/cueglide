@@ -363,17 +363,93 @@ enum Computer {
     }
   }
 
+  // The steps that need no model, one after the other. Returns what is left to
+  // do, and the steps taken so far even when one of them fails.
+  private static func begin(
+    _ plan: Instant.Plan, done: inout [String], preview: PlanningPreview, trusting: Bool,
+    show: (String) -> Void
+  ) async throws -> String {
+    for (index, step) in plan.steps.enumerated() {
+      if index > 0 {
+        emit("advance")
+        try await ears.next()
+      }
+      show(step.label)
+      if case .usual(let phrase) = step {
+        var pointed: ControlReference?
+        _ = try await turn(
+          phrase, front: NSWorkspace.shared.frontmostApplication, last: nil, preview: preview,
+          pointed: &pointed, trusting: trusting)
+      } else {
+        try await Instant.act(step, review, !trusting)
+      }
+      done.append(step.label)
+    }
+    return plan.rest
+  }
+
+  // Names are looked up at most once for each request.
+  private static func setting() -> Instant.Setting {
+    var names: [String: Bool] = [:]
+    var focus: ScreenFocus?
+    return Instant.Setting(
+      focus: {
+        if focus == nil { focus = MacDesktop().focus() }
+        return focus!
+      },
+      installed: { name in
+        let known = names[name] ?? Applications.recognizes(name)
+        names[name] = known
+        return known
+      })
+  }
+
   // Returns closing words from the model that can see the screen, or nothing
   // when the request was carried out here.
   private static func handle(
-    _ text: String, front: NSRunningApplication?, last: inout EditReceipt?,
+    _ request: String, front: NSRunningApplication?, last: inout EditReceipt?,
     preview: PlanningPreview, pointed: inout ControlReference?, trusting: Bool,
     control: ScreenControl?
   ) async throws -> String? {
-    let isRoutine = isRoutine(text)
+    let isRoutine = isRoutine(request)
     let edited = last?.instruction != nil
+    var (text, front) = (request, front)
     var note: String?
-    if control == nil || isRoutine || isExact(text, pointed: pointed != nil, edited: edited) {
+    var since: TimeInterval?
+    if !isRoutine, let plan = Instant.plan(request, in: setting()) {
+      last = nil
+      pointed = nil
+      // Showing a step also opens the microphone. That is for longer tasks.
+      let isLong = control?.isOn == true && !plan.rest.isEmpty
+      var done: [String] = []
+      do {
+        text = try await begin(
+          plan, done: &done, preview: preview, trusting: trusting,
+          show: { label in
+            since = ProcessInfo.processInfo.systemUptime
+            if isLong { emit("step", label) }
+          })
+        // Without a model, a list of results is as far as it goes.
+        guard !text.isEmpty, control != nil || text != request else { return nil }
+        front = NSWorkspace.shared.frontmostApplication
+        note = "Steps already taken for this request: \(done.joined(separator: "; ")). Do the rest."
+      } catch {
+        let failure = error as? TaskFailure
+        if control == nil || failure?.isCancelled == true { throw error }
+        let steps = done.isEmpty ? "" : " after these steps: " + done.joined(separator: "; ")
+        note =
+          "A quicker attempt at this stopped\(steps). \(failure?.message ?? "It didn’t work.") Check "
+          + "the picture before repeating anything."
+        text = ""
+      }
+    }
+    if !text.isEmpty,
+      control == nil || isRoutine || isExact(text, pointed: pointed != nil, edited: edited)
+    {
+      if note != nil {
+        emit("advance")
+        try await ears.next()
+      }
       do {
         last = try await turn(
           text, front: front, last: last, preview: preview, pointed: &pointed,
@@ -383,8 +459,9 @@ enum Computer {
         let failure = error as? TaskFailure
         if control == nil || isRoutine || failure?.isCancelled == true { throw error }
         note =
-          "A quicker attempt at this stopped: \(failure?.message ?? "it didn’t work.") Some of it "
-          + "may have happened, so check the picture before repeating anything."
+          "\(note.map { $0 + " " } ?? "")A quicker attempt at this stopped: "
+          + "\(failure?.message ?? "it didn’t work.") Some of it may have happened, so check the "
+          + "picture before repeating anything."
       }
     }
     guard let control else { return nil }
@@ -396,7 +473,7 @@ enum Computer {
     }
     emit("step", "Looking at your screen")
     defer { control.finishRequest() }
-    return try await control.agent().run(text, note: note)
+    return try await control.agent().run(request, note: note, since: since)
   }
 
   private static func turn(

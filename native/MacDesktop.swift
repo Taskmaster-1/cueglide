@@ -15,7 +15,8 @@ protocol ScreenDesktop: AnyObject {
   // Wait until the user stops. True if they did more than move the pointer.
   func rest() async throws -> Bool
   func look() async throws -> ScreenPicture
-  func settle(_ pace: ScreenPace) async throws
+  // Changes count from the given moment, or from now.
+  func settle(_ pace: ScreenPace, since: TimeInterval) async throws
   func shifted(_ pixel: CGPoint) -> Bool
   func covered(_ pixel: CGPoint, in picture: ScreenPicture) -> Bool
   func dragWindow(_ path: [CGPoint], in picture: ScreenPicture) -> DragWindow?
@@ -27,6 +28,12 @@ protocol ScreenDesktop: AnyObject {
   func openApp(_ name: String) async throws
   func openPage(_ url: URL?) async throws
   func close() async
+}
+
+extension ScreenDesktop {
+  func settle(_ pace: ScreenPace) async throws {
+    try await settle(pace, since: ProcessInfo.processInfo.systemUptime)
+  }
 }
 
 // A subscription drag must stay inside the same unobstructed window. Check
@@ -75,7 +82,8 @@ final class MacDesktop: ScreenDesktop {
   }
 
   // Front to back. Needs no permission, and window titles are not included.
-  private func windows() -> [(owner: pid_t, app: String, layer: Int, frame: CGRect, id: CGWindowID)] {
+  private func windows() -> [(owner: pid_t, app: String, layer: Int, frame: CGRect, id: CGWindowID)]
+  {
     let list =
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]] ?? []
@@ -164,7 +172,9 @@ final class MacDesktop: ScreenDesktop {
       size: CGSize(width: image.width, height: image.height), display: watched.frame)
   }
 
-  func settle(_ pace: ScreenPace) async throws { try await screen.settle(pace) }
+  func settle(_ pace: ScreenPace, since: TimeInterval) async throws {
+    try await screen.settle(pace, since: since)
+  }
 
   private var latest: CGImage? { (try? screen.latest()).flatMap { try? Pixels.image($0) } }
 
@@ -437,10 +447,6 @@ final class MacDesktop: ScreenDesktop {
     guard let url, ["http", "https"].contains(url.scheme?.lowercased()),
       url.host()?.isEmpty == false, url.absoluteString.count <= 2000
     else { throw TaskFailure("Only a full web address can be opened.") }
-    let config = NSWorkspace.OpenConfiguration()
-    config.activates = true
-    do { _ = try await NSWorkspace.shared.open(url, configuration: config) } catch {
-      throw TaskFailure("Couldn’t open that page.")
-    }
+    try await Applications.open(url)
   }
 }

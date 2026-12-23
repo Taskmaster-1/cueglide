@@ -160,7 +160,10 @@ final class ScreenAgent {
 
   // MARK: The loop
 
-  func run(_ request: String, note: String? = nil) async throws -> String {
+  // `since` is when something on screen was last set in motion for this request.
+  func run(_ request: String, note: String? = nil, since: TimeInterval? = nil) async throws
+    -> String
+  {
     show("Looking at your screen")
     said = [request] + (try await ears.listen())
     steps = []
@@ -170,7 +173,11 @@ final class ScreenAgent {
     shifts = 0
     let answer: String
     do {
-      let picture = try await look()
+      var picture = try await look()
+      if let since {
+        try await desktop.settle(.patient, since: since)
+        picture = try await look()
+      }
       let about = [desktop.setting, note].compactMap { $0 }.joined(separator: " ")
       unsent += [
         Self.message("developer", about),
@@ -665,7 +672,7 @@ final class ScreenAgent {
     return line.count > limit ? line.prefix(limit - 1) + "…" : line
   }
 
-  private static func name(_ keys: [String]) -> String {
+  nonisolated static func name(_ keys: [String]) -> String {
     let symbols = [
       "CMD": "⌘", "COMMAND": "⌘", "META": "⌘", "SHIFT": "⇧", "ALT": "⌥", "OPTION": "⌥",
       "CTRL": "⌃", "CONTROL": "⌃", "ENTER": "Return", "RETURN": "Return", "ESC": "Escape",

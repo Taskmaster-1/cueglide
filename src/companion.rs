@@ -950,6 +950,20 @@ mod tests {
         phrase(&mut s, "Tell me what changed");
         answered(&mut s, "The call moved to Friday.");
 
+        // A site needs no model. With more to do, the model picks up from there.
+        phrase(&mut s, "Open YouTube");
+        run(&mut s, &|state| *state == State::Done);
+        let (mut helper, _) = s.agent.parked.take().unwrap();
+        helper.write_line("begin").unwrap();
+        s.agent.control = Some(helper);
+        s.agent.enter(State::Listening, 20_000);
+        s.mic = Mic::Listening;
+        phrase(&mut s, "Open YouTube and tell me what’s new");
+        run(&mut s, &|state| {
+            *state == State::Screen("Opening YouTube".into())
+        });
+        answered(&mut s, "2 pages open.");
+
         // Stopping in the middle ends the helper at once.
         phrase(&mut s, "Move the call to Monday");
         run(&mut s, &|state| {
