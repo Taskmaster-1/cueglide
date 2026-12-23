@@ -76,7 +76,13 @@ final class SubscriptionModel: ScreenModel {
     alone. Sending, buying, deleting and other risky actions must be alone.
     Cueglide asks the user to approve changes locally.
     Use click, double_click or move at image pixels x,y. Scroll vertically by dy pixels
-    (positive down). For keypress put keys like CMD+L in text. For type put literal
+    (positive down). For a drag or freehand pencil stroke use drag alone. Start at
+    x,y and put subsequent absolute pixel pairs in text separated by spaces, e.g.
+    "210,140 225,150 240,145". The left button stays down through the entire path.
+    Use up to 128 points including the start, within one visible foreground window,
+    total length at most 4096 pixels. For drawings use long continuous contours,
+    then inspect the result and add separate strokes for details as needed.
+    For keypress put keys like CMD+L in text. For type put literal
     text there. Use wait to look again. Use finish with the final answer in text.
     Use zero for unused numbers and an empty string for unused text.
     """
@@ -88,7 +94,8 @@ final class SubscriptionModel: ScreenModel {
         "action": [
           "type": "string",
           "enum": [
-            "click", "double_click", "fill", "type", "keypress", "move", "scroll", "wait", "finish",
+            "click", "double_click", "drag", "fill", "type", "keypress", "move", "scroll", "wait",
+            "finish",
           ],
         ],
         "text": ["type": "string"], "x": integer, "y": integer, "dy": integer,
@@ -135,6 +142,29 @@ final class SubscriptionModel: ScreenModel {
 
   struct Plan: Codable { let steps: [Proposal] }
 
+  // Keep the wire format shared by Codex and MCP. Parse only unsigned pixel
+  // pairs, with a bounded cost even for a path that doubles back on itself.
+  private static func stroke(from start: CGPoint, through text: String) -> [CGPoint]? {
+    let pairs = text.split(separator: " ")
+    guard (1...127).contains(pairs.count) else { return nil }
+    var points = [start]
+    var last = start
+    var length: CGFloat = 0
+    for pair in pairs {
+      let xy = pair.split(separator: ",", omittingEmptySubsequences: false)
+      guard xy.count == 2, xy.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+        let x = UInt16(xy[0]), let y = UInt16(xy[1])
+      else { return nil }
+      let point = CGPoint(x: Int(x), y: Int(y))
+      length += hypot(point.x - last.x, point.y - last.y)
+      guard length <= 4096 else { return nil }
+      points.append(point)
+      last = point
+    }
+    // A closed outline is valid, a click disguised as a drag is not.
+    return points.contains { hypot($0.x - start.x, $0.y - start.y) >= 4 } ? points : nil
+  }
+
   static func decode(_ data: Data) throws -> ScreenReply {
     let bad = TaskFailure("The provider returned an unsupported step. Stopped.")
     guard let plan = try? JSONDecoder().decode(Plan.self, from: data),
@@ -152,6 +182,9 @@ final class SubscriptionModel: ScreenModel {
       case "finish" where !p.text.isEmpty: return ScreenReply(text: p.text)
       case "click": action = .click(.left, at, [])
       case "double_click": action = .doubleClick(at, [])
+      case "drag":
+        guard p.dy == 0, let path = stroke(from: at, through: p.text) else { throw bad }
+        action = .drag(path, [])
       case "move": action = .move(at)
       case "scroll" where p.dy != 0: action = .scroll(at, 0, CGFloat(p.dy), [])
       case "type", "fill":

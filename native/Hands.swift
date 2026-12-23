@@ -268,8 +268,10 @@ final class Hands: @unchecked Sendable {
   @MainActor
   func drag(_ path: [CGPoint], flags: CGEventFlags = [], keepGoing: () -> Bool) async throws {
     guard let first = path.first, let last = path.last else { return }
+    guard keepGoing() else { throw TaskFailure("Interrupted.") }
     try move(to: first)
     try await Task.sleep(for: .milliseconds(24))
+    guard keepGoing() else { throw TaskFailure("Interrupted.") }
     try post(Self.mouse(.left, .down, at: first, flags: flags), holding: (.left, first))
     // Let go wherever the pointer is when a drag is interrupted.
     var current = first

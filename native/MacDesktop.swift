@@ -18,6 +18,7 @@ protocol ScreenDesktop: AnyObject {
   func settle(_ pace: ScreenPace) async throws
   func shifted(_ pixel: CGPoint) -> Bool
   func covered(_ pixel: CGPoint, in picture: ScreenPicture) -> Bool
+  func dragWindow(_ path: [CGPoint], in picture: ScreenPicture) -> DragWindow?
   func target(_ pixel: CGPoint, in picture: ScreenPicture) async -> ScreenTarget
   func focus() -> ScreenFocus
   func perform(
@@ -26,6 +27,22 @@ protocol ScreenDesktop: AnyObject {
   func openApp(_ name: String) async throws
   func openPage(_ url: URL?) async throws
   func close() async
+}
+
+// A subscription drag must stay inside the same unobstructed window. Check
+// the whole stroke's bounding box, including gaps between its vertices.
+struct DragWindow: Equatable {
+  let id: CGWindowID
+  let frame: CGRect
+
+  func contains(_ path: [CGPoint], excluding obstacles: [CGRect]) -> Bool {
+    var bounds = CGRect.null
+    for point in path {
+      bounds = bounds.union(CGRect(origin: point, size: .zero))
+    }
+    let area = bounds.insetBy(dx: -1, dy: -1)
+    return frame.contains(area) && !obstacles.contains { $0.intersects(area) }
+  }
 }
 
 @MainActor
@@ -58,7 +75,7 @@ final class MacDesktop: ScreenDesktop {
   }
 
   // Front to back. Needs no permission, and window titles are not included.
-  private func windows() -> [(owner: pid_t, app: String, layer: Int, frame: CGRect)] {
+  private func windows() -> [(owner: pid_t, app: String, layer: Int, frame: CGRect, id: CGWindowID)] {
     let list =
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]] ?? []
@@ -70,7 +87,8 @@ final class MacDesktop: ScreenDesktop {
       else { return nil }
       return (
         owner, window[kCGWindowOwnerName as String] as? String ?? "",
-        window[kCGWindowLayer as String] as? Int ?? 0, frame
+        window[kCGWindowLayer as String] as? Int ?? 0, frame,
+        window[kCGWindowNumber as String] as? CGWindowID ?? kCGNullWindowID
       )
     }
   }
@@ -245,6 +263,25 @@ final class MacDesktop: ScreenDesktop {
     return hiddenApps().contains(top.owner)
   }
 
+  func dragWindow(_ path: [CGPoint], in picture: ScreenPicture) -> DragWindow? {
+    let list = windows()
+    guard let owner = front()?.processIdentifier, !hiddenApps().contains(owner),
+      let index = list.firstIndex(where: { $0.owner == owner && $0.layer == 0 }),
+      list[index].id != kCGNullWindowID, let seen, let latest,
+      seen.width == latest.width, seen.height == latest.height
+    else { return nil }
+    let window = DragWindow(id: list[index].id, frame: list[index].frame)
+    let points = path.compactMap(picture.place)
+    // Ignore only the system's transparent full-display overlays.
+    let obstacles = list[..<index].filter {
+      !($0.frame.contains(picture.display) && ["Dock", "Window Server"].contains($0.app))
+    }.map(\.frame)
+    guard points.count == path.count, window.contains(points, excluding: obstacles),
+      !path.contains(where: { Pixels.differ(seen, latest, near: $0) })
+    else { return nil }
+    return window
+  }
+
   private static let fields = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
   private static let controls =
     fields + [
@@ -275,11 +312,13 @@ final class MacDesktop: ScreenDesktop {
         target.role = role
         if isControl {
           target.element = item
-          if isField, read(item, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
-            read(item, "AXProtectedContent") as? Bool != true,
-            let length = read(item, kAXNumberOfCharactersAttribute) as? Int
-          {
-            target.canFill = length == 0
+          if isField {
+            target.isSecret =
+              read(item, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole
+              || read(item, "AXProtectedContent") as? Bool == true
+            if !target.isSecret {
+              target.canFill = read(item, kAXNumberOfCharactersAttribute) as? Int == 0
+            }
           }
           break
         }
@@ -362,7 +401,10 @@ final class MacDesktop: ScreenDesktop {
     case .doubleClick(let at, let keys):
       try await hands.click(.left, at: place(at), times: 2, flags: flags(keys))
     case .drag(let path, let keys):
-      try await hands.drag(path.map(place), flags: flags(keys), keepGoing: keepGoing)
+      let owner = NSWorkspace.shared.frontmostApplication
+      try await hands.drag(path.map(place), flags: flags(keys)) {
+        keepGoing() && self.activity == .none && NSWorkspace.shared.frontmostApplication == owner
+      }
     case .move(let at): try hands.move(to: place(at))
     case .scroll(let at, let dx, let dy, let keys):
       let unit = picture.display.width / picture.size.width

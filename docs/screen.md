@@ -17,6 +17,14 @@ Simple commands like “Open Notes” still start on your Mac. A task that needs
 
 If you ask to fill a named, empty field, one confirmation can cover both focusing it and entering the displayed text. Cueglide checks the actual Accessibility control again after focus moves. If the field, app or window changes, the rest of that plan stops. Other clicks retain their own reviews. Keyboard shortcuts and actions identified as risky require separate steps.
 
+## Draw or drag
+
+With **ChatGPT via Codex** or **Claude Code via MCP**, open a blank canvas, select the pencil and say **“Make a sketch of the Mona Lisa on this blank canvas.”** For a single drag, try **“Drag the slider to halfway.”**
+
+Each review shows the app, number of points and the start and end of one drag. Cueglide keeps the left mouse button down along the path, releases it and looks at the result before planning another stroke. A detailed sketch can take many confirmations. Say **“stop”** to interrupt. The drawing app can keep partial strokes.
+
+Keep the drawing area clear, including the space between the start and end points. Move the floating logo aside before starting. Cueglide checks that the whole path fits inside one unobstructed foreground window and rechecks the window and targets after approval. Cross-window drops are unsupported. Each gesture is limited to 128 points and 4,096 pixels of travel in the screen image.
+
 ## Choose a provider
 
 Right-click the Cueglide logo, click the gear next to **Apps**, choose a provider and save. Finish the current task before switching. Give Cueglide **Accessibility** and **Screen Recording** access in **System Settings → Privacy & Security** to use the screen agent. Reopen it after changing Mac permissions.

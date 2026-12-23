@@ -27,7 +27,10 @@ with tempfile.TemporaryDirectory(prefix="cue-provider-") as tmp:
         send(1, "initialize", protocolVersion="2025-06-18")
         assert "tools" in result(1)["capabilities"]
         send(2, "tools/list")
-        assert [t["name"] for t in result(2)["tools"]] == ["cueglide_listen", "cueglide_step"]
+        tools = result(2)["tools"]
+        assert [t["name"] for t in tools] == ["cueglide_listen", "cueglide_step"]
+        step = tools[1]["inputSchema"]["properties"]["steps"]["items"]
+        assert "drag" in step["properties"]["action"]["enum"]
         send(3, "tools/call", name="cueglide_step", arguments={})
         assert result(3)["isError"]
         send(4, "tools/call", name="cueglide_listen", arguments={})

@@ -340,6 +340,9 @@ final class ScreenAgent {
       if try await stepAside() { return place + "the user used the mouse or keyboard." }
       guard ears.quiet else { return place + "the user started speaking." }
       guard let action else { return place + "that kind of step isn’t supported." }
+      if model.reviewsActions, case .drag(let path, []) = action {
+        return try await drag(path, in: picture)
+      }
       if model.reviewsActions { try await reviewSubscription(action, in: picture) }
       if let problem = try await attempt(action, first: index == 0, in: picture) {
         return place + problem
@@ -422,6 +425,37 @@ final class ScreenAgent {
       }
     }
     return nil
+  }
+
+  // One button-down through button-up per approval. Do not reuse an API
+  // approval or turn a drawing gesture into a drop on a sensitive control.
+  private func drag(_ path: [CGPoint], in picture: ScreenPicture) async throws -> String? {
+    let focus = desktop.focus()
+    guard let start = path.first, let end = path.last, !focus.isSecret,
+      path.allSatisfy({ picture.place($0) != nil }),
+      let window = desktop.dragWindow(path, in: picture)
+    else { throw TaskFailure("Keep the drag inside one visible, unobstructed window.") }
+    let source = await desktop.target(start, in: picture)
+    let destination = await desktop.target(end, in: picture)
+    guard !focus.app.isEmpty, source.app == focus.app, destination.app == focus.app,
+      !source.isSecret, !destination.isSecret,
+      Risk.label(source.label) == nil, Risk.label(destination.label) == nil
+    else { throw TaskFailure("I can’t drag between these targets safely.") }
+
+    func describe(_ target: ScreenTarget, _ point: CGPoint) -> String {
+      let label = target.label.isEmpty ? "" : "“\(Self.short(target.label, 24))” "
+      return "\(label)(\(Int(point.x)), \(Int(point.y)))"
+    }
+    let question = "Drag in \(focus.app) through \(path.count) points?\n"
+      + "\(describe(source, start)) → \(describe(destination, end))"
+    guard try await ask(question) else { throw TaskFailure.cancelled }
+    guard await desktop.target(start, in: picture) == source,
+      await desktop.target(end, in: picture) == destination,
+      desktop.focus() == focus, desktop.dragWindow(path, in: picture) == window,
+      desktop.activity == .none, ears.quiet
+    else { throw TaskFailure("The drag target changed. Stopped.") }
+    show("Dragging")
+    return try await perform(.drag(path, []), in: picture)
   }
 
   private func reviewSubscription(_ action: ScreenAction, in picture: ScreenPicture) async throws {
