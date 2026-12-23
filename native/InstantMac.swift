@@ -14,7 +14,15 @@ extension Instant {
   private func carryOut(review: Review, carefully: Bool) async throws {
     switch self {
     case .usual: throw TaskFailure("That needs the usual route.")
-    case .page(let url, _, let browser): try await Applications.open(url, in: browser)
+    case .page(let url, _, let browser):
+      // In the window that has this site already. A new search gets a new tab.
+      if browser == nil, let usual = BrowserTabs.usual,
+        await BrowserTabs.open(
+          url, in: [usual], reusing: url.query() == nil, consent: .skip) != nil
+      {
+        return
+      }
+      try await Applications.open(url, in: browser)
     case .folder(let url, let name):
       guard NSWorkspace.shared.open(url) else { throw TaskFailure("Couldn’t open \(name).") }
     case .settings(let pane, let name):

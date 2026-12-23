@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import JavaScriptCore
 import Network
 
 // No screen capture, input events, permission prompts, keychain access or
@@ -82,6 +81,9 @@ private final class PretendDesktop: ScreenDesktop {
   var shown: Set<String> = []
   var hasPage = true
   var isSameWindow = true
+  // The page to open is in a tab already.
+  var isOpen = false
+  var reuses: [Bool] = []
   func start(before rest: ArraySlice<ControlStep>, visit: WindowWatch.Visit) {
     if visit == .likely { log.append("link") }
   }
@@ -116,7 +118,11 @@ private final class PretendDesktop: ScreenDesktop {
     guard name != "Missing" else { throw TaskFailure("No exact app match.") }
     log.append("open \(name)")
   }
-  func openPage(_ url: URL?) async throws { log.append("open \(url?.absoluteString ?? "nothing")") }
+  func openPage(_ url: URL?, reusing: Bool) async throws -> Bool {
+    log.append("open \(url?.absoluteString ?? "nothing")")
+    reuses.append(reusing)
+    return reusing && isOpen
+  }
   func close() async { closed += 1 }
 }
 
@@ -325,6 +331,7 @@ enum ScreenTests {
     try await subscriptions()
     try await batches()
     try await strokes()
+    TabTests.check()
     try await browserDrawing()
     try await DrawingTests.check()
     try await connection()
@@ -1547,6 +1554,16 @@ enum ScreenTests {
       expect(visit.reviews.allSatisfy { $0.contains("may see your visit") })
     }
 
+    // A tab the user had open comes back as they left it, and the model knows.
+    // A plan can go on working there, so it gets a tab of its own.
+    let old = form()
+    old.desktop.isOpen = true
+    let feed = "https://a.example/feed"
+    old.plan({ tool("open_url", ["url": feed]) }, { plan("open \(feed)\nsay Here.") })
+    expect(try await old.run() == "Here." && old.model.inputs.count == 2)
+    expect(old.model.told(1).contains("open in a tab already"), old.model.told(1))
+    expect(old.desktop.reuses == [true, false])
+
     // Numbers are for the window in the picture, and nothing else.
     let away = form()
     away.plan({ plan("open Notes\nfill 1 Hi") }, { plan("press 6\nfill 1 Hi") }, { words("Ok.") })
@@ -1986,43 +2003,6 @@ enum ScreenTests {
     let request = "Find a photo of Alex Lee who works at Acme and draw a sketch with a pen"
     expect(BrowserDrawing.tool(request) == "Ink pen")
     expect(BrowserDrawing.tool("draw a tree with a pencil") == "Pencil")
-    // Execute the actual automation script against mock application objects.
-    let js = JSContext()!
-    js.evaluateScript(BrowserTabs.script)
-    js.evaluateScript(
-      """
-      const windows = {};
-      function Application(id) {
-        return {running:()=>true, frontmost:()=>id==='first', windows:()=>windows[id],
-          activate:()=>{}, Tab:o=>({url:()=>o.url,name:()=>''})};
-      }
-      function fixture(urls, mode='normal', title='') {
-        const tabs=urls.map(u=>({url:()=>u,name:()=>title}));
-        tabs.url=()=>tabs.map(t=>t.url());
-        return {tabs,mode:()=>mode,id:()=>7};
-      }
-      const a='https://www.linkedin.com/in/alex-lee', b='https://www.linkedin.com/feed/';
-      windows.first=[fixture([a],'incognito'),fixture([a+'.evil']),fixture([a],'normal','Sign in')];
-      windows.second=[fixture([b,a+'/?trk=abc'])];
-      """)
-    expect(js.evaluateScript("run([a,'profile','first','second'])")?.toString() == "second/7:reuse")
-    expect(js.evaluateScript("windows.second[0].activeTabIndex === 2")?.toBool() == true)
-    expect(
-      js.evaluateScript("run([a+'-2','profile','first','second'])")?.toString() == "second/7:new")
-    expect(js.evaluateScript("windows.second[0].tabs.length === 3")?.toBool() == true)
-    expect(
-      js.evaluateScript("run(['https://linkedin.com.evil.com/','page','first'])")?.toString() == "")
-    expect(js.evaluateScript("run([a+'?id=2','page','second'])")?.toString() == "second/7:new")
-    js.evaluateScript("windows.other=[fixture([a],'incognito'),fixture(['https://example.org/'])]")
-    expect(js.evaluateScript("run([a,'page','other'])")?.toString() == "")
-    expect(js.evaluateScript("run([a,'profile','other'])")?.toString() == "other/7:new")
-    expect(js.evaluateScript("windows.other[1].tabs.length === 2")?.toBool() == true)
-    js.evaluateScript("windows.third=[fixture([b])]")
-    expect(
-      js.evaluateScript("run([a,'profile','second','third','skip=second/7'])")?.toString()
-        == "third/7:new")
-    expect(js.evaluateScript("run([a,'profile','second','skip=second/7'])")?.toString() == "")
-    expect(js.exception == nil)
     expect(
       BrowserTabs.validPhoto(
         URL(string: "https://media.licdn.com/dms/image/id/profile-displayphoto-shrink_400_400/0")!))

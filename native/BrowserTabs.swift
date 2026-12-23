@@ -1,124 +1,320 @@
 import AppKit
 
-/// Use normal browser controls for personal windows. The script returns only
-/// browser and window IDs and whether it reused a tab. It cannot run JS in a page.
+/// Finds a page among the tabs that are open, so that it comes up in the window
+/// where the user is signed in. It asks the browser itself, which takes a few
+/// milliseconds, and can't run anything inside a page.
 enum BrowserTabs {
   static let ids = ["com.brave.Browser", "com.google.Chrome", "com.microsoft.edgemac"]
 
-  struct Match: Sendable {
+  struct Match: Equatable, Sendable {
     let id: String
     let reused: Bool
     let window: String
   }
 
-  static let script = #"""
-    function run(argv) {
-      if (argv.length === 0) {
-        ObjC.import('Foundation');
-        const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
-        argv = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)));
-      }
-      const wanted = argv[0], profile = argv[1] === 'profile';
-      const origin = wanted.match(/^https?:\/\/[^/?#]+/i)[0].toLowerCase();
-      function key(s) {
-        if (profile && /^https:\/\/(www\.|in\.)?linkedin\.com\/in\/[a-z0-9_-]+\/?([?#]|$)/i.test(s))
-          return s.split(/[?#]/)[0].replace(/\/$/,'').replace(/^https:\/\/(www\.|in\.)?/i,'https://').toLowerCase();
-        return s.replace(/^https?:\/\/[^/?#]+/i, m => m.toLowerCase()).replace(/^(https?:\/\/[^/?#]+)$/i,'$1/');
-      }
-      let best = null;
-      const skipped=argv.filter(v=>v.startsWith('skip='));
-      for (const id of argv.slice(2).filter(v=>!v.startsWith('skip='))) {
-        try {
-          const browser = Application(id);
-          if (!browser.running()) continue;
-          for (const win of browser.windows()) {
-            if (win.mode() !== 'normal') continue;
-            const token = id + '/' + win.id();
-            if (skipped.includes('skip='+token)) continue;
-            const urls = win.tabs.url();
-            let exact = -1, site = false, session = false, login = false;
-            for (let i=0; i<urls.length; i++) {
-              const u = urls[i] || '';
-              const same = (u.match(/^https?:\/\/[^/?#]+/i)||[''])[0].toLowerCase() === origin;
-              if (!same && !(profile && key(u) === key(wanted))) continue;
-              if (/(?:^|\/)(login|logout|authwall|signin|signup|checkpoint)(?:[/?#]|$)/i.test(u)) { login = true; continue; }
-              if (key(u) === key(wanted) && /sign in|sign up|log in|join linkedin/i.test(win.tabs[i].name())) { login = true; continue; }
-              site = true;
-              if (/^https?:\/\/[^/]+\/(feed|messaging|notifications|inbox|dashboard|settings|mynetwork)(?:[/?#]|$)/i.test(u)) session = true;
-              if (key(u) === key(wanted)) {
-                exact = i;
-              }
-            }
-            if (!site && (!profile || login || skipped.some(s=>s.startsWith("skip="+id+"/")))) continue;
-            const score = !site ? -1 : (exact >= 0 ? 4 : 0) + (session ? 2 : 0) + (browser.frontmost() ? 1 : 0);
-            if (!best || score > best.score) best = {id,browser,win,exact,score,token};
-          }
-        } catch (_) {}
-      }
-      if (!best) return '';
-      const {id,browser,win,exact,token} = best;
-      if (win.mode() !== 'normal' || token !== id + '/' + win.id()) return '';
-      if (exact >= 0) {
-        if (key(win.tabs[exact].url()) !== key(wanted)) return '';
-        win.activeTabIndex = exact + 1;
-      } else {
-        win.tabs.push(browser.Tab({url:wanted}));
-      }
-      win.index = 1;
-      browser.activate();
-      return token + (exact >= 0 ? ':reuse' : ':new');
-    }
-    """#
+  struct Window {
+    let id: String
+    let isNormal: Bool
+  }
 
-  @MainActor
-  static func open(_ url: URL, profileBrowsers: [String]? = nil, skipping: Set<String> = []) async
-    -> Match?
-  {
-    let profile = profileBrowsers != nil
-    guard ["https", "http"].contains(url.scheme), url.host?.isEmpty == false,
-      url.user == nil, url.password == nil,
-      !profile || BrowserSearch.profile(url) == url
-    else { return nil }
-    let running = (profileBrowsers ?? ids).filter {
-      !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
+  // Windows come from front to back. The tests bring a pretend browser.
+  protocol Browser {
+    var id: String { get }
+    var isInFront: Bool { get }
+    func addresses() throws -> [[String]]
+    func windows() throws -> [Window]
+    func title(of tab: Int, in window: String) throws -> String
+    func select(_ tab: Int, in window: String) throws
+    func add(_ address: String, to window: String) throws
+    func raise(_ window: String) throws
+  }
+
+  // MARK: Choosing a tab
+
+  // “https://example.org”, or nothing for a page that isn't on the web.
+  private static func site(_ address: String) -> Substring {
+    let start =
+      ["https://", "http://"].first { address.prefix($0.count).lowercased() == $0 }?.count
+    guard let start else { return "" }
+    let rest = address.dropFirst(start)
+    return address[..<(rest.firstIndex { "/?#".contains($0) } ?? rest.endIndex)]
+  }
+
+  // Two addresses of the same page give the same key.
+  private static func key(_ address: String, isProfile: Bool) -> String {
+    if isProfile, let url = URL(string: address), let page = BrowserSearch.profile(url) {
+      return page.absoluteString.lowercased()
     }
-    guard !running.isEmpty else { return nil }
-    return await Task.detached(priority: .userInitiated) {
-      let process = Process()
-      let output = Pipe()
-      process.executableURL = URL(filePath: "/usr/bin/osascript")
-      let input = Pipe()
-      let arguments =
-        [url.absoluteString, profile ? "profile" : "page"] + running + skipping.map { "skip=" + $0 }
-      guard let data = try? JSONEncoder().encode(arguments) else { return nil }
-      process.arguments = ["-l", "JavaScript", "-e", script]
-      process.standardInput = input
-      process.standardOutput = output
-      process.standardError = FileHandle.nullDevice
+    let site = site(address)
+    let rest = address[site.endIndex...]
+    return site.lowercased() + (rest.isEmpty ? "/" : rest)
+  }
+
+  private static let signIn = try! Regex<Substring>(
+    #"(?i)(?:^|/)(?:login|logout|authwall|signin|signup|checkpoint)(?:[/?#]|$)"#)
+  private static let signInTitle = try! Regex<Substring>(
+    #"(?i)sign in|sign up|log in|join linkedin"#)
+  // Pages that only someone who is signed in gets to see.
+  private static let personal = try! Regex<Substring>(
+    #"(?i)^https?://[^/]+/(?:feed|messaging|notifications|inbox|dashboard|settings|mynetwork)(?:[/?#]|$)"#
+  )
+
+  // Brings back the page itself if it is open and may be reused. Otherwise it
+  // gets a new tab next to others of that site. Private windows don't count.
+  // A LinkedIn profile can also go to a window without that site.
+  static func open(
+    _ url: URL, in browsers: [any Browser], isProfile: Bool = false, skipping: Set<String> = [],
+    reusing: Bool = true
+  ) -> Match? {
+    let wanted = key(url.absoluteString, isProfile: isProfile)
+    let site = site(url.absoluteString).lowercased()
+    var best: (score: Int, browser: any Browser, tabs: [[String]], window: String, tab: Int?)?
+    for browser in browsers {
+      guard let tabs = try? browser.addresses() else { continue }
+      let hits = tabs.map { list in
+        list.indices.filter {
+          Self.site(list[$0]).lowercased() == site
+            || isProfile && key(list[$0], isProfile: true) == wanted
+        }
+      }
+      // Most often this site isn't open, and that one question was enough.
+      guard isProfile || !hits.allSatisfy(\.isEmpty), let windows = try? browser.windows(),
+        windows.count == tabs.count
+      else { continue }
+      for (index, window) in windows.enumerated() where window.isNormal {
+        guard !skipping.contains(browser.id + "/" + window.id) else { continue }
+        var exact: Int?
+        var (isOpen, isPersonal, asksToSignIn) = (false, false, false)
+        for tab in hits[index] {
+          let address = tabs[index][tab]
+          let isExact = key(address, isProfile: isProfile) == wanted
+          let title = isExact ? (try? browser.title(of: tab, in: window.id)) ?? "" : ""
+          if address.contains(signIn) || title.contains(signInTitle) {
+            asksToSignIn = true
+            continue
+          }
+          isOpen = true
+          if address.contains(personal) { isPersonal = true }
+          if isExact, reusing { exact = tab }
+        }
+        let wasTried = skipping.contains { $0.hasPrefix(browser.id + "/") }
+        guard isOpen || isProfile && !asksToSignIn && !wasTried else { continue }
+        let score =
+          isOpen
+          ? (exact == nil ? 0 : 4) + (isPersonal ? 2 : 0) + (browser.isInFront ? 1 : 0) : -1
+        if best == nil || score > best!.score {
+          best = (score, browser, tabs, window.id, exact)
+        }
+      }
+    }
+    // The windows must not have changed places since the first question.
+    guard let best, (try? best.browser.addresses()) == best.tabs else { return nil }
+    do {
+      if let tab = best.tab {
+        try best.browser.select(tab, in: best.window)
+      } else {
+        try best.browser.add(url.absoluteString, to: best.window)
+      }
+    } catch { return nil }
+    try? best.browser.raise(best.window)
+    return Match(
+      id: best.browser.id, reused: best.tab != nil, window: best.browser.id + "/" + best.window)
+  }
+
+  // MARK: Asking the browser
+
+  // One Apple event for each question or command.
+  private final class Remote: Browser {
+    let id: String
+    let isInFront: Bool
+    // macOS has not asked the user about this browser yet.
+    private(set) var isUnasked = false
+    private let target: Item
+    private let patience: TimeInterval
+
+    init(_ app: (id: String, pid: pid_t), front: pid_t?, patience: TimeInterval) {
+      id = app.id
+      isInFront = app.pid == front
+      target = Item(processIdentifier: app.pid)
+      self.patience = patience
+    }
+
+    // Shows macOS's question and waits for the answer.
+    func ask() {
+      _ = AEDeterminePermissionToAutomateTarget(
+        target.aeDesc!, AEEventClass(typeWildCard), AEEventID(typeWildCard), true)
+    }
+
+    @discardableResult
+    private func send(_ name: String, _ values: [String: Item], within limit: TimeInterval) throws
+      -> Item?
+    {
+      let event = Item(
+        eventClass: Item.code("core"), eventID: Item.code(name), targetDescriptor: target,
+        returnID: AEReturnID(kAutoGenerateReturnID),
+        transactionID: AETransactionID(kAnyTransactionID))
+      for (key, value) in values { event.setParam(value, forKeyword: Item.code(key)) }
+      // It must not show the question here, where a page is waiting to open.
+      let silently = Item.SendOptions(rawValue: UInt(kAEDoNotPromptForUserConsent))
+      let reply: Item
       do {
-        try process.run()
-        try input.fileHandleForWriting.write(contentsOf: data)
-        try input.fileHandleForWriting.close()
+        reply = try event.sendEvent(
+          options: [.waitForReply, .neverInteract, silently], timeout: limit)
       } catch {
-        if process.isRunning { process.terminate() }
-        return nil
+        if (error as NSError).code == errAEEventWouldRequireUserConsent { isUnasked = true }
+        throw error
       }
-      let timeout = Date().addingTimeInterval(12)
-      while process.isRunning && Date() < timeout { try? await Task.sleep(for: .milliseconds(50)) }
-      guard !process.isRunning else {
-        process.terminate()
-        return nil
+      if let code = reply.paramDescriptor(forKeyword: Item.code("errn"))?.int32Value, code != 0 {
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(code))
       }
-      let value = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let parts = value.split(separator: ":")
-      guard process.terminationStatus == 0, parts.count == 2,
-        let id = running.first(where: { parts[0].hasPrefix($0 + "/") }),
-        Int(parts[0].dropFirst(id.count + 1)) != nil,
-        ["reuse", "new"].contains(String(parts[1]))
-      else { return nil }
-      return Match(id: id, reused: parts[1] == "reuse", window: String(parts[0]))
+      return reply.paramDescriptor(forKeyword: Item.code("----"))
+    }
+
+    private func get(_ object: Item) throws -> Item {
+      guard let value = try send("getd", ["----": object], within: patience) else {
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(errAEDescNotFound))
+      }
+      return value
+    }
+
+    private func set(_ property: String, of window: String, to value: Int) throws {
+      let object = Item.property(property, of: .window(window))
+      try send("setd", ["----": object, "data": Item(int32: Int32(value))], within: 2)
+    }
+
+    func addresses() throws -> [[String]] {
+      try get(.property("URL ", of: .every("CrTb", of: .every("cwin")))).items.map {
+        $0.items.map { $0.stringValue ?? "" }
+      }
+    }
+
+    func windows() throws -> [Window] {
+      try get(.property("pALL", of: .every("cwin"))).items.map { window in
+        Window(
+          id: window.forKeyword(Item.code("ID  "))?.stringValue ?? "",
+          isNormal: window.forKeyword(Item.code("mode"))?.stringValue == "normal")
+      }
+    }
+
+    func title(of tab: Int, in window: String) throws -> String {
+      let tab = Item.object("CrTb", "indx", Item(int32: Int32(tab + 1)), of: .window(window))
+      return try get(.property("pnam", of: tab)).stringValue ?? ""
+    }
+
+    func select(_ tab: Int, in window: String) throws { try set("acTI", of: window, to: tab + 1) }
+
+    func add(_ address: String, to window: String) throws {
+      let end = Item.record([
+        "kobj": .every("CrTb", of: .window(window)), "kpos": Item(enumCode: Item.code("end ")),
+      ]).coerce(toDescriptorType: Item.code("insl"))!
+      try send(
+        "crel",
+        [
+          "kocl": Item(typeCode: Item.code("CrTb")), "insh": end,
+          "prdt": .record(["URL ": Item(string: address)]),
+        ], within: 2)
+    }
+
+    func raise(_ window: String) throws {
+      try? send(
+        "setd",
+        ["----": .property("pmnd", of: .window(window)), "data": Item(boolean: false)], within: 1)
+      try set("pidx", of: window, to: 1)
+    }
+  }
+
+  // The browser that opens the user's links, if it is one of these.
+  @MainActor static var usual: String? {
+    NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.org")!)
+      .flatMap { Bundle(url: $0)?.bundleIdentifier }.flatMap { ids.contains($0) ? $0 : nil }
+  }
+
+  // macOS asks the user once whether Cueglide may do this in a browser.
+  enum Consent {
+    // Do without, ask for the next time, or wait for the answer.
+    case skip, later, now
+  }
+
+  @MainActor private static var asked: Set<String> = []
+
+  // Nil means that no window fits, so the page has to open the usual way.
+  @MainActor
+  static func open(
+    _ url: URL, in browsers: [String] = ids, isProfile: Bool = false,
+    skipping: Set<String> = [], reusing: Bool = true, consent: Consent = .later
+  ) async -> Match? {
+    guard ["https", "http"].contains(url.scheme), url.host?.isEmpty == false,
+      url.user == nil, url.password == nil, !isProfile || BrowserSearch.profile(url) == url
+    else { return nil }
+    // The window for a web drawing is a second copy of the browser. The user's
+    // own was there first.
+    let apps = browsers.compactMap { id in
+      NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        .min { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
+        .map { (id: id, pid: $0.processIdentifier) }
+    }
+    guard !apps.isEmpty else { return nil }
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let (match, unasked) = await Task.detached(priority: .userInitiated) {
+      let remotes = apps.map { Remote($0, front: front, patience: consent == .now ? 3 : 0.5) }
+      if consent == .now { for remote in remotes { remote.ask() } }
+      let match = open(
+        url, in: remotes, isProfile: isProfile, skipping: skipping, reusing: reusing)
+      return (match, remotes.filter(\.isUnasked).map(\.id))
     }.value
+    if consent == .later {
+      for app in apps where unasked.contains(app.id) && asked.insert(app.id).inserted {
+        Thread.detachNewThread { Remote(app, front: nil, patience: 0).ask() }
+      }
+    }
+    guard let match, let pid = apps.first(where: { $0.id == match.id })?.pid,
+      let app = NSRunningApplication(processIdentifier: pid)
+    else { return nil }
+    _ = app.activate(options: [])
+    await Applications.follow(app)
+    return match
+  }
+}
+
+private typealias Item = NSAppleEventDescriptor
+
+// Names in Apple events have four letters.
+extension NSAppleEventDescriptor {
+  fileprivate static func code(_ name: String) -> FourCharCode {
+    name.utf8.reduce(0) { $0 << 8 | FourCharCode($1) }
+  }
+
+  fileprivate static func record(_ values: [String: Item]) -> Item {
+    let record = Item.record()
+    for (key, value) in values { record.setDescriptor(value, forKeyword: code(key)) }
+    return record
+  }
+
+  fileprivate static func object(
+    _ kind: String, _ form: String, _ value: Item, of container: Item = .null()
+  ) -> Item {
+    record([
+      "want": Item(typeCode: code(kind)), "form": Item(enumCode: code(form)), "seld": value,
+      "from": container,
+    ]).coerce(toDescriptorType: code("obj "))!
+  }
+
+  fileprivate static func every(_ kind: String, of container: Item = .null()) -> Item {
+    var all = code("all ")
+    return object(
+      kind, "indx", Item(descriptorType: code("abso"), bytes: &all, length: 4)!, of: container)
+  }
+
+  fileprivate static func property(_ name: String, of object: Item) -> Item {
+    Item.object("prop", "prop", Item(typeCode: code(name)), of: object)
+  }
+
+  fileprivate static func window(_ id: String) -> Item {
+    object("cwin", "ID  ", Item(string: id))
+  }
+
+  fileprivate var items: [Item] {
+    numberOfItems > 0 ? (1...numberOfItems).compactMap { atIndex($0) } : []
   }
 }
 
@@ -139,7 +335,9 @@ extension BrowserTabs {
     var attempted = Set<String>()
     while attempted.count < 5 {
       try await check()
-      guard let match = await open(url, profileBrowsers: browsers, skipping: attempted),
+      guard
+        let match = await open(
+          url, in: browsers, isProfile: true, skipping: attempted, consent: .now),
         attempted.insert(match.window).inserted
       else { break }
       if let header = try await inspect(match, url: url, subject: subject, check: check) {

@@ -44,7 +44,9 @@ protocol ScreenDesktop: AnyObject {
   // The part of it that the user has selected.
   func selection() -> String
   func openApp(_ name: String) async throws
-  func openPage(_ url: URL?) async throws
+  // Opens a page, or brings back the tab with that page if it may be reused.
+  // True means that it was open already.
+  func openPage(_ url: URL?, reusing: Bool) async throws -> Bool
   func close() async
 }
 
@@ -582,10 +584,16 @@ final class MacDesktop: ScreenDesktop {
     _ = try await Applications.command(Request(intent: .open, value: name)) { _ in }
   }
 
-  func openPage(_ url: URL?) async throws {
+  func openPage(_ url: URL?, reusing: Bool) async throws -> Bool {
     guard let url, ["http", "https"].contains(url.scheme?.lowercased()),
       url.host()?.isEmpty == false, url.absoluteString.count <= 2000
     else { throw TaskFailure("Only a full web address can be opened.") }
-    if await BrowserTabs.open(url) == nil { try await Applications.open(url) }
+    guard let tab = await BrowserTabs.open(url, reusing: reusing) else {
+      try await Applications.open(url)
+      return false
+    }
+    // Nothing is about to load, so there is nothing to wait for.
+    if tab.reused { watch.start(before: [], visit: .none) }
+    return tab.reused
   }
 }

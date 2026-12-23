@@ -256,6 +256,8 @@ private final class HiddenDesktop: ScreenDesktop {
   func text() -> String { "" }
   func selection() -> String { "" }
   func openApp(_ name: String) async throws { throw TaskFailure("There is only this page.") }
-  func openPage(_ url: URL?) async throws { throw TaskFailure("There is only this page.") }
+  func openPage(_ url: URL?, reusing: Bool) async throws -> Bool {
+    throw TaskFailure("There is only this page.")
+  }
   func close() async {}
 }

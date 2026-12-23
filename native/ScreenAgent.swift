@@ -530,8 +530,8 @@ final class ScreenAgent {
       }
       let place =
         name == "open_app" ? Place.app(argument("name")) : .page(URL(string: argument("url")))
-      if let problem = try await go(to: place) { return Outcome(problem, .result) }
-      return Outcome("Opened.", .result)
+      let (problem, wasOpen) = try await go(to: place, reusing: true)
+      return Outcome(problem ?? (wasOpen ? Self.wasOpen : "Opened."), .result)
     default: return Outcome("There is no tool with that name.")
     }
   }
@@ -562,14 +562,17 @@ final class ScreenAgent {
     }
   }
 
-  // Returns why it didn’t happen, for the model. `rest` is what the plan does there.
-  private func go(to place: Place, then rest: ArraySlice<ControlStep> = []) async throws -> String?
-  {
+  // Returns why it didn’t happen, for the model, or whether the page was open
+  // already. `rest` is what the plan does there.
+  private func go(
+    to place: Place, then rest: ArraySlice<ControlStep> = [], reusing: Bool = false
+  ) async throws -> (problem: String?, wasOpen: Bool) {
     let name: String
+    var wasOpen = false
     switch place {
     case .app(let app): name = app
     case .page(let url):
-      if let url, let problem = try await refuse(url) { return problem }
+      if let url, let problem = try await refuse(url) { return (problem, false) }
       name = url?.host() ?? "a page"
     }
     let short = String(name.prefix(40))
@@ -581,13 +584,17 @@ final class ScreenAgent {
         try await desktop.openApp(app)
       case .page(let url):
         desktop.start(before: rest, visit: url.map { .certain($0) } ?? .none)
-        try await desktop.openPage(url)
+        wasOpen = try await desktop.openPage(url, reusing: reusing)
       }
-    } catch let failure as TaskFailure { return failure.message }
+    } catch let failure as TaskFailure { return (failure.message, false) }
     steps.append("opened \(short)")
     typed = ""
-    return nil
+    return (nil, wasOpen)
   }
+
+  private static let wasOpen =
+    "It was open in a tab already, and shows what the user left there. If it has to be up to date, "
+    + "open it in a controls plan, which always gets a new tab."
 
   // An address can carry something private to whoever runs the site. And the
   // person can see who looked at their LinkedIn profile.
@@ -694,7 +701,9 @@ final class ScreenAgent {
       case .open(let text):
         let place = Place(text)
         isMoving = true
-        if let problem = try await go(to: place, then: rest) { return stopped(problem) }
+        // Other lines may follow, and the user can have left something on the
+        // page. So a plan works in a new tab.
+        if let problem = try await go(to: place, then: rest).problem { return stopped(problem) }
         isElsewhere = true
         if case .page = place { isVisiting = true } else { isVisiting = false }
         continue

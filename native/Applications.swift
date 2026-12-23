@@ -251,10 +251,15 @@ enum Applications {
     } catch let failure as TaskFailure { throw failure } catch {
       throw TaskFailure("Couldn’t open that page.")
     }
-    // A browser that was just launched only listens once it is in front.
+    await follow(app)
+  }
+
+  // Gets a browser ready for what comes next, which is meant for its new page.
+  static func follow(_ app: NSRunningApplication) async {
+    // One that was just launched only listens once it is in front.
     PageAccess.shared.open(app)
     defer { PageAccess.shared.open(app) }
-    // What comes next is meant for the page. A slow launch is not a failure.
+    // A slow launch is not a failure.
     try? await observe("", timeout: 2) { app.isActive ? () : nil }
   }
 
