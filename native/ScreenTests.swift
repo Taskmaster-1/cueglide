@@ -32,7 +32,9 @@ private final class PretendDesktop: ScreenDesktop {
   var at: (CGPoint) -> ScreenTarget? = { _ in nil }
 
   func settled() { activity = .none }
+  var tooBusy = false
   func rest() async throws -> Bool {
+    if tooBusy { throw Pause("You’re busy.") }
     log.append("rest")
     activity = .none
     return acted
@@ -1707,6 +1709,43 @@ enum ScreenTests {
       expect(told.contains("this was done: filled in “Email” with “Ana”."), told)
       expect(told.contains("user: no, Eva") && !told.contains("Stopped"), told)
     }
+
+    // A question that still waits for the reply goes away with it.
+    for isLost in [false, true] {
+      let open = form()
+      open.model.drafts[0] = [{ "fill 1 Ana\npress 5\nkey A" }, { nil }]
+      if isLost {
+        open.plan({ throw ConversationLost() }, { words("Ok.") })
+      } else {
+        open.model.drafts[0]?.append {
+          open.inbox.push("say\tno, Eva")
+          return nil
+        }
+        open.model.endless[0] = true
+        open.plan({ words("Ok.") })
+      }
+      let task = Task { try await open.run() }
+      let limit = Task {
+        try await Task.sleep(for: .seconds(3))
+        fatalError("Screen test: the question kept the reply waiting. Lost: \(isLost)")
+      }
+      expect(try await task.value == "Ok." && open.reviews.isEmpty, "\(open.reviews)")
+      limit.cancel()
+      expect(open.desktop.log == ["fill(1, \"Ana\")"], "\(open.desktop.log)")
+    }
+    // A pause during such a plan is over once the user goes on.
+    let paused = form()
+    paused.model.drafts[0] = [{ "fill 1 Ana" }, { nil }]
+    paused.desktop.refuse = { _ in
+      paused.desktop.tooBusy = true
+      paused.desktop.activity = .input
+      return nil
+    }
+    paused.plan({ plan("fill 1 Ana\nfill 2 Lima\nsay Done.") }, { words("All in.") })
+    expect(try await paused.run() == "You’re busy.")
+    paused.desktop.tooBusy = false
+    paused.desktop.refuse = { _ in nil }
+    expect(try await paused.run("continue") == "All in.")
 
     // If the connection breaks, nothing goes on, and the model hears what ran.
     let broken = form()

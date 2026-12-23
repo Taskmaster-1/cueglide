@@ -57,6 +57,8 @@ final class PlanFeed {
   // Nothing can be added any more.
   private(set) var isOver = false
   private var problem: String?
+  // None of the lines that are left may run.
+  var isStopped: Bool { problem != nil }
 
   init(_ steps: [ControlStep]) {
     self.steps = steps

@@ -28,8 +28,9 @@ final class ScreenAgent {
   // What was already done for this request before the model was asked.
   private var note: String?
   private var forgotten = false
-  // A plan that started before the reply was complete.
-  private var early: Task<Outcome, Error>?
+  // A plan that started before the reply was complete, and what it came to.
+  private var early: (plan: PlanFeed, run: Task<Outcome, Error>)?
+  // The model is writing.
   private var isWaiting = false
   // The text of a window that the model has already.
   private var attached = ""
@@ -200,34 +201,42 @@ final class ScreenAgent {
   // A plan starts to run while the model is still writing the rest of it.
   private func reply(to input: [[String: Any]]) async throws -> ScreenReply {
     let plan = PlanFeed()
-    var run: Task<Outcome, Error>?
+    let reply: ScreenReply
     do {
-      let reply = try await model.respond(input) { [self] lines in
-        plan.add(lines)
-        guard run == nil, !plan.isOver, !plan.steps.isEmpty else { return }
-        run = Task { try await operate(plan) }
+      reply = try await listening {
+        try await model.respond(input) { [self] lines in
+          plan.add(lines)
+          guard early == nil, !plan.isOver, !plan.steps.isEmpty else { return }
+          early = (plan, Task { try await operate(plan) })
+        }
       }
-      if run != nil, case .tool(_, "controls", let arguments)? = reply.calls.first {
-        plan.finish(arguments["steps"] as? String ?? "")
-        early = run
-        return reply
-      }
-      plan.stop("the plan changed.")
-      _ = try await run?.value
-      return reply
     } catch {
       // Nothing may still be running when this ends.
       plan.stop("the reply broke off.")
-      let result = await run?.result
+      let result = await early?.run.result
+      early = nil
       if error is Interrupted { _ = try result?.get() }
       throw error
     }
+    if early != nil, case .tool(_, "controls", let arguments)? = reply.calls.first {
+      plan.finish(arguments["steps"] as? String ?? "")
+    } else {
+      plan.stop("the plan changed.")
+      _ = try await outcome()
+    }
+    return reply
   }
 
-  // Keeps the panel informed through a long wait, and ends it when the user
-  // says something, because a reply to the old words is no use then.
-  private func waiting<T>(_ work: () async throws -> T) async throws -> T {
-    let listening = Task { [ears, model] in
+  // What the plan came to that started early, once it is over.
+  private func outcome() async throws -> Outcome? {
+    defer { early = nil }
+    return try await early?.run.value
+  }
+
+  // Ends the reply when the user says something, because a reply to the old
+  // words is no use then.
+  private func listening<T>(_ work: () async throws -> T) async throws -> T {
+    let watch = Task { [ears, model] in
       // It must not run once more after this, and take the answer to a question.
       while !Task.isCancelled {
         if ears.hasWords { model.interrupt() }
@@ -237,8 +246,13 @@ final class ScreenAgent {
     isWaiting = true
     defer {
       isWaiting = false
-      listening.cancel()
+      watch.cancel()
     }
+    return try await work()
+  }
+
+  // Keeps the panel informed through a long wait.
+  private func waiting<T>(_ work: () async throws -> T) async throws -> T {
     let pulse = Task {
       while true {
         try await Task.sleep(for: .seconds(15))
@@ -304,7 +318,9 @@ final class ScreenAgent {
     guard Lookup.fits(request, after: lookedUp ? past.last?.answer : nil) else { return nil }
     show("Looking it up")
     let answer = try await waiting { () -> String? in
-      do { return try await model.answer(request, about: Lookup.about) } catch let error
+      do {
+        return try await listening { try await model.answer(request, about: Lookup.about) }
+      } catch let error
         where error is TaskFailure || error is ConversationLost || error is Interrupted
       { return nil }
     }
@@ -355,8 +371,7 @@ final class ScreenAgent {
     for _ in 0..<limits.turns where ProcessInfo.processInfo.systemUptime < end {
       let reply = try await respond()
       // A plan that is under way stops by itself when the user speaks.
-      var ran = try await early?.value
-      early = nil
+      var ran = try await outcome()
       // The plan is out of date if the user spoke while the model was thinking.
       var words = try await ears.listen()
       if reply.calls.isEmpty {
@@ -438,7 +453,7 @@ final class ScreenAgent {
     // While the model writes, anything the user says ends its reply. Their
     // answer to a question must not.
     while isWaiting { try await Task.sleep(for: .milliseconds(5)) }
-    guard try await ears.isClear() else { return false }
+    guard early?.plan.isStopped != true, try await ears.isClear() else { return false }
     let was = current
     defer {
       // Clicking Confirm is not the user taking over the Mac.
@@ -636,6 +651,7 @@ final class ScreenAgent {
         if isVisiting { _ = try await arrives() }
         try await desktop.settle(.between)
       }
+      guard try await ears.isClear() else { return stopped(Self.spoke) }
       if try await stepAside() { return stopped("the user used the mouse or keyboard.") }
       guard try await ears.isClear() else { return stopped(Self.spoke) }
       switch step {
