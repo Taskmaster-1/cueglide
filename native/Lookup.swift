@@ -186,3 +186,45 @@ enum Lookup {
     return named > 1 || named == 1 && (isOpened || isWord || holdsName(request))
   }
 }
+
+// Requests about what is written in the window in front, or in the part of it
+// that the user has selected.
+enum Reading {
+  private static func list(_ text: String) -> Set<String> {
+    Set(text.split(whereSeparator: \.isWhitespace).map(String.init))
+  }
+  private static let tasks = list(
+    """
+    summarize summarise summary sum translate translation explain proofread paraphrase rephrase
+    simplify gist tldr points takeaways highlights review critique reply respond answer extract
+    compare say says said mean means mention mentions mentioned read about
+    """)
+  private static let questions = list(
+    "who what when where why how which whose is are was were does did do find list count")
+  private static let pointers = list("this that these those it here")
+  private static let papers = list(
+    """
+    page pages article articles email emails mail message messages thread conversation chat document
+    doc pdf post essay report paper paragraph paragraphs comments comment reviews story error text
+    website site contract letter note notes transcript policy terms
+    """)
+  private static let parts = list("selected selection highlighted")
+
+  // It could be about a selection, if there is one.
+  static func pointsAtText(_ request: String) -> Bool {
+    let words = Set(Risk.words(request))
+    return !words.isDisjoint(with: parts) || !words.isDisjoint(with: pointers)
+  }
+
+  static func isAboutText(_ request: String) -> Bool {
+    let list = Risk.words(request)
+    let words = Set(list)
+    // “Mark this as read” and “say hi in this chat” need no reading.
+    guard !words.contains("mark"), list.first != "say" else { return false }
+    let isTask = !words.isDisjoint(with: tasks)
+    let isQuestion = !words.isDisjoint(with: questions)
+    let isPaper = !words.isDisjoint(with: papers)
+    return isTask && (isPaper || !words.isDisjoint(with: pointers.union(["window", "screen"])))
+      || isQuestion && isPaper
+  }
+}

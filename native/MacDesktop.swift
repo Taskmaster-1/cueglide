@@ -41,6 +41,8 @@ protocol ScreenDesktop: AnyObject {
     async throws
   // What the front window says, including the parts out of view.
   func text() -> String
+  // The part of it that the user has selected.
+  func selection() -> String
   func openApp(_ name: String) async throws
   func openPage(_ url: URL?) async throws
   func close() async
@@ -238,6 +240,12 @@ final class MacDesktop: ScreenDesktop {
   func text() -> String {
     guard let (access, window, _) = window() else { return "" }
     return OutlineReader(access: access, bounds: .infinite).text(window)
+  }
+
+  func selection() -> String {
+    guard let (access, window, _) = window() else { return "" }
+    return OutlineReader(access: access, bounds: .infinite)
+      .selection(window, focused: element(system, kAXFocusedUIElementAttribute))
   }
 
   func settle(_ pace: ScreenPace, since: TimeInterval) async throws {

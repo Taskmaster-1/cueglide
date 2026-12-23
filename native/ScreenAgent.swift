@@ -28,6 +28,8 @@ final class ScreenAgent {
   // What was already done for this request before the model was asked.
   private var note: String?
   private var forgotten = false
+  // The text of a window that the model has already.
+  private var attached = ""
   // The last request was a question about the world, so “and tomorrow?” is too.
   private var lookedUp = false
   // Results and words the model has not been given yet.
@@ -76,7 +78,8 @@ final class ScreenAgent {
     - Take the quickest reliable route. An address can already hold what you would type: a search \
     with its filters, directions, a draft or a Google Calendar event. In apps, use menu items and \
     keyboard shortcuts with CMD.
-    - Use read for the whole text of a window or page instead of scrolling through it.
+    - Use read for the whole text of a window or page instead of scrolling through it. If <text> \
+    came with the request, you have it already.
     - If you have a web search, use it for facts the screen doesn't show, since that is quicker \
     than a browser. Keep names, numbers and other private details on the screen out of it.
     - Check each new picture before going on. If a step had no effect, try another way instead of \
@@ -156,7 +159,8 @@ final class ScreenAgent {
     input.append(Self.message("developer", about))
     if !steps.isEmpty { input.append(Self.message("assistant", summary)) }
     input.append(Self.message("user", said.joined(separator: "\n"), try await look()))
-    return input
+    attached = ""
+    return input + attachment()
   }
 
   private var setting: String { [desktop.setting, note].compactMap { $0 }.joined(separator: " ") }
@@ -238,6 +242,7 @@ final class ScreenAgent {
       answer = pause.message
     } catch {
       model.close()
+      attached = ""
       await desktop.close()
       picture = nil
       throw error
@@ -278,7 +283,27 @@ final class ScreenAgent {
       Self.message("developer", setting),
       Self.message("user", said.joined(separator: "\n"), picture),
     ]
+    // After a lost conversation, the recap brings it.
+    if !forgotten { unsent += attachment() }
     return try await work()
+  }
+
+  // A request about what is written there gets the words along with the picture.
+  // Asking for them would take the model another turn.
+  private func attachment() -> [[String: Any]] {
+    let request = said.joined(separator: " ")
+    let selected = Reading.pointsAtText(request) ? desktop.selection() : ""
+    if !selected.isEmpty {
+      return [Self.message("user", "<text selected by the user>\n\(selected)\n</text>")]
+    }
+    guard Reading.isAboutText(request) else { return [] }
+    let text = desktop.text()
+    guard !text.isEmpty else { return [] }
+    guard text != attached else {
+      return [Self.message("developer", "The text of the window is the same as before.")]
+    }
+    attached = text
+    return [Self.message("user", "<text>\n\(text)\n</text>")]
   }
 
   private func work() async throws -> String {

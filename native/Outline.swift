@@ -375,12 +375,7 @@ extension OutlineReader {
     var parts: [String] = []
     var length = 0
     func add(_ text: String?) {
-      let lines = (text ?? "").replacingOccurrences(of: "\u{FFFC}", with: " ")
-        .replacingOccurrences(of: "<", with: "‹").replacingOccurrences(of: ">", with: "›")
-        .split(whereSeparator: \.isNewline)
-        .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        .filter { !$0.isEmpty }
-      let text = lines.joined(separator: "\n")
+      let text = Self.plain(text ?? "")
       // A label is often repeated by the control next to it.
       guard !text.isEmpty, parts.last != text else { return }
       parts.append(text)
@@ -415,8 +410,31 @@ extension OutlineReader {
       }
       stack += children.reversed()
     }
-    let text = parts.joined(separator: "\n")
-    return text.count > Self.longest ? text.prefix(Self.longest) + "\n(The rest is cut off.)" : text
+    return Self.short(parts.joined(separator: "\n"))
+  }
+
+  // What the user has selected, in a field or on a page.
+  func selection(_ window: AXUIElement, focused: AXUIElement?) -> String {
+    if let focused, let control = control(focused) {
+      guard !control.isSecret else { return "" }
+      let text = access.attribute(focused, kAXSelectedTextAttribute) as? String ?? ""
+      if !text.isEmpty { return Self.short(Self.plain(text)) }
+    }
+    guard let page = page(in: window) else { return "" }
+    return Self.short(Self.plain(access.selectedText(on: page.element) ?? ""))
+  }
+
+  // Without marks that could pass for the tags around it.
+  private static func plain(_ text: String) -> String {
+    text.replacingOccurrences(of: "\u{FFFC}", with: " ")
+      .replacingOccurrences(of: "<", with: "‹").replacingOccurrences(of: ">", with: "›")
+      .split(whereSeparator: \.isNewline)
+      .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+      .filter { !$0.isEmpty }.joined(separator: "\n")
+  }
+
+  private static func short(_ text: String) -> String {
+    text.count > longest ? text.prefix(longest) + "\n(The rest is cut off.)" : text
   }
 }
 

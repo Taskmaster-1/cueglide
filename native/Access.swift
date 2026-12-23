@@ -33,6 +33,7 @@ protocol DesktopAccess {
   func search(_ page: AXUIElement, for query: PageQuery) -> [AXUIElement]?
   // All the text of a web page, scrolled into view or not.
   func text(of page: AXUIElement) -> String?
+  func selectedText(on page: AXUIElement) -> String?
   func typeCharacter(_ character: Character) throws
   // At most 20 UTF-16 units, posted as one key press.
   func typeGroup(_ text: String) throws
@@ -166,17 +167,24 @@ struct MacAccess: DesktopAccess {
   }
 
   func text(of page: AXUIElement) -> String? {
+    ask(page, "AXTextMarkerRangeForUIElement", page).flatMap {
+      ask(page, "AXStringForTextMarkerRange", $0) as? String
+    }
+  }
+
+  func selectedText(on page: AXUIElement) -> String? {
+    attribute(page, "AXSelectedTextMarkerRange").flatMap {
+      ask(page, "AXStringForTextMarkerRange", $0) as? String
+    }
+  }
+
+  private func ask(_ page: AXUIElement, _ key: String, _ value: CFTypeRef) -> CFTypeRef? {
     // A long page takes longer than one of its buttons.
     AXUIElementSetMessagingTimeout(page, 1)
     defer { AXUIElementSetMessagingTimeout(page, 0) }
-    func ask(_ key: String, _ value: CFTypeRef) -> CFTypeRef? {
-      var result: CFTypeRef?
-      return AXUIElementCopyParameterizedAttributeValue(page, key as CFString, value, &result)
-        == .success ? result : nil
-    }
-    return ask("AXTextMarkerRangeForUIElement", page).flatMap {
-      ask("AXStringForTextMarkerRange", $0) as? String
-    }
+    var result: CFTypeRef?
+    return AXUIElementCopyParameterizedAttributeValue(page, key as CFString, value, &result)
+      == .success ? result : nil
   }
 
   func typeCharacter(_ character: Character) throws { try typeGroup(String(character)) }
@@ -221,6 +229,7 @@ extension DesktopAccess {
   func perform(_ action: String, on item: AXUIElement) -> Bool { false }
   func search(_ page: AXUIElement, for query: PageQuery) -> [AXUIElement]? { nil }
   func text(of page: AXUIElement) -> String? { nil }
+  func selectedText(on page: AXUIElement) -> String? { nil }
   func typeGroup(_ text: String) throws { for letter in text { try typeCharacter(letter) } }
 
   func attributes(_ element: AXUIElement, _ keys: [String]) -> [String: CFTypeRef]? {

@@ -72,6 +72,8 @@ private final class PretendDesktop: ScreenDesktop {
   var outline: Outline?
   var words = ""
   func text() -> String { words }
+  var selected = ""
+  func selection() -> String { selected }
   // What only turns up during a plan: controls, texts and the page it asked for.
   var later: [Outline.Control] = []
   var shown: Set<String> = []
@@ -293,6 +295,7 @@ enum ScreenTests {
     try await recovery()
     try await listening()
     try await interruptions()
+    try await readings()
     try await controls()
     questions()
     try await lookups()
@@ -1521,6 +1524,52 @@ enum ScreenTests {
     expect(try await spoken.run() == "Waiting.")
     let heard = spoken.model.told(1)
     expect(heard.contains("Stopped at line 2 of 2: the user started speaking."), heard)
+  }
+
+  // A request about what is written there comes with the words.
+  private static func readings() async throws {
+    for text in [
+      "summarize this page", "Summarise this", "what does this article say about inflation",
+      "translate this to Spanish", "Explain this error", "give me the key points of this email",
+      "reply to this email and say I’m in", "is there a phone number on this page",
+      "what’s this about", "who wrote this article", "read this to me",
+      "how many comments mention the price", "What is the refund policy on this site",
+      "find the deadline in this document", "Can you proofread my email", "what does it say",
+    ] { expect(Reading.isAboutText(text), text) }
+    for text in [
+      "click the blue button", "close this window", "fill in this form with my details",
+      "open the second link on this page", "mark this email as read", "send it", "play this song",
+      "make this bold", "Say hi to Sam in this chat", "move this file to the trash", "scroll down",
+      "draw a cat here", "turn on dark mode",
+    ] { expect(!Reading.isAboutText(text), text) }
+
+    let stage = Stage()
+    stage.desktop.words = "Prices rose by 3%."
+    stage.plan(
+      { words("Prices went up.") }, { words("By 3%.") }, { words("Clicked.") }, { words("Hola.") })
+    _ = try await stage.run("summarize this page")
+    expect(stage.model.told(0).contains("<text>\nPrices rose by 3%.\n</text>"), stage.model.told(0))
+    // The same words don’t go twice, and other requests go without them.
+    _ = try await stage.run("how much does this page say they rose")
+    expect(
+      !stage.model.told(1).contains("<text>") && stage.model.told(1).contains("same as before"))
+    _ = try await stage.run("click the button")
+    expect(!stage.model.told(2).contains("text"), stage.model.told(2))
+    // A conversation that starts over needs them again.
+    let lost = Stage()
+    lost.desktop.words = "Prices rose by 3%."
+    lost.plan({ words("Up.") }, { throw ConversationLost() }, { words("3%.") }, { words("Yes.") })
+    for _ in 1...3 { _ = try await lost.run("summarize this page") }
+    expect(lost.model.told(2).contains("<text>\nPrices"), lost.model.told(2))
+    expect(lost.model.told(3).contains("same as before"), lost.model.told(3))
+    // What the user selected is what they mean.
+    stage.desktop.selected = "Hello."
+    _ = try await stage.run("translate this to Spanish")
+    let told = stage.model.told(3)
+    expect(told.contains("<text selected by the user>\nHello.\n</text>"), told)
+    expect(!told.contains("Prices rose"), told)
+    let (text, _) = SubscriptionModel.unpack(stage.model.inputs[3])
+    expect(text.contains("\n<text selected") && !text.contains("user: <text"), text)
   }
 
   // New words end the wait for a reply to the old ones.
