@@ -95,6 +95,12 @@ enum Lookup {
     friday saturday sunday weather forecast temperature rain raining snow snowing sunny cloudy hot
     cold warm humid windy news
     """)
+  // “This year” is a time. “This page” is on the screen.
+  private static let periods = list(
+    """
+    year month week weekend morning afternoon evening season quarter decade century summer winter
+    spring autumn fall christmas
+    """)
   // Too general to know what is meant without seeing the screen.
   private static let general = list(
     """
@@ -117,6 +123,10 @@ enum Lookup {
       let isName = parts[1] == "s" && !questions.contains(parts[0]) && !pronouns.contains(parts[0])
       return isName ? [parts[0]] : [parts[0], verbs[parts[1]] ?? "not"]
     }
+  }
+
+  private static func withoutPeriods(_ words: [String]) -> [String] {
+    zip(words, words.dropFirst() + [""]).filter { $0 != "this" || !periods.contains($1) }.map(\.0)
   }
 
   // “What time is it in Goa” and “will it rain” point at nothing.
@@ -159,7 +169,7 @@ enum Lookup {
     for verb in ["say", "spell", "pronounce"] where words.starts(with: ["how", "do", "you", verb]) {
       return words.count > 4 && near.isDisjoint(with: words.dropFirst(4))
     }
-    words = withoutIdleIt(words)
+    words = withoutIdleIt(withoutPeriods(words))
     guard let first = words.first, near.isDisjoint(with: words) else { return false }
     let second = words.dropFirst().first
     let goesOn = ["and", "or"].contains(first) || second == "about" && !isOpened

@@ -1994,6 +1994,7 @@ enum ScreenTests {
       "Tell me the capital of Peru.", "What’s 15% of 240?", "When is Diwali?", "What’s a quasar?",
       "How do you say hello in Hindi?", "Is Costco open on Sunday?", "Can dogs eat grapes?",
       "What’s India’s GDP?", "Hey, what’s the news today?",
+      "Who won the Formula 1 championship this year?", "What’s on in Goa this weekend?",
     ] { expect(Lookup.fits(text), text) }
     for text in [
       "What does this say?", "Who sent the last email?", "What’s the total in column C?",
@@ -2004,6 +2005,7 @@ enum ScreenTests {
       "How old is he?",
       "How to merge cells?", "Is dark mode on?", "Tell me what changed", "Translate this to Hindi",
       "Send Sam the weather", "Find the cheapest flight to Goa", "",
+      "Who won this game?", "How many meetings are there this week?", "Which year is this?",
     ] { expect(!Lookup.fits(text), text) }
     // Right after an answer, short words go on from it.
     let answer = "It will be sunny in Goa."
