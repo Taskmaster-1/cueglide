@@ -1,8 +1,10 @@
 use crate::{
-    Mic, Panel,
+    Mic, Panel, answer,
     companion::{self, State},
 };
-use rune::{Color, Drag, El, Icon, Phase, ScrollSpec, Spring, TextStyle, col, el, icon, row, text};
+use rune::{
+    Color, Drag, El, Icon, Phase, ScrollSpec, Spring, TextStyle, Tx, col, el, icon, row, text,
+};
 
 const CHECK: Icon = Icon {
     name: "cue-done",
@@ -30,6 +32,50 @@ fn pill(words: &str) -> El {
         .radius(23.)
         .fill(c("#19181F"))
         .child(label(words, "#F8F7FD").truncate_fade())
+}
+
+// Words that take more than one line, over the sites they came from.
+fn note(words: &str, links: Vec<(String, String)>) -> El {
+    let sites = links.into_iter().enumerate().map(|(i, (site, address))| {
+        row()
+            .key(format!("source{i}"))
+            .role("link")
+            .label(format!("Open {site}"))
+            .help(address.clone())
+            .center_y()
+            .min_w(0.)
+            .h(20.)
+            .child(label(&site, "#C5B7FF").truncate_fade())
+            .on_press(move |_: &mut Panel, tx: &mut Tx| {
+                let _ = tx.open_url(&address);
+            })
+    });
+    let sites: Vec<El> = sites.collect();
+    let mut note = col()
+        .key("notice")
+        .grow(1.)
+        .min_w(0.)
+        .h_full()
+        .px(14.)
+        .py(10.)
+        .gap(5.)
+        .radius(16.)
+        .fill(c("#19181F"))
+        .child(
+            col()
+                .key("notice-scroll")
+                .grow(1.)
+                .min_h(0.)
+                .w_full()
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(label(words, "#F8F7FD").wrap().w_full()),
+        );
+    if !sites.is_empty() {
+        note = note.child(row().key("sources").w_full().gap(12.).children(sites));
+    }
+    note
 }
 
 fn mark(s: &Panel, scale: f32) -> El {
@@ -163,20 +209,15 @@ pub fn view(s: &Panel, scale: f32) -> El {
                     ),
             ),
         State::Screen(step) => pill(step),
-        State::Answer(text) if s.agent.size().1 == companion::SMALL.1 => pill(text),
-        State::Notice(message) | State::Answer(message) => col()
-            .key("notice")
-            .grow(1.)
-            .min_w(0.)
-            .h_full()
-            .px(14.)
-            .py(10.)
-            .radius(16.)
-            .fill(c("#19181F"))
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(label(message, "#F8F7FD").wrap().w_full()),
+        State::Answer(raw) => {
+            let answer = answer::read(raw);
+            if s.agent.size().1 == companion::SMALL.1 {
+                pill(&answer.text)
+            } else {
+                note(&answer.text, answer.links)
+            }
+        }
+        State::Notice(message) => note(message, vec![]),
         _ => return root.child(mark(s, scale)),
     };
     root.child(detail).child(mark(s, scale))

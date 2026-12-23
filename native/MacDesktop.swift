@@ -393,6 +393,10 @@ final class MacDesktop: ScreenDesktop {
   }
 
   func focus() -> ScreenFocus {
+    // Outside a task, nothing else limits how long a stuck app can take.
+    let isAlone = watched == nil
+    if isAlone { AXUIElementSetMessagingTimeout(system, 0.25) }
+    defer { if isAlone { AXUIElementSetMessagingTimeout(system, 0) } }
     var focus = ScreenFocus()
     let app = front()
     focus.app = app?.localizedName ?? "the current app"

@@ -430,7 +430,7 @@ enum Computer {
             if isLong { emit("step", label) }
           })
         // Without a model, a list of results is as far as it goes.
-        guard !text.isEmpty, control != nil || text != request else { return nil }
+        guard !text.isEmpty, control != nil || text != plan.started else { return nil }
         front = NSWorkspace.shared.frontmostApplication
         note = "Steps already taken for this request: \(done.joined(separator: "; ")). Do the rest."
       } catch {
@@ -471,7 +471,8 @@ enum Computer {
       try await control.agree(review)
       emit("screen")
     }
-    emit("step", "Looking at your screen")
+    let isLookup = note == nil && Lookup.fits(request)
+    emit("step", isLookup ? "Looking it up" : "Looking at your screen")
     defer { control.finishRequest() }
     return try await control.agent().run(request, note: note, since: since)
   }

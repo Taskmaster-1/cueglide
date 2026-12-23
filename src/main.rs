@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod answer;
 mod apps;
 mod companion;
 mod draft;
@@ -321,6 +322,14 @@ fn main() {
             ("answer", |s| {
                 s.agent.state = companion::State::Answer(
                     "Your reply to Sam is written. Want me to send it?".into(),
+                );
+                s.mic = Mic::Listening;
+            }),
+            ("sources", |s| {
+                s.agent.state = companion::State::Answer(
+                    "Goa will be sunny tomorrow, with a high of 31 degrees. \
+                     [weather.com](https://weather.com/goa)"
+                        .into(),
                 );
                 s.mic = Mic::Listening;
             }),

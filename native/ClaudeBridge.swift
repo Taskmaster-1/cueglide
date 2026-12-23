@@ -124,7 +124,7 @@ enum ClaudeBridge {
     // Keep the interactive client in the foreground terminal process group.
     let args = [
       "env", "claude", "--strict-mcp-config", "--mcp-config", String(decoding: data, as: UTF8.self),
-      "--tools", "", "--append-system-prompt",
+      "--tools", "WebSearch", "--allowedTools", "WebSearch", "--append-system-prompt",
       "When the user wants Cueglide, call cueglide_listen. After each result use cueglide_step until finish.",
     ]
     var argv = args.map { strdup($0) } + [nil]

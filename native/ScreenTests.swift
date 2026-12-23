@@ -95,6 +95,14 @@ private final class PretendModel: ScreenModel {
   var inputs: [[[String: Any]]] = []
   var closed = 0
   var finished = 0
+  // Questions about the world. One that isn't expected needs the screen.
+  var lookups: [() throws -> String?] = []
+  var questions: [String] = []
+  func answer(_ question: String, about: String) async throws -> String? {
+    guard !lookups.isEmpty else { return nil }
+    questions.append(question)
+    return try lookups.removeFirst()()
+  }
   func finish() { finished += 1 }
   func warm() {}
   func close() { closed += 1 }
@@ -160,6 +168,12 @@ enum ScreenTests {
   // Explicit opt-in only. No display capture, microphone, or desktop actions.
   static func probe(_ provider: ScreenProvider) async throws {
     let model = try SubscriptionModel(provider)
+    // The app also tries once more when the provider starts over.
+    func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+      do { return try await model.respond(input) } catch is ConversationLost {
+        return try await model.respond(input)
+      }
+    }
     let image = NSImage(size: NSSize(width: 400, height: 150), flipped: false) { rect in
       NSColor.white.setFill()
       rect.fill()
@@ -174,7 +188,7 @@ enum ScreenTests {
       throw TaskFailure("Couldn’t render the test card.")
     }
     let url = "data:image/jpeg;base64," + (try Pixels.jpeg(bitmap)).base64EncodedString()
-    let first = try await model.respond([
+    let first = try await respond([
       [
         "role": "user",
         "content": [
@@ -190,7 +204,7 @@ enum ScreenTests {
     guard case .computer(_, let actions, _)? = first.calls.first,
       actions == [.type("LIME 472")]
     else { throw TaskFailure("Unexpected response to card.") }
-    let second = try await model.respond([
+    let second = try await respond([
       [
         "role": "user",
         "content": [
@@ -213,6 +227,13 @@ enum ScreenTests {
     print("Passed synthetic image, action and follow-up for " + provider.title)
   }
 
+  // Explicit opt-in only. Asks one question about the world.
+  static func ask(_ provider: ScreenProvider, _ question: String) async throws {
+    let model = try SubscriptionModel(provider)
+    let answer = try await model.answer(question, about: Lookup.about)
+    print(answer ?? "Needs the screen.")
+  }
+
   static func run() async throws {
     actions()
     try chords()
@@ -226,6 +247,8 @@ enum ScreenTests {
     try await recovery()
     try await listening()
     try await controls()
+    questions()
+    try await lookups()
     routing()
     try await subscriptions()
     try await batches()
@@ -953,6 +976,7 @@ enum ScreenTests {
       } catch is TaskFailure {}
     }
     expect(try parse("finish", "Done").text == "Done")
+    expect(try parse("finish", String(repeating: "long ", count: 800)).text.count > 3000)
     for (action, name, key) in [
       ("controls", "controls", "steps"), ("open_url", "open_url", "url"),
       ("open_app", "open_app", "name"), ("confirm", "confirm", "step"),
@@ -1315,6 +1339,112 @@ enum ScreenTests {
     expect(blank.model.told(2).contains("no list of controls"))
   }
 
+  private static func questions() {
+    for text in [
+      "What’s the weather in Goa tomorrow?", "Who won last night?", "When do the Lakers play next?",
+      "What is the capital of Peru?", "How much is 50 dollars in rupees?", "Will it rain?",
+      "What time is it in Tokyo?", "Define serendipity.", "Translate good morning to Japanese.",
+      "Tell me about the Taj Mahal.", "Can you tell me who invented the telephone?",
+      "Tell me the capital of Peru.", "What’s 15% of 240?", "When is Diwali?", "What’s a quasar?",
+      "How do you say hello in Hindi?", "Is Costco open on Sunday?", "Can dogs eat grapes?",
+      "What’s India’s GDP?", "Hey, what’s the news today?",
+    ] { expect(Lookup.fits(text), text) }
+    for text in [
+      "What does this say?", "Who sent the last email?", "What’s the total in column C?",
+      "What’s playing?", "Is Slack open?", "What’s the price?", "What’s the phone number?",
+      "What’s the weather in Goa and send it to Sam?", "How do I export as PDF?", "Click Save",
+      "What’s on my calendar?", "Which one is cheapest?", "Is there a faster way?", "Who is this?",
+      "What’s the rating?", "How many reviews?", "What about Paris?", "And tomorrow?",
+      "How old is he?",
+      "How to merge cells?", "Is dark mode on?", "Tell me what changed", "Translate this to Hindi",
+      "Send Sam the weather", "Find the cheapest flight to Goa", "",
+    ] { expect(!Lookup.fits(text), text) }
+    // Right after an answer, short words go on from it.
+    let answer = "It will be sunny in Goa."
+    for text in ["And tomorrow?", "What about Paris?", "How old is he?", "How hot is it there?"] {
+      expect(Lookup.fits(text, after: answer), text)
+    }
+    for text in ["And send it to Sam", "Open it", "What does it say?", "Goa", "Make it shorter"] {
+      expect(!Lookup.fits(text, after: answer), text)
+    }
+    expect(Lookup.fits("Goa", after: "Which city do you mean?"))
+    expect(!Lookup.fits("Click the first link", after: "Which city do you mean?"))
+    expect(Lookup.answer(in: " SCREEN.\n") == nil && Lookup.answer(in: "") == nil)
+    expect(Lookup.answer(in: "Screen time is up.\n") == "Screen time is up.")
+    expect(Lookup.about.contains("Local time: "))
+  }
+
+  private static func lookups() async throws {
+    let s = Stage()
+    s.model.lookups = [{ "Sunny, 31 degrees. [imd.gov.in](https://mausam.imd.gov.in)" }]
+    let sunny = "Sunny, 31 degrees. [imd.gov.in](https://mausam.imd.gov.in)"
+    expect(try await s.run("What’s the weather in Goa tomorrow?") == sunny)
+    // Nobody looked at the screen for that.
+    expect(s.desktop.pictures == 0 && s.model.inputs.isEmpty)
+    expect(s.events == ["step Looking it up"])
+    s.model.lookups = [{ "Rain." }]
+    expect(try await s.run("And on Friday?") == "Rain." && s.model.questions.count == 2)
+    // A request about the screen comes with what was said before it.
+    s.plan({ words("Done.") })
+    _ = try await s.run("Put that in the note")
+    let told = s.model.told(0)
+    expect(
+      told.hasPrefix("user: What’s the weather in Goa tomorrow?\nassistant: Sunny, 31 degrees."),
+      told)
+    expect(told.contains("assistant: Rain.\ndeveloper: App in front") && told.hasSuffix("the note"))
+    expect(s.desktop.pictures == 1)
+    // “And on Friday” is now about the note.
+    s.model.lookups = [{ "Rain." }]
+    s.plan({ words("Ok.") })
+    expect(try await s.run("And on Friday?") == "Ok." && s.model.questions.count == 2)
+
+    // The model asks for the screen, fails, or the user adds something.
+    for reason in ["needs the screen", "fails", "loses the connection", "more words"] {
+      let s = Stage()
+      s.model.lookups = [
+        {
+          switch reason {
+          case "fails": throw TaskFailure("Limit reached.")
+          case "loses the connection": throw ConversationLost()
+          case "more words": s.inbox.push("say\tactually in this window")
+          default: return nil
+          }
+          return "Lima."
+        }
+      ]
+      s.plan({ words("From the screen.") })
+      expect(try await s.run("What is the capital of Peru?") == "From the screen.", reason)
+      expect(s.desktop.pictures == 1 && s.model.questions.count == 1, reason)
+      expect(s.events.prefix(1) == ["step Looking it up"], reason)
+      expect(s.events.contains("step Looking at your screen"), reason)
+      let isMore = reason == "more words"
+      expect(s.model.told(0).hasSuffix(isMore ? "\nactually in this window" : "of Peru?"), reason)
+      expect(!s.model.told(0).contains("Lima."), reason)
+    }
+    let slow = Stage()
+    slow.model.lookups = [{ throw Pause("The model took too long.") }]
+    expect(try await slow.run("Who won last night?") == "The model took too long.")
+    expect(slow.model.closed == 1 && slow.desktop.pictures == 0)
+
+    // What was already done says that this is about the screen.
+    let begun = Stage()
+    begun.model.lookups = [{ "Lima." }]
+    begun.plan({ words("Ok.") })
+    _ = try await begun.agent.run("What is the capital of Peru?", note: "Opened Maps.")
+    expect(begun.model.questions.isEmpty && begun.model.told(0).contains("Sample. Opened Maps."))
+
+    // An address must not carry a sign-in or a card number to a site.
+    let leak = Stage()
+    leak.answers = ["reply\tno"]
+    leak.plan(
+      { tool("open_url", ["url": "https://sam:pass@example.com/"]) },
+      { tool("open_url", ["url": "https://example.com/?q=4242%204242%204242%204242"]) },
+      { words("Ok.") })
+    _ = try await leak.run()
+    expect(leak.desktop.log.isEmpty && leak.model.told(1).contains("sign-in name"))
+    expect(leak.reviews == ["Send a card or ID number to example.com?"])
+  }
+
   private static func routing() {
     for text in [
       "scroll down", "click Save", "type hello there", "make this shorter", "where is Search",
@@ -1366,6 +1496,7 @@ enum ScreenTests {
       }
     }
     model.turns = Array(repeating: answer, count: 20)
+    model.lookups = [{ "Spain won 2–1. [bbc.com](https://www.bbc.com/sport)" }]
     // The panel's test starts without this file and removes it afterwards.
     let consent = FileManager.default.temporaryDirectory
       .appending(path: "cueglide-rehearsal-\(getppid())")
@@ -1472,7 +1603,8 @@ enum ScreenTests {
     }
     expect(actions == [.click(.left, CGPoint(x: 3, y: 4), []), .wait] && first.text == "On it.")
     let second = try await socket.respond([["type": "computer_call_output", "call_id": "c1"]])
-    expect(second.text == "Done." && second.calls.isEmpty && plain.connections == 1)
+    // One connection for the screen, and one for questions about the world.
+    expect(second.text == "Done." && second.calls.isEmpty && plain.connections == 2)
     let (one, two) = (plain.seen[0], plain.seen[1])
     expect(one["type"] as? String == "response.create" && one["previous_response_id"] == nil)
     expect(one["model"] as? String == "gpt-6.1-terra" && one["store"] as? Bool == false)
@@ -1486,8 +1618,35 @@ enum ScreenTests {
       _ = try await socket.respond([])
       expect(false)
     } catch is ConversationLost {}
-    expect(try await socket.respond([]).text == "Done." && plain.connections == 2)
+    expect(try await socket.respond([]).text == "Done." && plain.connections == 3)
     expect(plain.seen.last?["previous_response_id"] == nil)
+
+    // A question about the world can search, sees no picture and names its sources.
+    let cited: [String: Any] = [
+      "type": "message", "role": "assistant",
+      "content": [
+        [
+          "type": "output_text", "text": "Spain won ([fifa.com](https://fifa.com/a)).",
+          "annotations": [
+            ["type": "url_citation", "url": "https://fifa.com/a", "title": "Final"],
+            ["type": "url_citation", "url": "https://www.bbc.com/b", "title": "Report"],
+          ],
+        ] as [String: Any]
+      ],
+    ]
+    let search = try Server { turn, _ in turn == 3 ? nil : [completed("w\(turn)", [cited])] }
+    let asking = ModelSocket(key: "test-key", url: await search.start())
+    let source = "Spain won ([fifa.com](https://fifa.com/a)). [www.bbc.com](https://www.bbc.com/b)"
+    expect(try await asking.answer("Who won?", about: "Now.") == source)
+    expect((search.seen[0]["tools"] as? [[String: String]]) == [["type": "web_search"]])
+    expect(search.seen[0]["instructions"] as? String == Lookup.instructions)
+    expect(try await asking.answer("And before?", about: "Now.") == source)
+    expect(search.seen[1]["previous_response_id"] as? String == "w1")
+    // The connection was lost, so it hears again what was asked before.
+    expect(try await asking.answer("And then?", about: "Now.") == source)
+    let again = search.seen[3]["input"] as? [[String: Any]] ?? []
+    expect(search.seen[3]["previous_response_id"] == nil && again.count == 6)
+    expect(again.first?["content"] as? String == "Who won?")
 
     func failure(_ events: [[String: Any]]?, patience: Duration = .seconds(5)) async throws -> Error
     {

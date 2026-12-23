@@ -308,9 +308,9 @@ enum OutlineTests {
     prepare(app)
     var keys: [String] = []
     var problem: String?
-    do { try await work(steps, in: app) { keys.append($0.joined(separator: "+")) } } catch let
-      failure as TaskFailure
-    { problem = failure.message }
+    do {
+      try await work(steps, in: app, press: { keys.append($0.joined(separator: "+")) })
+    } catch let failure as TaskFailure { problem = failure.message }
     return (field.text, app.log + keys, problem)
   }
 

@@ -143,10 +143,16 @@ struct Voice {
       return
     }
     #if COMPUTER_TESTS
-      if mode == "--test-subscription", args.count == 3,
+      if mode == "--test-subscription", args.count >= 3,
         let provider = ScreenProvider(rawValue: args[2])
       {
-        do { try await ScreenTests.probe(provider) } catch let failure as TaskFailure {
+        do {
+          if args.count > 3 {
+            try await ScreenTests.ask(provider, args[3])
+          } else {
+            try await ScreenTests.probe(provider)
+          }
+        } catch let failure as TaskFailure {
           print(failure.message)
           exit(1)
         } catch {

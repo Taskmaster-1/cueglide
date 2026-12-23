@@ -2,20 +2,24 @@ import Foundation
 
 // Synchronous pipe I/O stays off the UI actor. Only plain data crosses back.
 private actor ProviderSession {
-  private var codex: CodexThread?
+  private var codex: CodexClient?
   private var claude: AgentPipe?
 
   func prepare() throws {
     guard codex == nil else { return }
-    let client = try CodexThread()
+    let client = try CodexClient()
     try client.start()
     codex = client
   }
 
   func turn(_ provider: ScreenProvider, text: String, image: String?) throws -> Data {
     if provider == .chatgpt {
+      if let codex, !codex.process.isRunning {
+        self.codex = nil
+        throw ConversationLost()
+      }
       try prepare()
-      return try codex!.turn(text, image: image)
+      return try codex!.turn(.screen, text, image: image)
     }
     if claude == nil { claude = try ClaudeBridge.connect() }
     let pipe = claude!
@@ -31,6 +35,19 @@ private actor ProviderSession {
     let reply = try pipe.read()
     if SubscriptionModel.finished(reply) { claude = nil }
     return try JSONSerialization.data(withJSONObject: reply)
+  }
+
+  // Codex keeps a second conversation for these. Claude Code answers in the
+  // one it has, and its next reply waits for the picture if it needs one.
+  func answer(_ provider: ScreenProvider, _ question: String) throws -> String? {
+    if provider == .claude {
+      let text = "developer: \(Lookup.withoutPicture)\n\(question)"
+      let reply = try SubscriptionModel.decode(turn(provider, text: text, image: nil))
+      return reply.calls.isEmpty ? reply.text : nil
+    }
+    try prepare()
+    guard let codex, codex.canSearch else { return nil }
+    return Lookup.answer(in: String(decoding: try codex.turn(.web, question), as: UTF8.self))
   }
 
   // Claude Code is still waiting for the result of its last step.
@@ -66,15 +83,18 @@ final class SubscriptionModel: ScreenModel {
     guard provider == .claude else { return }
     Task { [session] in await session.finish() }
   }
+  func answer(_ question: String, about: String) async throws -> String? {
+    try await session.answer(provider, "developer: \(about)\nuser: \(question)")
+  }
 
   nonisolated static let instructions =
     ScreenAgent.instructions + """
 
 
       # Steps
-      Work only through Cueglide, without files or shell commands. Every reply is a list of
-      steps. A step has an action, and text, x, y and dy. Use zero for unused numbers and an
-      empty string for unused text.
+      Work only through Cueglide, without files or shell commands. The one other tool you may use
+      is a web search. Every reply is a list of steps. A step has an action, and text, x, y and
+      dy. Use zero for unused numbers and an empty string for unused text.
       - controls: work the numbered controls. In text, write one line for each:
       \(ControlStep.help)
       - open_url: text is a full https address. open_app: text is the app's name.
@@ -158,7 +178,7 @@ final class SubscriptionModel: ScreenModel {
 
   // Keep the wire format shared by Codex and MCP. Parse only unsigned pixel
   // pairs, with a bounded cost even for a path that doubles back on itself.
-  private static func stroke(from start: CGPoint, through text: String) -> [CGPoint]? {
+  private nonisolated static func stroke(from start: CGPoint, through text: String) -> [CGPoint]? {
     let pairs = text.split(separator: " ")
     guard (1...127).contains(pairs.count) else { return nil }
     var points = [start]
@@ -179,7 +199,7 @@ final class SubscriptionModel: ScreenModel {
     return points.contains { hypot($0.x - start.x, $0.y - start.y) >= 4 } ? points : nil
   }
 
-  static func decode(_ data: Data) throws -> ScreenReply {
+  nonisolated static func decode(_ data: Data) throws -> ScreenReply {
     let bad = TaskFailure("The provider returned an unsupported step. Stopped.")
     guard var steps = (try? JSONDecoder().decode(Plan.self, from: data))?.steps,
       (1...4).contains(steps.count)
@@ -207,6 +227,12 @@ final class SubscriptionModel: ScreenModel {
         return ScreenReply(calls: calls + [tool(step.action, [key: step.text])])
       }
     }
+    // Links to its sources make an answer longer than any other step.
+    if calls.isEmpty, steps.count == 1, let step = steps.first, step.action == "finish",
+      !step.text.isEmpty, step.text.utf8.count <= 6000
+    {
+      return ScreenReply(text: step.text)
+    }
     var actions: [ScreenAction?] = []
     for p in steps {
       guard steps.count == 1 || ["click", "fill"].contains(p.action),
@@ -216,7 +242,6 @@ final class SubscriptionModel: ScreenModel {
       let at = CGPoint(x: p.x, y: p.y)
       let action: ScreenAction
       switch p.action {
-      case "finish" where !p.text.isEmpty && calls.isEmpty: return ScreenReply(text: p.text)
       case "click": action = .click(.left, at, [])
       case "double_click": action = .doubleClick(at, [])
       case "drag":

@@ -163,6 +163,18 @@ enum InstantTests {
     expect(
       read("turn on Bluetooth")
         == "settings com.apple.BluetoothSettings | → turn on Bluetooth")
+    // Without a model, the list of results is as far as it goes.
+    for (text, started) in [
+      ("Play lofi beats on YouTube.", "Play lofi beats on YouTube"),
+      ("Open Notes and play lofi beats on YouTube", "play lofi beats on YouTube"),
+      ("Play lofi beats on YouTube and close this tab", "Play lofi beats on YouTube"),
+      ("Open Gmail and tell me what’s new", ""),
+    ] {
+      let setting = Instant.Setting(installed: { apps.contains($0.lowercased()) }, region: "US")
+      let plan = Instant.plan(text, in: setting)
+      expect(plan?.started == started, "\(text): \(plan?.started ?? "no plan")")
+      expect((plan?.rest == started) == (!started.isEmpty && !text.contains("close")), text)
+    }
     // These always ran on this Mac, and still go the same way.
     for text in ["open Notes then scroll down", "scroll down", "click Save", "open Notes"] {
       expect(read(text) == "", text)

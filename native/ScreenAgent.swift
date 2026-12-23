@@ -25,7 +25,11 @@ final class ScreenAgent {
   private var past: [(asked: String, answer: String)] = []
   private var said: [String] = []
   private var steps: [String] = []
+  // What was already done for this request before the model was asked.
+  private var note: String?
   private var forgotten = false
+  // The last request was a question about the world, so “and tomorrow?” is too.
+  private var lookedUp = false
   // Results and words the model has not been given yet.
   private var unsent: [[String: Any]] = []
   private var picture: ScreenPicture?
@@ -64,6 +68,8 @@ final class ScreenAgent {
     open_url can go straight to a page of results or a filled-in search. In apps, use menu items \
     and keyboard shortcuts with CMD.
     - Use read for the whole text of a window or page instead of scrolling through it.
+    - If you have a web search, use it for facts the screen doesn't show, since that is quicker \
+    than a browser. Keep names, numbers and other private details on the screen out of it.
     - Check each new picture before going on. If a step had no effect, try another way instead of \
     repeating it. Use wait while something is loading.
     - In a chat box ENTER sends and SHIFT+ENTER starts a new line.
@@ -99,6 +105,8 @@ final class ScreenAgent {
     # Finishing
     - Stop once the picture shows the result. Answer in one or two short, plain sentences: what \
     they wanted to know, or what changed. Say so plainly if something didn't work.
+    - After a web search, end with at most two sources as Markdown links named after their site, \
+    such as [bbc.com](https://www.bbc.com/news).
     - If only the user can make a choice, ask one short question.
     """
 
@@ -130,7 +138,7 @@ final class ScreenAgent {
     var input: [[String: Any]] = past.suffix(6).flatMap {
       [Self.message("user", $0.asked), Self.message("assistant", $0.answer)]
     }
-    var about = desktop.setting
+    var about = setting
     if !steps.isEmpty {
       about +=
         " The connection dropped partway through the user’s next request. The steps already taken "
@@ -142,13 +150,23 @@ final class ScreenAgent {
     return input
   }
 
+  private var setting: String { [desktop.setting, note].compactMap { $0 }.joined(separator: " ") }
   private var summary: String { "Steps so far: " + steps.suffix(40).joined(separator: "; ") + "." }
 
   private func respond() async throws -> ScreenReply {
     let input = forgotten ? try await recap() : unsent
     unsent = []
     forgotten = false
-    // Keep the panel informed through a long wait.
+    return try await waiting {
+      do { return try await model.respond(input) } catch is ConversationLost {}
+      do { return try await model.respond(try await recap()) } catch is ConversationLost {
+        throw Pause("I lost the connection to OpenAI. Say “continue” to try again.")
+      }
+    }
+  }
+
+  // Keeps the panel informed through a long wait.
+  private func waiting<T>(_ work: () async throws -> T) async throws -> T {
     let pulse = Task {
       while true {
         try await Task.sleep(for: .seconds(15))
@@ -156,10 +174,7 @@ final class ScreenAgent {
       }
     }
     defer { pulse.cancel() }
-    do { return try await model.respond(input) } catch is ConversationLost {}
-    do { return try await model.respond(try await recap()) } catch is ConversationLost {
-      throw Pause("I lost the connection to OpenAI. Say “continue” to try again.")
-    }
+    return try await work()
   }
 
   private func show(_ step: String) {
@@ -179,26 +194,18 @@ final class ScreenAgent {
   func run(_ request: String, note: String? = nil, since: TimeInterval? = nil) async throws
     -> String
   {
-    show("Looking at your screen")
-    said = [request] + (try await ears.listen())
+    self.note = note
+    said = [request]
     steps = []
     approval = nil
     typed = ""
     draft = ""
     shifts = 0
-    let answer: String
+    var answer: String?
     do {
-      var picture = try await look()
-      if let since {
-        try await desktop.settle(.patient, since: since)
-        picture = try await look()
-      }
-      let about = [desktop.setting, note].compactMap { $0 }.joined(separator: " ")
-      unsent += [
-        Self.message("developer", about),
-        Self.message("user", said.joined(separator: "\n"), picture),
-      ]
-      answer = try await work()
+      if note == nil { answer = try await lookUp(request) }
+      lookedUp = answer != nil
+      if answer == nil { answer = try await watch(since) }
     } catch let pause as Pause {
       // The model is still waiting for a result, so the next request starts over.
       model.close()
@@ -211,10 +218,43 @@ final class ScreenAgent {
       picture = nil
       throw error
     }
-    past.append((said.joined(separator: "\n"), steps.isEmpty ? answer : summary + " " + answer))
+    let closing = answer ?? ""
+    past.append((said.joined(separator: "\n"), steps.isEmpty ? closing : summary + " " + closing))
     await desktop.close()
     picture = nil
+    return closing
+  }
+
+  // A question about the world needs no picture. Nil if it does after all, or
+  // if the user added to it.
+  private func lookUp(_ request: String) async throws -> String? {
+    guard Lookup.fits(request, after: lookedUp ? past.last?.answer : nil) else { return nil }
+    show("Looking it up")
+    let answer = try await waiting { () -> String? in
+      do { return try await model.answer(request, about: Lookup.about) } catch let error
+        where error is TaskFailure || error is ConversationLost
+      { return nil }
+    }
+    said += try await ears.listen()
+    guard let answer, said.count == 1 else { return nil }
+    // The conversation about the screen should know this too.
+    unsent += [Self.message("user", request), Self.message("assistant", answer)]
     return answer
+  }
+
+  private func watch(_ since: TimeInterval?) async throws -> String {
+    show("Looking at your screen")
+    said += try await ears.listen()
+    var picture = try await look()
+    if let since {
+      try await desktop.settle(.patient, since: since)
+      picture = try await look()
+    }
+    unsent += [
+      Self.message("developer", setting),
+      Self.message("user", said.joined(separator: "\n"), picture),
+    ]
+    return try await work()
   }
 
   private func work() async throws -> String {
@@ -371,6 +411,7 @@ final class ScreenAgent {
     case "open_app", "open_url":
       let app = name == "open_app" ? argument("name") : nil
       let url = URL(string: argument("url"))
+      if let url, let problem = try await refuse(url) { return Outcome(problem) }
       if try await stepAside() {
         return Outcome("The user was using the Mac, so this didn’t happen.", .result)
       }
@@ -383,6 +424,17 @@ final class ScreenAgent {
       return Outcome("Opened.", .result)
     default: return Outcome("There is no tool with that name.")
     }
+  }
+
+  // An address can carry something private to whoever runs the site.
+  private func refuse(_ url: URL) async throws -> String? {
+    if url.user() != nil || url.password() != nil {
+      return "This address holds a sign-in name. Use one without it."
+    }
+    let text = url.absoluteString.removingPercentEncoding ?? url.absoluteString
+    guard Risk.holdsPrivateNumber(text) else { return nil }
+    let question = "Send a card or ID number to \(url.host() ?? "this site")?"
+    return try await allowed(.pay, question) ? nil : "Stopped: " + Self.declined
   }
 
   // MARK: Listed controls

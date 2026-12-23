@@ -9,9 +9,8 @@ enum ScreenOption: String, CaseIterable {
 
   var isOn: Bool {
     // Test processes choose for themselves. They never read the user's choice.
-    if self == .askEveryStep, let choice = ProcessInfo.processInfo.environment["CUEGLIDE_ASK"] {
-      return choice == "1"
-    }
+    let name = self == .askEveryStep ? "CUEGLIDE_ASK" : "CUEGLIDE_STANDARD_SPEED"
+    if let choice = ProcessInfo.processInfo.environment[name] { return choice == "1" }
     return FileManager.default.fileExists(atPath: file.path)
   }
 
@@ -42,6 +41,11 @@ enum ScreenProvider: String, CaseIterable {
   }
 
   static var codex: URL? {
+    #if COMPUTER_TESTS
+      if let path = ProcessInfo.processInfo.environment["CUEGLIDE_TEST_CODEX"] {
+        return URL(fileURLWithPath: path)
+      }
+    #endif
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     return [
       "\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin",

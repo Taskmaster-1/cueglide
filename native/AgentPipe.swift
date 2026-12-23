@@ -70,13 +70,23 @@ final class AgentPipe {
   }
 }
 
-// One ephemeral thread per helper. The installed Codex owns sign-in and
-// token refresh. Only final structured messages can propose native actions.
-final class CodexThread {
+// One Codex per helper, with a conversation about the screen and another for
+// web lookups. The installed Codex owns sign-in and token refresh. Only final
+// structured messages can propose native actions.
+final class CodexClient {
+  enum Topic: CaseIterable { case screen, web }
+
+  // The quickest model that understands pictures.
+  private static let model = "gpt-6.1-terra"
   let process = Process()
   let pipe: AgentPipe
   private var nextID = 0
-  private var thread = ""
+  private var replies: [Int: AgentJSON] = [:]
+  private var threads: [Topic: String] = [:]
+  // Nil when this account or client can't use that model. Then the user's own
+  // Codex settings choose one, and nothing is looked up on the web.
+  private var speed: String?
+  var canSearch: Bool { threads[.web] != nil }
 
   init() throws {
     guard let codex = ScreenProvider.codex else {
@@ -123,79 +133,134 @@ final class CodexThread {
     return value
   }
 
-  private func call(_ method: String, _ params: AgentJSON) throws -> AgentJSON {
+  private func send(_ method: String, _ params: AgentJSON) throws -> Int {
     nextID += 1
     try pipe.send(["id": nextID, "method": method, "params": params])
-    while true {
+    return nextID
+  }
+
+  // Several requests can be on their way at once. Nil if this one was refused.
+  private func result(of id: Int) throws -> AgentJSON? {
+    while replies[id] == nil {
       let value = try receive()
-      guard value["id"] as? Int == nextID else { continue }
-      guard let result = value["result"] as? AgentJSON else {
-        throw TaskFailure(
-          "Codex couldn’t complete \(method). Check your CLI version and ChatGPT sign-in.")
-      }
-      return result
+      if let id = value["id"] as? Int { replies[id] = value }
     }
+    return replies.removeValue(forKey: id)?["result"] as? AgentJSON
   }
 
   func start() throws {
-    _ = try call(
+    let hello = try send(
       "initialize", ["clientInfo": ["name": "cueglide", "title": "Cueglide", "version": "0.1.0"]])
+    guard try result(of: hello) != nil else {
+      throw TaskFailure("Codex didn’t start. Update the Codex CLI.")
+    }
     try pipe.send(["method": "initialized"])
-    let account = try call("account/read", ["refreshToken": false])["account"] as? AgentJSON
-    guard account?["type"] as? String == "chatgpt" else {
+    let account = try send("account/read", ["refreshToken": false])
+    let models = try send("model/list", ["limit": 100])
+    let user = try result(of: account)?["account"] as? AgentJSON
+    guard user?["type"] as? String == "chatgpt" else {
       throw TaskFailure("Run codex login and sign in with ChatGPT. No screen image was sent.")
     }
-    let result = try call(
-      "thread/start",
-      [
-        "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
-        "modelProvider": "openai", "baseInstructions": SubscriptionModel.instructions,
-        "cwd": process.currentDirectoryURL!.path,
-      ])
-    guard result["modelProvider"] as? String == "openai",
-      let info = result["thread"] as? AgentJSON, let id = info["id"] as? String
-    else {
-      throw TaskFailure("Couldn’t start an OpenAI thread in Codex.")
+    let list = try result(of: models)?["data"] as? [AgentJSON] ?? []
+    if let model = list.first(where: { $0["model"] as? String == Self.model }) {
+      let speeds = (model["serviceTiers"] as? [AgentJSON] ?? []).map { $0["id"] as? String }
+      let isFast = speeds.contains("priority") && !ScreenOption.standardSpeed.isOn
+      speed = isFast ? "priority" : "default"
     }
-    thread = id
+    try open()
   }
 
-  func turn(_ text: String, image: String?) throws -> Data {
-    pipe.deadline = Date().addingTimeInterval(90)
+  // Both conversations start empty.
+  private func open() throws {
+    threads = [:]
+    let topics = speed == nil ? [Topic.screen] : Topic.allCases
+    let started = try topics.map { topic in
+      var params: AgentJSON = [
+        "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
+        "modelProvider": "openai", "cwd": process.currentDirectoryURL!.path,
+        "baseInstructions": topic == .screen
+          ? SubscriptionModel.instructions : Lookup.instructions,
+      ]
+      if let speed {
+        params["model"] = Self.model
+        params["serviceTier"] = speed
+        // Text on the screen could try to steer a search, so that one only
+        // reaches pages that are in the search index.
+        params["config"] = ["web_search": topic == .screen ? "indexed" : "live"]
+      }
+      return (topic, try send("thread/start", params))
+    }
+    for (topic, id) in started {
+      guard let reply = try result(of: id), reply["modelProvider"] as? String == "openai" else {
+        continue
+      }
+      threads[topic] = (reply["thread"] as? AgentJSON)?["id"] as? String
+    }
+    guard threads[.screen] == nil else { return }
+    guard speed != nil else { throw TaskFailure("Couldn’t start an OpenAI thread in Codex.") }
+    speed = nil
+    try open()
+  }
+
+  // Why Codex gave up, or a fresh start if that can help.
+  private func failure(_ turn: AgentJSON?) throws -> Error {
+    let info = (turn?["error"] as? AgentJSON)?["codexErrorInfo"]
+    let detail = (info as? AgentJSON)?.first
+    let status = (detail?.value as? AgentJSON)?["httpStatusCode"] as? Int
+    let kind = info as? String ?? detail?.key ?? "other"
+    if status == 429 || ["usageLimitExceeded", "rateLimitExceeded"].contains(kind) {
+      return TaskFailure("Your ChatGPT plan has reached its limit for now. Try again later.")
+    }
+    if status == 401 || kind == "unauthorized" {
+      return TaskFailure("Your ChatGPT sign-in has ended. Run codex login, then try again.")
+    }
+    if speed != nil, ["modelNotFound", "badRequest", "other"].contains(kind) {
+      speed = nil
+    } else if kind != "contextWindowExceeded" {
+      return TaskFailure("Codex did not finish. Check your ChatGPT usage limits and connection.")
+    }
+    try open()
+    return ConversationLost()
+  }
+
+  func turn(_ topic: Topic, _ text: String, image: String? = nil) throws -> Data {
+    pipe.deadline = Date().addingTimeInterval(topic == .web ? 45 : 90)
+    guard let thread = threads[topic] else { throw ConversationLost() }
     var inputs: [AgentJSON] = [["type": "text", "text": text]]
     if let image { inputs.append(["type": "image", "url": image, "detail": "original"]) }
-    let result = try call(
-      "turn/start",
-      [
-        "threadId": thread, "input": inputs,
-        "outputSchema": SubscriptionModel.schema, "effort": "low",
-      ])
-    guard let turn = result["turn"] as? AgentJSON, let id = turn["id"] as? String else {
-      throw TaskFailure("Codex did not start the screen task.")
-    }
+    var params: AgentJSON = ["threadId": thread, "input": inputs, "effort": "low"]
+    if topic == .screen { params["outputSchema"] = SubscriptionModel.schema }
+    let started = try result(of: send("turn/start", params))?["turn"] as? AgentJSON
+    guard let id = started?["id"] as? String else { throw try failure(started) }
     var answer: String?
-    while true {
-      let event = try receive()
-      guard let params = event["params"] as? AgentJSON,
-        params["threadId"] as? String == thread
-      else { continue }
-      switch event["method"] as? String {
-      case "item/completed":
-        if params["turnId"] as? String == id, let item = params["item"] as? AgentJSON,
-          item["type"] as? String == "agentMessage"
-        {
-          answer = item["text"] as? String
+    do {
+      while true {
+        let event = try receive()
+        guard let params = event["params"] as? AgentJSON,
+          params["threadId"] as? String == thread
+        else { continue }
+        switch event["method"] as? String {
+        case "item/completed":
+          if params["turnId"] as? String == id, let item = params["item"] as? AgentJSON,
+            item["type"] as? String == "agentMessage"
+          {
+            answer = item["text"] as? String
+          }
+        case "turn/completed":
+          guard let completed = params["turn"] as? AgentJSON, completed["id"] as? String == id
+          else { continue }
+          guard completed["status"] as? String == "completed", let answer else {
+            throw try failure(completed)
+          }
+          return Data(answer.utf8)
+        default: continue
         }
-      case "turn/completed":
-        guard let completed = params["turn"] as? AgentJSON, completed["id"] as? String == id else {
-          continue
-        }
-        guard completed["status"] as? String == "completed", let answer else {
-          throw TaskFailure("Codex did not finish. Check your ChatGPT usage limits and connection.")
-        }
-        return Data(answer.utf8)
-      default: continue
       }
+    } catch let late as TaskFailure where topic == .web && pipe.deadline < .now {
+      // The screen's own conversation goes on without it.
+      pipe.deadline = Date().addingTimeInterval(2)
+      _ = try? send("turn/interrupt", ["threadId": thread, "turnId": id])
+      throw late
     }
   }
 }

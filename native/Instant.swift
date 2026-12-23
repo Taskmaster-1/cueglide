@@ -59,6 +59,8 @@ extension Instant {
     var steps: [Instant] = []
     // What is left for the usual route, in the user's own words.
     var rest = ""
+    // The part of it that got a head start, such as the search before a choice.
+    var started = ""
   }
 
   // What the words are read against. Only looked up when a phrase needs it.
@@ -88,8 +90,12 @@ extension Instant {
       let starts = ranges(of: joint, in: plan.rest).map {
         tidy(String(plan.rest[..<$0.lowerBound]))
       }
-      let step = (starts + [plan.rest]).lazy.compactMap { opening($0, in: setting) }.first
-      if let step { plan.steps.append(step) }
+      for phrase in starts + [plan.rest] {
+        guard let step = opening(phrase, in: setting) else { continue }
+        plan.steps.append(step)
+        plan.started = phrase
+        break
+      }
       break
     }
     // Commands that always ran on this Mac still do so by themselves.
@@ -370,7 +376,7 @@ extension Instant {
     {
       return keys(chord)
     }
-    if let chord = browsing[words] ?? tabs[words] ?? finder[words] {
+    if [browsing, tabs, finder].contains(where: { $0[words] != nil }) {
       let bundle = setting.focus().bundle
       if Risk.isBrowser(bundle), let chord = browsing[words] ?? tabs[words] {
         let isFirefox = bundle.lowercased().hasPrefix("org.mozilla")
@@ -769,7 +775,7 @@ extension Instant {
   }
 
   // “Salt and pepper” is a search. “Shoes and sort by price” is two requests.
-  private static func isQuery(_ words: String) -> Bool {
+  static func isQuery(_ words: String) -> Bool {
     let verbs =
       "open|click|play|watch|tell|show|find|get|buy|add|sort|filter|send|save|download|read|pick"
       + "|choose|select|compare|summarize|summarise|copy|write|book|order|scroll|go|check|give|let"
