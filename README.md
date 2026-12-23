@@ -50,6 +50,8 @@ For tasks like **“What does this error mean?”** or **“Find the cheapest di
 Simple commands run locally first. With screen control enabled, more complex requests or failed commands can use the selected provider. Cueglide asks for sharing permission separately for each provider. **Images can include other windows on the active display.** [See what leaves your Mac](docs/screen.md#what-leaves-your-mac).
 
 - **Review the next action.** With ChatGPT or Claude, Cueglide can plan up to four steps from one image. One confirmation can cover focusing a named empty field and entering the exact text shown. Cueglide verifies the field again after focus moves. Other clicks, shortcuts and risky actions need separate review. Moving the pointer, scrolling and waiting can happen without a prompt.
+- **[Reuse browser tabs](docs/screen.md#browser-tabs).** When opening a site, Cueglide checks normal Brave, Chrome and Edge windows for that page or an existing session on the same site. macOS may ask for Automation permission.
+- **[Draw on the web](docs/screen.md#browser-drawing).** Try **“Find a real photo of Albert Einstein and draw a portrait using an ink pen.”** In subscription mode Cueglide searches for a reference, selects the tool in a fresh Sketchpad window, draws continuous strokes and saves the result to `~/Pictures/Cueglide`. It stops if it cannot verify a suitable reference.
 - **[Draw a sketch](docs/screen.md#draw-or-drag).** Select a pencil on a blank canvas and say **“Make a sketch of the Mona Lisa.”** ChatGPT and Claude can drag the mouse along a continuous path. You approve each stroke separately.
 - **Change your mind.** Say **“Actually, make it Saturday”** to interrupt the remaining steps or **“Stop”** to end the task. Cueglide looks again when the view changes. Completed actions stay in place.
 - **Stay nearby.** [API mode has different approval rules](docs/screen.md#what-it-asks-first). An approval can cover another action in the same risk category for up to a minute. Avoid tasks you couldn’t undo.
@@ -166,7 +168,7 @@ Cueglide searches the system, local and user Applications folders, including nes
 
 - **Local only** keeps speech, planning and visual lookup on your Mac. Only an explicit visual lookup captures the active window. Selecting this mode clears saved screen sharing approvals.
 - **Screen control** can send your transcribed request, display images, active app name, local time, pointer position and short failure notes to the selected provider. Audio stays on your Mac. The connected client may retain transcripts and images.
-- **Local storage** includes workflows you save. Cueglide keeps no audio recordings, screen images or automatic transcript files. For follow-ups, a helper can stay idle for up to a minute with the microphone off. It keeps a field and window reference, range, character count, text digest and last rewrite instruction.
+- **Local storage** includes workflows you save. Cueglide keeps no audio recordings or automatic transcript files. Browser drawings save a PNG of the paper. Other screen images are transient. For follow-ups, a helper can stay idle for up to a minute with the microphone off. It keeps a field and window reference, range, character count, text digest and last rewrite instruction.
 - **Text edits** use Accessibility directly. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
 
 ## Check the build

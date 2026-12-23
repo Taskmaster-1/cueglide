@@ -394,6 +394,9 @@ enum Computer {
     }
     emit("step", "Looking at your screen")
     defer { control.finishRequest() }
+    if let provider = control.drawingProvider, BrowserDrawing.matches(text) {
+      return try await BrowserDrawing.run(text, provider: provider, ears: ears)
+    }
     return try await control.agent().run(text, note: note)
   }
 

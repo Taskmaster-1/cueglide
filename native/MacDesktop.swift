@@ -437,6 +437,7 @@ final class MacDesktop: ScreenDesktop {
     guard let url, ["http", "https"].contains(url.scheme?.lowercased()),
       url.host()?.isEmpty == false, url.absoluteString.count <= 2000
     else { throw TaskFailure("Only a full web address can be opened.") }
+    if await BrowserTabs.open(url) != nil { return }
     let config = NSWorkspace.OpenConfiguration()
     config.activates = true
     do { _ = try await NSWorkspace.shared.open(url, configuration: config) } catch {

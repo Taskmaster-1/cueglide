@@ -5,6 +5,7 @@ import Security
 @MainActor
 final class ScreenControl {
   private let provider: ScreenProvider
+  var drawingProvider: ScreenProvider? { [.chatgpt, .claude].contains(provider) ? provider : nil }
   var available: Bool { provider != .local }
   var trustsDirectCommands: Bool { provider == .api && isOn }
   private let consent: URL

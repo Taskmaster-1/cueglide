@@ -11,6 +11,8 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Find the requested page in an existing browser window and reuse its session.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Speak a command, confirm an action or dictate a draft when you turn on the microphone. Speech is transcribed on this Mac.</string>
 </dict>

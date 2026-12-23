@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import JavaScriptCore
 import Network
 
 // No screen capture, input events, permission prompts, keychain access or
@@ -208,6 +209,7 @@ enum ScreenTests {
     try await subscriptions()
     try await batches()
     try await strokes()
+    try browserDrawing()
     try await connection()
   }
 
@@ -352,6 +354,8 @@ enum ScreenTests {
       CTLineDraw(CTLineCreateWithAttributedString(line), context)
       return context.makeImage()!
     }
+    expect(BrowserDrawing.ink(drawn("")) == 0)
+    expect(BrowserDrawing.ink(drawn("Visible dark strokes")) > 15)
     let send = drawn("Send message")
     let spot = CGPoint(x: 240, y: 100)
     expect(Pixels.differ(send, drawn("XXXXXXXXXXXX"), near: spot))
@@ -858,7 +862,10 @@ enum ScreenTests {
     defer { try? FileManager.default.removeItem(at: isolated) }
     let control = ScreenControl(provider: .chatgpt, consent: isolated.appending(path: "allow"))
     expect(!control.isOn)
-    do { _ = try await control.agent(); expect(false) } catch is TaskFailure {}
+    do {
+      _ = try await control.agent()
+      expect(false)
+    } catch is TaskFailure {}
     try await control.agree { text in expect(text.contains("ChatGPT")) }
     expect(control.isOn && !control.trustsDirectCommands)
     let (text, image) = SubscriptionModel.unpack([
@@ -873,14 +880,40 @@ enum ScreenTests {
           SubscriptionModel.Plan(steps: [.init(action: name, text: text, x: x, y: 20, dy: 0)])))
     }
     for invalid in [("exec", "", 0), ("type", "a\nb", 0), ("click", "", -1), ("finish", "", 0)] {
-      do { _ = try parse(invalid.0, invalid.1, invalid.2); expect(false) } catch is TaskFailure {}
+      do {
+        _ = try parse(invalid.0, invalid.1, invalid.2)
+        expect(false)
+      } catch is TaskFailure {}
     }
     expect(try parse("finish", "Done").text == "Done")
+    for bad in [
+      "file:///a", "http://example.org", "https://user:pass@example.org/", "javascript:alert(1)",
+    ] {
+      expect((try? parse("open_url", bad)) == nil)
+    }
+    for allow in [false, true] {
+      let page = Stage()
+      page.model.reviewsActions = true
+      page.answers = [allow ? "confirm" : "reply\tno"]
+      page.plan({ try parse("open_url", "https://example.org/work") }, { words("Done") })
+      do { _ = try await page.run() } catch let stop as TaskFailure {
+        expect(!allow && stop.isCancelled)
+      }
+      expect(page.reviews.count == 1 && page.reviews[0].contains("https://example.org/work"))
+      expect(page.desktop.log == (allow ? ["open https://example.org/work"] : []))
+      if allow {
+        let (text, image) = SubscriptionModel.unpack(page.model.inputs[1])
+        expect(text.contains("Opened.") && image != nil)
+      }
+    }
     let denied = Stage()
     denied.model.reviewsActions = true
     denied.answers = ["reply\tno"]
     denied.plan({ try parse("type", "Draft") })
-    do { _ = try await denied.run(); expect(false) } catch let stop as TaskFailure {
+    do {
+      _ = try await denied.run()
+      expect(false)
+    } catch let stop as TaskFailure {
       expect(stop.isCancelled)
     }
     expect(denied.desktop.log.isEmpty && denied.reviews.first?.contains("Draft") == true)
@@ -905,7 +938,10 @@ enum ScreenTests {
       [click, Proposal(action: "finish", text: "OK", x: 0, y: 0, dy: 0)],
       [Proposal(action: "fill", text: "a\u{2028}b", x: 0, y: 0, dy: 0)],
     ] {
-      do { _ = try parse(bad); expect(false) } catch is TaskFailure {}
+      do {
+        _ = try parse(bad)
+        expect(false)
+      } catch is TaskFailure {}
     }
     let field = AXUIElementCreateApplication(10071)
     let other = AXUIElementCreateApplication(10072)
@@ -936,7 +972,10 @@ enum ScreenTests {
 
     let denied = make([fill])
     denied.answers = ["reply\tno"]
-    do { _ = try await denied.run(); expect(false) } catch let e as TaskFailure {
+    do {
+      _ = try await denied.run()
+      expect(false)
+    } catch let e as TaskFailure {
       expect(e.isCancelled)
     }
     expect(denied.desktop.log.isEmpty)
@@ -974,18 +1013,28 @@ enum ScreenTests {
     func decode(_ path: String, other: Bool = false) throws -> ScreenReply {
       var steps = [Proposal(action: "drag", text: path, x: 20, y: 30, dy: 0)]
       if other { steps.append(Proposal(action: "click", text: "", x: 50, y: 20, dy: 0)) }
-      return try SubscriptionModel.decode(JSONEncoder().encode(SubscriptionModel.Plan(steps: steps)))
+      return try SubscriptionModel.decode(
+        JSONEncoder().encode(SubscriptionModel.Plan(steps: steps)))
     }
     for invalid in [
       "", "20,30", "21,31", "3,4,5", "30,", ",10", "-3,45", "8,3.0", "0,65536", "60,40\n4,5",
       "60,30 bad", "2200,30 20,30", String(repeating: "50,50 ", count: 128),
     ] {
-      do { _ = try decode(invalid); expect(false, invalid) } catch is TaskFailure {}
+      do {
+        _ = try decode(invalid)
+        expect(false, invalid)
+      } catch is TaskFailure {}
     }
-    do { _ = try decode("55,50", other: true); expect(false) } catch is TaskFailure {}
+    do {
+      _ = try decode("55,50", other: true)
+      expect(false)
+    } catch is TaskFailure {}
     let path = [CGPoint(x: 20, y: 30), CGPoint(x: 80, y: 30), CGPoint(x: 20, y: 30)]
     let loop = try decode("80,30 20,30")
-    guard case .computer(_, let actions, _)? = loop.calls.first else { expect(false); return }
+    guard case .computer(_, let actions, _)? = loop.calls.first else {
+      expect(false)
+      return
+    }
     expect(actions == [.drag(path, [])])
     let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
     let window = DragWindow(id: 1, frame: frame)
@@ -1007,12 +1056,16 @@ enum ScreenTests {
     expect(approved.reviews.count == 1 && approved.reviews[0].contains("Drag in Sample through 3"))
     let denied = drawing()
     denied.answers = ["reply\tno"]
-    do { _ = try await denied.run(); expect(false) } catch let e as TaskFailure {
+    do {
+      _ = try await denied.run()
+      expect(false)
+    } catch let e as TaskFailure {
       expect(e.isCancelled)
     }
     expect(denied.desktop.log.isEmpty)
     for issue in [
-      "outside", "private", "secret", "protected target", "risky", "other app", "new window", "changed",
+      "outside", "private", "secret", "protected target", "risky", "other app", "new window",
+      "changed",
     ] {
       let s = drawing()
       switch issue {
@@ -1034,9 +1087,123 @@ enum ScreenTests {
           }
         }
       }
-      do { _ = try await s.run(); expect(false, issue) } catch is TaskFailure {}
+      do {
+        _ = try await s.run()
+        expect(false, issue)
+      } catch is TaskFailure {}
       expect(s.desktop.log.isEmpty, issue)
       expect(s.reviews.count == (["new window", "changed"].contains(issue) ? 1 : 0), issue)
+    }
+  }
+
+  private static func browserDrawing() throws {
+    let request = "Find a photo of Alex Lee who works at Acme and draw a sketch with a pen"
+    expect(BrowserDrawing.matches(request) && BrowserDrawing.needsPhoto(request))
+    expect(BrowserDrawing.tool(request) == "Ink pen")
+    expect(BrowserDrawing.tool("draw a tree with a pencil") == "Pencil")
+    expect(!BrowserDrawing.needsPhoto("draw a tree with a pencil"))
+    for text in [
+      "How do I sketch online?", "draw on this canvas with a pen", "find a portrait",
+      "please don't draw a portrait", "click the pencil", "type sketch a portrait",
+    ] {
+      expect(!BrowserDrawing.matches(text), text)
+    }
+    // Execute the actual automation script against mock application objects.
+    let js = JSContext()!
+    js.evaluateScript(BrowserTabs.script)
+    js.evaluateScript(
+      """
+      const windows = {};
+      function Application(id) {
+        return {running:()=>true, frontmost:()=>id==='first', windows:()=>windows[id],
+          activate:()=>{}, Tab:o=>({url:()=>o.url,name:()=>''})};
+      }
+      function fixture(urls, mode='normal', title='') {
+        const tabs=urls.map(u=>({url:()=>u,name:()=>title}));
+        tabs.url=()=>tabs.map(t=>t.url());
+        return {tabs,mode:()=>mode};
+      }
+      const a='https://www.linkedin.com/in/alex-lee', b='https://www.linkedin.com/feed/';
+      windows.first=[fixture([a],'incognito'),fixture([a+'.evil']),fixture([a],'normal','Sign in')];
+      windows.second=[fixture([b,a+'/?trk=abc'])];
+      """)
+    expect(js.evaluateScript("run([a,'profile','first','second'])")?.toString() == "second:reuse")
+    expect(js.evaluateScript("windows.second[0].activeTabIndex === 2")?.toBool() == true)
+    expect(
+      js.evaluateScript("run([a+'-2','profile','first','second'])")?.toString() == "second:new")
+    expect(js.evaluateScript("windows.second[0].tabs.length === 3")?.toBool() == true)
+    expect(
+      js.evaluateScript("run(['https://linkedin.com.evil.com/','page','first'])")?.toString() == "")
+    expect(js.evaluateScript("run([a+'?id=2','page','second'])")?.toString() == "second:new")
+    expect(js.exception == nil)
+    expect(
+      BrowserTabs.validPhoto(
+        URL(string: "https://media.licdn.com/dms/image/id/profile-displayphoto-shrink_400_400/0")!))
+    for url in [
+      "https://media.licdn.com.evil.com/dms/image/x/profile-displayphoto-1",
+      "https://media.licdn.com/dms/image/x/company-logo-1",
+      "https://evil@media.licdn.com/dms/image/x/profile-displayphoto-1",
+    ] {
+      expect(!BrowserTabs.validPhoto(URL(string: url)!))
+    }
+    let subject = try BrowserSearch.Subject("Alex Lee|Acme", request: request)
+    expect(subject.role(from: "Engineer @Acme | AI") == "Engineer")
+    expect(subject.role(from: "Engineer @Example") == nil)
+    expect(subject.followUp("alex-lee")?.absoluteString.contains("Acme") == true)
+    expect(subject.followUp("https://example.com") == nil)
+    expect(subject.relevant("Photograph of Alex Lee, Acme"))
+    expect(subject.relevant("Alex Lee\nEngineering @AcmeHQ"))
+    expect(!subject.relevant("Alex Lee at AcmeLabs"))
+    expect(BrowserSession.allowed(subject.web) && BrowserSession.allowed(subject.profiles))
+    let publicPage = "https://github.com/alex-lee"
+    let link = Data(publicPage.utf8).base64EncodedString()
+    expect(
+      BrowserSearch.destination("https://www.bing.com/ck/a?u=a1" + link)?.absoluteString
+        == publicPage)
+    expect(BrowserSearch.destination(publicPage + "?tracking=1")?.absoluteString == publicPage)
+    expect(
+      BrowserSearch.destination("https://in.linkedin.com/in/alex-lee/")?.host == "www.linkedin.com")
+    for bad in [
+      "https://evil.example/alex-lee", "https://github.com/settings",
+      "https://github.com/user/repo", "https://in.linkedin.com/login",
+      "https://github.com@evil.example/user",
+      "https://www.bing.com/ck/a?u=a1broken",
+    ] {
+      expect(BrowserSearch.destination(bad) == nil, bad)
+    }
+    for text in [
+      "Alex Lee", "Alex Lee Acme generated avatar", "Alex Lee, Acme cartoon",
+      "Alex Lee at another employer", "Alex Leeman Acme", "Lee and Alex at Acme",
+    ] {
+      expect(!subject.relevant(text), text)
+    }
+    for value in [
+      "Alex Lee|", "Alex Lee|Example", "Alex Lee|Acme|extra", "Lex|Acme",
+      "https://example.org|Acme", "||",
+    ] {
+      expect((try? BrowserSearch.Subject(value, request: request)) == nil, value)
+    }
+    expect(BrowserSession.allowed(subject.search) && BrowserSession.allowed(subject.article))
+    for url in [
+      "https://wavespeed.ai/payment", "file:///tmp/test", "https://example.org/",
+      "https://wavespeed.ai.evil.example/free-tools/sketchpad", "http://www.bing.com/images/search",
+      "https://a@www.bing.com/images/search", "https://en.wikipedia.org/wiki/Special:Login",
+    ] {
+      expect(!BrowserSession.allowed(URL(string: url)!), url)
+    }
+    typealias Step = SubscriptionModel.Proposal
+    let path = Step(action: "drag", text: "30,45 40,75", x: 4, y: 5, dy: 0)
+    let bounds = CGRect(x: 50, y: 90, width: 100, height: 100)
+    let four = try BrowserDrawing.paths(Array(repeating: path, count: 4), in: bounds)
+    expect(four.count == 4 && four[0].first == CGPoint(x: 54.5, y: 95.5))
+    expect(four[3].last == CGPoint(x: 90.5, y: 165.5))
+    for invalid in [
+      [], Array(repeating: path, count: 5),
+      [path, Step(action: "click", text: "", x: 4, y: 6, dy: 0)],
+      [path, Step(action: "drag", text: "14,15 100,60", x: 5, y: 5, dy: 0)],
+      [Step(action: "drag", text: "25,55", x: 4, y: -1, dy: 0)],
+    ] {
+      expect((try? BrowserDrawing.paths(invalid, in: bounds)) == nil)
     }
   }
 

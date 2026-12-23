@@ -59,6 +59,10 @@ final class ScreenAgent {
     - Put steps you are sure of in one call. End the call where you need to see the result.
     - Check each new picture before going on. If a step had no effect, try another way instead of \
     repeating it. Use wait while something is loading.
+    When searching for a person, use their stated affiliation to disambiguate.
+    Follow matching public profiles to related links and refine the search with
+    corroborated clues. A matching profile may use an illustration. Check the
+    image and its attribution separately. Report uncertainty if evidence runs out.
     - In a chat box ENTER sends and SHIFT+ENTER starts a new line.
     - Do only what was asked. Leave the user's other windows, tabs, drafts and settings alone.
     - If they ask a question, answer it from what you can see or look up. If they ask how or \
@@ -305,6 +309,11 @@ final class ScreenAgent {
       let url = URL(string: argument("url"))
       if try await stepAside() {
         return ("The user was using the Mac, so this didn’t happen.", true)
+      }
+      if model.reviewsActions {
+        guard name == "open_url", let url,
+          try await ask("Open or reuse this page in your browser?\n" + url.absoluteString)
+        else { throw Pause("I stopped before opening the page.") }
       }
       let place = String((app ?? url?.host() ?? "a page").prefix(40))
       show("Opening \(place)")
