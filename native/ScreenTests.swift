@@ -1366,7 +1366,7 @@ enum ScreenTests {
     // The question and the step it is about come in one reply.
     let send = form()
     send.answers = ["confirm"]
-    send.plan({ plan("fill 1 Hi\nconfirm Send “Hi” to Sam\npress 5") }, { words("Sent.") })
+    send.plan({ plan("fill 1 Hi\nconfirm Send “Hi” to Sam.\npress 5") }, { words("Sent.") })
     expect(try await send.run() == "Sent." && send.reviews == ["Send “Hi” to Sam?"])
     expect(send.desktop.log == ["fill(1, \"Hi\")", "press(5)"])
     // Without it, Cueglide asks by itself. A correction there changes the plan.
