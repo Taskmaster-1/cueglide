@@ -133,12 +133,12 @@ extension BrowserTabs {
   @MainActor
   static func header(
     _ url: URL, for subject: BrowserSearch.Subject, browsers: [String],
-    check: () throws -> Void
+    check: BrowserDrawing.Check
   ) async throws -> Header? {
     guard url.host == "www.linkedin.com", AXIsProcessTrusted() else { return nil }
     var attempted = Set<String>()
     while attempted.count < 5 {
-      try check()
+      try await check()
       guard let match = await open(url, profileBrowsers: browsers, skipping: attempted),
         attempted.insert(match.window).inserted
       else { break }
@@ -153,7 +153,7 @@ extension BrowserTabs {
   @MainActor
   private static func inspect(
     _ match: Match, url: URL, subject: BrowserSearch.Subject,
-    check: () throws -> Void
+    check: BrowserDrawing.Check
   ) async throws -> Header? {
     emit(
       "step",
@@ -161,7 +161,7 @@ extension BrowserTabs {
         ? "Reusing the LinkedIn profile tab" : "Opened LinkedIn in an existing browser window")
     for _ in 0..<8 {
       try await Task.sleep(for: .milliseconds(450))
-      try check()
+      try await check()
       for owner in NSRunningApplication.runningApplications(withBundleIdentifier: match.id) {
         guard let access = try? MacAccess(owner),
           let window = access.attribute(access.root, "AXFocusedWindow"),

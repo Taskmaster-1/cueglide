@@ -148,7 +148,11 @@ struct Voice {
         exit(2)
       }
       do {
-        emit("answer", try await BrowserDrawing.run(args[3], provider: provider, ears: nil))
+        switch try await BrowserDrawing.run(args[3], provider: provider, ears: nil) {
+        case .answer(let answer): emit("answer", answer)
+        case .elsewhere:
+          throw TaskFailure("Name one person whose photo to look for, or leave the photo out.")
+        }
       } catch let failure as TaskFailure {
         emit("error", failure.message)
         exit(1)

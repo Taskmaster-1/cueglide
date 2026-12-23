@@ -3,7 +3,7 @@ import AppKit
 // A visible, disposable browser with a private pipe. Never attach to an existing
 // profile or expose a debugging port. The model never supplies scripts or URLs.
 @MainActor
-final class BrowserSession {
+final class BrowserSession: DrawingPage {
   // Snapshot before launching our disposable instance. A browser with no
   // open LinkedIn tab can still hold a signed-in session.
   let personalBrowsers: [String]
@@ -24,8 +24,13 @@ final class BrowserSession {
     }
     return input.activity == .input
   }
+  func settled() { input.reset() }
+  func pause(_ milliseconds: Int) async throws {
+    try await Task.sleep(for: .milliseconds(milliseconds))
+  }
 
-  init() throws {
+  // Tests bring their own program, which stays out of sight.
+  init(_ program: URL? = nil, _ options: [String] = []) throws {
     let workspace = NSWorkspace.shared
     let ids = BrowserTabs.ids
     let preferred = workspace.urlForApplication(toOpen: URL(string: "https://example.org")!)
@@ -35,18 +40,20 @@ final class BrowserSession {
       !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
     }
     guard
-      let bin = order.compactMap({ workspace.urlForApplication(withBundleIdentifier: $0) })
+      let bin = program
+        ?? order.compactMap({ workspace.urlForApplication(withBundleIdentifier: $0) })
         .compactMap({ Bundle(url: $0)?.executableURL }).first
     else { throw TaskFailure("Browser drawing needs Brave, Chrome or Edge on this Mac.") }
     let input = Pipe()
     let output = Pipe()
     process.executableURL = URL(filePath: "/bin/sh")
-    process.arguments = [
-      "-c", #"exec "$@" 3<&0 4>&1 </dev/null >/dev/null"#, "cueglide-browser",
-      bin.path, "--remote-debugging-pipe", "--user-data-dir=" + folder.path,
-      "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
-      "--disable-notifications", "--window-position=35,30", "--window-size=1240,820", "about:blank",
-    ]
+    process.arguments =
+      [
+        "-c", #"exec "$@" 3<&0 4>&1 </dev/null >/dev/null"#, "cueglide-browser",
+        bin.path, "--remote-debugging-pipe", "--user-data-dir=" + folder.path,
+        "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
+        "--disable-notifications", "--window-position=35,30", "--window-size=1240,820",
+      ] + options + ["about:blank"]
     process.standardInput = input
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
@@ -60,6 +67,7 @@ final class BrowserSession {
       attributes: [.posixPermissions: 0o700])
     do {
       try process.run()
+      try Self.tidy(folder, after: process.processIdentifier)
       _ = try call("Browser.setDownloadBehavior", ["behavior": "deny"])
       let targets = try call("Target.getTargets")["targetInfos"] as? [AgentJSON] ?? []
       guard let target = targets.first(where: { $0["type"] as? String == "page" }),
@@ -75,6 +83,28 @@ final class BrowserSession {
       close()
       throw TaskFailure("Couldn’t start an isolated drawing tab in \(bin.lastPathComponent).")
     }
+  }
+
+  // The panel can end this helper at any moment. A small script stays behind,
+  // waits for the browser to close and deletes what it stored.
+  static func tidy(_ folder: URL, after browser: pid_t) throws {
+    let script = Process()
+    script.executableURL = URL(filePath: "/bin/sh")
+    script.arguments = [
+      "-c",
+      #"""
+      trap '' HUP INT TERM
+      while kill -0 "$1" 2>/dev/null; do
+        kill -0 "$2" 2>/dev/null || { left=$((left + 1)); [ "$left" -lt 20 ] || kill -9 "$1"; }
+        sleep 0.5
+      done
+      rm -rf -- "$3"
+      """#, "cueglide-tidy", String(browser), String(getpid()), folder.path,
+    ]
+    script.standardInput = FileHandle.nullDevice
+    script.standardOutput = FileHandle.nullDevice
+    script.standardError = FileHandle.nullDevice
+    try script.run()
   }
 
   func show() {
@@ -174,18 +204,16 @@ final class BrowserSession {
     else { throw TaskFailure("The active page changed. Stopped.") }
   }
 
-  func snapshot(_ area: CGRect? = nil, png: Bool = false) throws -> Data {
+  func snapshot(_ area: CGRect, png: Bool) throws -> Data {
     try check()
     var params: AgentJSON = ["format": png ? "png" : "jpeg", "captureBeyondViewport": false]
     if !png { params["quality"] = 88 }
-    if let area {
-      let offset = try read("({x:scrollX,y:scrollY})")
-      params["clip"] = [
-        "x": area.minX + (offset["x"] as? CGFloat ?? 0),
-        "y": area.minY + (offset["y"] as? CGFloat ?? 0), "width": area.width,
-        "height": area.height, "scale": 1,
-      ]
-    }
+    let offset = try read("({x:scrollX,y:scrollY})")
+    params["clip"] = [
+      "x": area.minX + (offset["x"] as? CGFloat ?? 0),
+      "y": area.minY + (offset["y"] as? CGFloat ?? 0), "width": area.width,
+      "height": area.height, "scale": 1,
+    ]
     guard let encoded = try call("Page.captureScreenshot", params)["data"] as? String,
       let data = Data(base64Encoded: encoded)
     else { throw TaskFailure("Couldn’t capture the browser tab.") }
@@ -207,8 +235,8 @@ final class BrowserSession {
     try mouse("mouseReleased", point, down: false)
   }
 
-  func drag(_ path: [CGPoint], keepGoing: () -> Bool) async throws {
-    guard let first = path.first, keepGoing() else { throw TaskFailure.cancelled }
+  func drag(_ path: [CGPoint], keepGoing: () -> Bool) async throws -> Bool {
+    guard let first = path.first, keepGoing() else { return false }
     try check()
     var here = first
     try mouse("mouseMoved", first, down: false)
@@ -218,7 +246,7 @@ final class BrowserSession {
       let origin = here
       let count = max(1, Int(ceil(hypot(point.x - origin.x, point.y - origin.y) / 8)))
       for n in 1...count {
-        guard keepGoing() else { throw TaskFailure.cancelled }
+        guard keepGoing() else { return false }
         let part = CGFloat(n) / CGFloat(count)
         here = CGPoint(
           x: origin.x + part * (point.x - origin.x), y: origin.y + part * (point.y - origin.y))
@@ -226,5 +254,6 @@ final class BrowserSession {
         try await Task.sleep(for: .milliseconds(7))
       }
     }
+    return true
   }
 }

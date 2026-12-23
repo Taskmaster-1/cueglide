@@ -3,7 +3,7 @@ import Foundation
 // A search result can nominate a public profile. Only a second check on
 // the profile page can supply evidence for an actual reference image.
 @MainActor
-struct BrowserSearch {
+enum BrowserSearch {
   struct Subject {
     let name: String
     let context: String
@@ -14,8 +14,7 @@ struct BrowserSearch {
       guard fields.count == 2, fields[0].contains(where: { $0.isLetter }), description.count <= 120,
         fields.allSatisfy({ $0.isEmpty || $0.contains(where: { $0.isLetter }) }),
         !Risk.holdsPrivateNumber(description),
-        !request.lowercased().contains(" at ") || !fields[1].isEmpty,
-        !request.lowercased().contains(" works for ") || !fields[1].isEmpty,
+        !fields[1].isEmpty || !Self.namesEmployer(of: fields[0], in: request),
         fields.allSatisfy({ Set(Risk.words($0)).isSubset(of: Set(words)) }),
         fields.allSatisfy({ $0.allSatisfy { $0.isLetter || $0.isNumber || " .-'’".contains($0) } }),
         fields.allSatisfy({ $0.isEmpty || request.localizedCaseInsensitiveContains($0) })
@@ -26,6 +25,22 @@ struct BrowserSearch {
       name = fields[0]
       context = fields[1]
     }
+
+    // “Ana Lopez at Acme” names an employer that the lookup must not lose.
+    // “Ana Lopez looking at the camera” or “at a desk” doesn’t.
+    private static func namesEmployer(of name: String, in request: String) -> Bool {
+      let line = Risk.words(request).joined(separator: " ")
+      guard let place = line.range(of: Risk.words(name).joined(separator: " ")) else {
+        return false
+      }
+      let rest = line[place.upperBound...]
+      return rest.firstMatch(of: #/^ (?:who |that )?(?:is )?(?:works|working|employed)\b/#) != nil
+        || rest.firstMatch(
+          of:
+            #/^(?: (?!and\b|then\b|draw\b|sketch\b|\w+ing\b)[\w']+){0,4} at (?!(?:an?|the|his|her|their|my|night|home|work|school|age)\b|\d)/#
+        ) != nil
+    }
+
     func lookup(_ base: String, _ query: String, users: Bool = false) -> URL {
       var parts = URLComponents(string: base)!
       parts.queryItems =
@@ -138,14 +153,15 @@ struct BrowserSearch {
     return nil
   }
 
-  func firstProfile(for subject: Subject, in browser: BrowserSession, check: () throws -> Void)
-    async throws -> URL?
-  {
-    try await Self.firstProfile(for: subject) { page in
-      try check()
-      emit("step", "Searching \(page.host ?? "the web") for \(subject.name) at \(subject.context)")
+  static func firstProfile(
+    for subject: Subject, on browser: DrawingPage, check: BrowserDrawing.Check,
+    say: (String) -> Void
+  ) async throws -> URL? {
+    try await firstProfile(for: subject) { page in
+      try await check()
+      say("Searching \(page.host ?? "the web") for \(subject.name) at \(subject.context)")
       do { try await browser.navigate(page) } catch { return [] }
-      try check()
+      try await check()
       try browser.check()
       let data = try browser.read(
         #"""

@@ -210,6 +210,7 @@ enum ScreenTests {
     try await batches()
     try await strokes()
     try await browserDrawing()
+    try await DrawingTests.check()
     try await connection()
   }
 
@@ -1110,16 +1111,8 @@ enum ScreenTests {
 
   private static func browserDrawing() async throws {
     let request = "Find a photo of Alex Lee who works at Acme and draw a sketch with a pen"
-    expect(BrowserDrawing.matches(request) && BrowserDrawing.needsPhoto(request))
     expect(BrowserDrawing.tool(request) == "Ink pen")
     expect(BrowserDrawing.tool("draw a tree with a pencil") == "Pencil")
-    expect(!BrowserDrawing.needsPhoto("draw a tree with a pencil"))
-    for text in [
-      "How do I sketch online?", "draw on this canvas with a pen", "find a portrait",
-      "please don't draw a portrait", "click the pencil", "type sketch a portrait",
-    ] {
-      expect(!BrowserDrawing.matches(text), text)
-    }
     // Execute the actual automation script against mock application objects.
     let js = JSContext()!
     js.evaluateScript(BrowserTabs.script)

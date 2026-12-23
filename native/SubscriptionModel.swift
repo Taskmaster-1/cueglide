@@ -19,7 +19,7 @@ actor ProviderSession {
       try prepare()
       return try codex!.turn(text, image: image)
     }
-    if claude == nil { claude = try ClaudeBridge.connect() }
+    if claude == nil { claude = try ClaudeBridge.take() ?? ClaudeBridge.connect() }
     let pipe = claude!
     pipe.deadline = Date().addingTimeInterval(90)
     var content: [AgentJSON] = [["type": "text", "text": text]]
@@ -33,6 +33,13 @@ actor ProviderSession {
     let reply = try pipe.read()
     if SubscriptionModel.finished(reply) { claude = nil }
     return try JSONSerialization.data(withJSONObject: reply)
+  }
+
+  // Claude Code still waits for the result of its last step. Whoever goes on
+  // with the request answers it there.
+  func handOver() {
+    if let claude { ClaudeBridge.leave(claude) }
+    claude = nil
   }
 }
 

@@ -394,10 +394,16 @@ enum Computer {
     }
     emit("step", "Looking at your screen")
     defer { control.finishRequest() }
+    var words = [text]
     if let provider = control.drawingProvider, BrowserDrawing.matches(text) {
-      return try await BrowserDrawing.run(text, provider: provider, ears: ears)
+      switch try await BrowserDrawing.run(text, provider: provider, ears: ears) {
+      case .answer(let answer): return answer
+      case .elsewhere(let said, let about):
+        words = said
+        note = [note, about].compactMap { $0 }.joined(separator: " ")
+      }
     }
-    return try await control.agent().run(text, note: note)
+    return try await control.agent().run(words.joined(separator: "\n"), note: note)
   }
 
   private static func turn(
