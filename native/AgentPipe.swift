@@ -248,7 +248,10 @@ final class CodexClient {
     return ConversationLost()
   }
 
-  func turn(_ topic: Topic, _ text: String, image: String? = nil, stopper: Stopper) throws -> Data {
+  func turn(
+    _ topic: Topic, _ text: String, image: String? = nil, stopper: Stopper,
+    drafting: (String) -> Void = { _ in }
+  ) throws -> Data {
     pipe.deadline = Date().addingTimeInterval(topic == .web ? 45 : 90)
     guard let thread = threads[topic] else { throw ConversationLost() }
     var inputs: [AgentJSON] = [["type": "text", "text": text]]
@@ -265,6 +268,7 @@ final class CodexClient {
     }
     defer { stopper.disarm() }
     var answer: String?
+    var draft = (item: "", reply: ReplyDraft())
     do {
       while true {
         let event = try receive()
@@ -272,6 +276,12 @@ final class CodexClient {
           params["threadId"] as? String == thread
         else { continue }
         switch event["method"] as? String {
+        case "item/agentMessage/delta":
+          guard params["turnId"] as? String == id, let item = params["itemId"] as? String,
+            let part = params["delta"] as? String
+          else { continue }
+          if draft.item != item { draft = (item, ReplyDraft()) }
+          if let lines = draft.reply.add(part) { drafting(lines) }
         case "item/completed":
           if params["turnId"] as? String == id, let item = params["item"] as? AgentJSON,
             item["type"] as? String == "agentMessage"

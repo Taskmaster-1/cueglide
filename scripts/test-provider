@@ -50,6 +50,20 @@ def pretend_codex():
             put(id=i, result=dict(turn=dict(id=turn)))
             if "Take your time" in params["input"][0]["text"]:
                 continue
+            if "Write a plan" in params["input"][0]["text"]:
+                text = json.dumps(dict(steps=[step("controls", "key A\nkey B\nsay Hi.")]))
+                # Codex puts the fields in the order of the alphabet.
+                text = json.dumps(json.loads(text), sort_keys=True)
+                for at in range(0, len(text), 9):
+                    put(method="item/agentMessage/delta", params=dict(
+                        threadId=thread, turnId=turn, itemId="m", delta=text[at:at + 9]))
+                    time.sleep(0.03)
+                time.sleep(0.15)
+                put(method="item/completed", params=dict(
+                    threadId=thread, turnId=turn, item=dict(type="agentMessage", text=text)))
+                put(method="turn/completed", params=dict(
+                    threadId=thread, turn=dict(id=turn, status="completed")))
+                continue
             problem = {"refused": "modelNotFound", "limit": dict(
                 responseTooManyFailedAttempts=dict(httpStatusCode=429))}.get(case)
             if problem and (case == "limit" or turns == 0):
@@ -81,7 +95,7 @@ def codex(tmp, case, *question, standard="0"):
 def test_codex(tmp):
     question = "What is the capital of Peru?"
     with ThreadPoolExecutor(4) as pool:
-        fine, slow, asked, unlisted, old, refused, limit, blind, interrupted = [
+        fine, slow, asked, unlisted, old, refused, limit, blind, interrupted, drafts = [
             job.result() for job in [
                 pool.submit(codex, tmp, "fine"),
                 pool.submit(codex, tmp, "fine", standard="1"),
@@ -92,6 +106,7 @@ def test_codex(tmp):
                 pool.submit(codex, tmp, "limit"),
                 pool.submit(codex, tmp, "unlisted", question),
                 pool.submit(codex, tmp, "interrupted"),
+                pool.submit(codex, tmp, "drafts"),
             ]]
     # The quick model, with a conversation for the screen and one for the web.
     code, out, threads, turns = fine
@@ -115,6 +130,8 @@ def test_codex(tmp):
     code, out, threads, turns = interrupted
     assert code == 0 and "Passed" in out and len(threads) == 2, out
     assert len(turns) == 3 and len({t["threadId"] for t in turns}) == 1
+    # The lines of a plan come through while the rest is being written.
+    assert drafts[0] == 0 and "Passed" in drafts[1], drafts[1]
 
 
 def test_claude(tmp):

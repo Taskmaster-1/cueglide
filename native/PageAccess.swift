@@ -132,7 +132,7 @@ final class PageAccess: @unchecked Sendable {
   @MainActor
   static func hasPage(_ access: any DesktopAccess) -> Bool {
     guard let window = access.element(access.root, kAXFocusedWindowAttribute) else { return false }
-    return OutlineReader(access: access, bounds: .infinite).page(in: window) != nil
+    return OutlineReader(access: access, bounds: .infinite).page(in: window)?.isInternal == false
   }
 
   // While this is on, macOS can animate a window that is told to move, which

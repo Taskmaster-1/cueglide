@@ -103,6 +103,7 @@ private final class PretendDesktop: ScreenDesktop {
   func operate(_ step: ControlStep, on found: FoundControl?, keepGoing: @escaping () -> Bool)
     async throws
   {
+    if pace > .zero { try await Task.sleep(for: pace) }
     if let problem = refuse(step) { throw TaskFailure(problem) }
     if pace > .zero { try await Task.sleep(for: pace) }
     guard keepGoing() else { throw TaskFailure("the user took over.") }
@@ -139,9 +140,17 @@ private final class PretendModel: ScreenModel {
   var endless: [Int: Bool] = [:]
   private var stopped = false
   func interrupt() { stopped = true }
-  func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+  // What it has written so far, a moment apart, before a turn is complete.
+  var drafts: [Int: [() -> String?]] = [:]
+  func respond(_ input: [[String: Any]], drafting: @escaping @MainActor (String) -> Void)
+    async throws -> ScreenReply
+  {
     inputs.append(input)
     stopped = false
+    for draft in drafts[inputs.count - 1] ?? [] {
+      if let text = draft() { drafting(text) }
+      try await Task.sleep(for: .milliseconds(40))
+    }
     if let isRemembered = endless[inputs.count - 1] {
       while !stopped { try await Task.sleep(for: .milliseconds(2)) }
       throw Interrupted(isRemembered: isRemembered)
@@ -221,6 +230,16 @@ enum ScreenTests {
         _ = try await respond([["role": "user", "content": "Take your time."]])
         throw TaskFailure("The reply was not interrupted.")
       } catch let stop as Interrupted where stop.isRemembered {}
+    }
+    if ProcessInfo.processInfo.environment["CUEGLIDE_TEST_CASE"] == "drafts" {
+      var drafts: [(String, TimeInterval)] = []
+      let reply = try await model.respond([["role": "user", "content": "Write a plan."]]) {
+        drafts.append(($0, ProcessInfo.processInfo.systemUptime))
+      }
+      let end = ProcessInfo.processInfo.systemUptime
+      guard drafts.map(\.0) == ["key A", "key A\nkey B"], end - drafts[0].1 > 0.15,
+        case .tool(_, "controls", _)? = reply.calls.first
+      else { throw TaskFailure("The lines came too late: \(drafts)") }
     }
     let image = NSImage(size: NSSize(width: 400, height: 150), flipped: false) { rect in
       NSColor.white.setFill()
@@ -1391,6 +1410,7 @@ enum ScreenTests {
     expect(careful.desktop.log == ["fill(1, \"Hi\")", "press(6)"])
 
     try await plans(form, plan)
+    try await drafts(form, plan)
 
     let page = form()
     page.desktop.words = "All of the page"
@@ -1570,6 +1590,141 @@ enum ScreenTests {
     expect(!told.contains("Prices rose"), told)
     let (text, _) = SubscriptionModel.unpack(stage.model.inputs[3])
     expect(text.contains("\n<text selected") && !text.contains("user: <text"), text)
+  }
+
+  // The first lines of a plan run while the model is still writing the rest.
+  private static func drafts(_ form: () -> Stage, _ plan: @escaping (String) -> ScreenReply)
+    async throws
+  {
+    // A reply comes in small parts. Only complete lines of a plan count.
+    let text = "fill 1 “Ana” \\ é\nfill 2 say \\n hi\npress \"Send\"\nsay Done."
+    let step: [String: Any] = ["action": "controls", "dy": 0, "text": text, "x": 0, "y": 0]
+    for (reply, isCall) in [(["steps": [step]], false), (["steps": text], true)]
+      as [([String: Any], Bool)]
+    {
+      let json = try JSONSerialization.data(withJSONObject: reply, options: .sortedKeys)
+      for size in [1, 7, 5000] {
+        var draft = ReplyDraft(isCall: isCall)
+        var letters = Array(String(decoding: json, as: UTF8.self))
+        var seen: [String] = []
+        while !letters.isEmpty {
+          if let lines = draft.add(String(letters.prefix(size))) { seen.append(lines) }
+          letters.removeFirst(min(size, letters.count))
+        }
+        let whole = text.components(separatedBy: "\nsay")[0]
+        expect(seen.last == whole && (size > 1 || seen.count == 3), "\(seen)")
+      }
+    }
+    for json in [
+      #"{"steps":[{"action":"finish","dy":0,"text":"fill 1 a\nfill 2 b\n"}]}"#,
+      #"{"steps":[{"action":"confirm","dy":0,"text":"a"},{"action":"controls","text":"key A\nkey B"}]}"#,
+      #"{"steps":[{"text":"\"action\":\"controls\",\"text\":\"key A\nkey B\nkey C"}]}"#,
+      "Checking.\nfill 1 a\n",
+    ] {
+      var draft = ReplyDraft()
+      expect(draft.add(json) == nil, json)
+    }
+
+    // Fields are filled in at once. A click waits for the line after it.
+    let form1 = form()
+    var logs: [Int] = []
+    let note: () -> String? = {
+      logs.append(form1.desktop.log.count)
+      return nil
+    }
+    form1.desktop.shown = ["Saved"]
+    let lines = "fill 1 Ana\nfill 2 Lima\npress 6\nsee \"Saved\"\nsay All in."
+    form1.model.drafts[0] = [
+      { "fill 1 Ana" }, note, { "fill 1 Ana\nfill 2 Lima\npress 6" }, note,
+      { "fill 1 Ana\nfill 2 Lima\npress 6\nsee \"Saved\"" }, note,
+    ]
+    form1.plan({ plan(lines) })
+    expect(try await form1.run() == "All in." && logs == [1, 2, 3], "\(logs)")
+    expect(form1.desktop.log.count == 3 && form1.desktop.pictures == 1)
+    // A page starts to load at once. The question waits for the whole reply.
+    let page = form()
+    page.answers = ["confirm"]
+    page.model.drafts[0] = [
+      { "open https://a.example.com" },
+      {
+        expect(page.desktop.log == ["open https://a.example.com"], "\(page.desktop.log)")
+        return "open https://a.example.com\nconfirm Book it"
+      },
+      {
+        expect(page.reviews.isEmpty)
+        return nil
+      },
+    ]
+    page.plan({ plan("open https://a.example.com\nconfirm Book it\nkey A") }, { words("Booked.") })
+    expect(try await page.run() == "Booked." && page.reviews == ["Book it?"])
+    expect(page.desktop.log.last == "press A", "\(page.desktop.log)")
+    // A text that was not looked for before the click proves nothing.
+    let late = form()
+    late.desktop.shown = ["Saved"]
+    late.model.drafts[0] = [
+      { "press 6\nfill \"Email\" Ana" }, { nil },
+      { "press 6\nfill \"Email\" Ana\nsee \"Saved\"" },
+    ]
+    late.plan({ plan("press 6\nfill \"Email\" Ana\nsee \"Saved\"\nsay Ok.") }, { words("Yes.") })
+    late.desktop.later = [
+      Outline.Control(
+        element: AXUIElementCreateApplication(10092), role: "", kind: .field, label: "Email")
+    ]
+    _ = try await late.run()
+    let checked = late.model.told(1)
+    expect(checked.contains("Every line worked. Check the picture, then finish."), checked)
+
+    // A line that can’t be read stops the plan there.
+    let wrong = form()
+    wrong.model.drafts[0] = [{ "fill 1 Ana\nfly 2" }, { nil }]
+    wrong.plan({ plan("fill 1 Ana\nfly 2\nfill 2 Lima") }, { words("Ok.") })
+    _ = try await wrong.run()
+    let told = wrong.model.told(1)
+    expect(wrong.desktop.log == ["fill(1, \"Ana\")"] && told.contains("“fly 2” isn’t a step"), told)
+    expect(told.contains("Stopped at line 2") && told.contains("The lines before it worked."), told)
+
+    // New words stop the plan and the reply. A noise only holds them up.
+    for isNoise in [true, false] {
+      let said = form()
+      said.model.drafts[0] = [
+        { "fill 1 Ana" },
+        {
+          said.inbox.push("hold")
+          return "fill 1 Ana\nfill 2 Lima"
+        },
+        {
+          expect(said.desktop.log.count == 1, "\(said.desktop.log)")
+          said.inbox.push(isNoise ? "resume" : "say\tno, Eva")
+          return nil
+        },
+      ]
+      if !isNoise { said.model.endless[0] = true }
+      said.plan({ isNoise ? plan("fill 1 Ana\nfill 2 Lima\nsay Done.") : words("Eva it is.") })
+      expect(try await said.run() == (isNoise ? "Done." : "Eva it is."))
+      expect(said.desktop.log.count == (isNoise ? 2 : 1), "\(said.desktop.log)")
+      guard !isNoise else { continue }
+      let told = said.model.told(1)
+      expect(told.contains("this was done: filled in “Email” with “Ana”."), told)
+      expect(told.contains("user: no, Eva") && !told.contains("Stopped"), told)
+    }
+
+    // If the connection breaks, nothing goes on, and the model hears what ran.
+    let broken = form()
+    broken.model.drafts[0] = [{ "fill 1 Ana" }, { nil }]
+    broken.plan({ throw ConversationLost() }, { words("Ok.") })
+    _ = try await broken.run()
+    expect(broken.model.told(1).contains("Steps so far: filled in “Email”"), broken.model.told(1))
+    let failed = form()
+    failed.desktop.pace = .milliseconds(120)
+    failed.model.drafts[0] = [{ "fill 1 Ana" }, { "fill 1 Ana\nfill 2 Lima" }]
+    failed.plan({ throw TaskFailure("No.") })
+    do {
+      _ = try await failed.run()
+      expect(false)
+    } catch let failure as TaskFailure { expect(failure.message == "No.") }
+    let count = failed.desktop.log.count
+    try await Task.sleep(for: .milliseconds(180))
+    expect(count == 1 && failed.desktop.log.count == 1 && failed.desktop.closed == 1)
   }
 
   // New words end the wait for a reply to the old ones.
@@ -1913,6 +2068,22 @@ enum ScreenTests {
     } catch is ConversationLost {}
     expect(try await socket.respond([]).text == "Done." && plain.connections == 3)
     expect(plain.seen.last?["previous_response_id"] == nil)
+
+    // The lines of a plan come before the end of the reply.
+    let writing = try Server { turn, _ in
+      let item: [String: Any] = [
+        "type": "function_call", "call_id": "p1", "name": "controls",
+        "arguments": #"{"steps":"key A\nkey B\nsay Hi."}"#,
+      ]
+      let parts = [#"{"steps":"key "#, #"A\nkey B\"#, #"nsay Hi."}"#]
+      return [["type": "response.output_item.added", "item": item]]
+        + parts.map { ["type": "response.function_call_arguments.delta", "delta": $0] }
+        + [["type": "response.output_item.done", "item": item], completed("p1", [item])]
+    }
+    let drafting = ModelSocket(key: "test-key", url: await writing.start())
+    var drafts: [String] = []
+    let planned = try await drafting.respond([]) { drafts.append($0) }
+    expect(drafts == ["key A", "key A\nkey B"] && planned.calls.count == 1, "\(drafts)")
 
     // New words end a reply that is still being written.
     let endless = try Server { turn, _ in

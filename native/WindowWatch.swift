@@ -42,6 +42,12 @@ final class WindowWatch {
     var settle = 0.25
   }
 
+  // A test brings its own, so that nothing depends on how busy the Mac is.
+  struct Clock {
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var pause: (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+  }
+
   // The window right before the last step.
   private struct Mark {
     var time: TimeInterval
@@ -60,18 +66,20 @@ final class WindowWatch {
   // When the picture last changed by more than a cursor or a small spinner.
   private let lastChange: () -> TimeInterval
   private let patience: Patience
+  private let clock: Clock
   private var mark: Mark?
 
   init(
     front: @escaping () -> Front?, lastChange: @escaping () -> TimeInterval,
-    patience: Patience = Patience()
+    patience: Patience = Patience(), clock: Clock = Clock()
   ) {
     self.front = front
     self.lastChange = lastChange
     self.patience = patience
+    self.clock = clock
   }
 
-  private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+  private var now: TimeInterval { clock.now() }
   private func reader(_ front: Front) -> OutlineReader {
     OutlineReader(access: front.access, bounds: .infinite)
   }
@@ -155,7 +163,7 @@ final class WindowWatch {
     guard let start = mark?.time else { return false }
     while isLoading(since: start) {
       guard keepGoing() else { return false }
-      try await Task.sleep(for: .milliseconds(30))
+      try await clock.pause(0.03)
     }
     guard let mark, let page = front().flatMap(page) else { return false }
     return isThere(page, mark)
@@ -197,7 +205,7 @@ final class WindowWatch {
       if isOver || now - start > patience.total, !isLoading(since: start) {
         throw TaskFailure(problem)
       }
-      try await Task.sleep(for: .milliseconds(20))
+      try await clock.pause(0.02)
     }
   }
 

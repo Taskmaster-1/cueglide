@@ -14,8 +14,10 @@ struct ScreenReply {
 protocol ScreenModel: AnyObject {
   var reviewsActions: Bool { get }
   func warm()
-  // Takes only what is new since the last turn.
-  func respond(_ input: [[String: Any]]) async throws -> ScreenReply
+  // Takes only what is new since the last turn. While a reply that starts with
+  // a plan is being written, `drafting` gets all of its complete lines so far.
+  func respond(_ input: [[String: Any]], drafting: @escaping @MainActor (String) -> Void)
+    async throws -> ScreenReply
   // A question about the world, without a picture. Nil if it needs the screen
   // after all, or if this model can't look things up.
   func answer(_ question: String, about: String) async throws -> String?
@@ -28,6 +30,9 @@ protocol ScreenModel: AnyObject {
 }
 
 extension ScreenModel {
+  func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+    try await respond(input) { _ in }
+  }
   func answer(_ question: String, about: String) async throws -> String? { nil }
   func finish() {}
 }
@@ -122,7 +127,9 @@ final class ModelSocket: ScreenModel {
     return task
   }
 
-  func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+  func respond(_ input: [[String: Any]], drafting: @escaping @MainActor (String) -> Void)
+    async throws -> ScreenReply
+  {
     let continuing = previous != nil
     let reused = task != nil
     let task = connect()
@@ -149,6 +156,7 @@ final class ModelSocket: ScreenModel {
     var watch = timer()
     defer { watch.cancel() }
     var items: [[String: Any]] = []
+    var draft: ReplyDraft?
     do {
       try await task.send(.string(String(decoding: body, as: UTF8.self)))
       while true {
@@ -165,6 +173,13 @@ final class ModelSocket: ScreenModel {
         }
         let response = event["response"] as? [String: Any]
         switch event["type"] as? String {
+        case "response.output_item.added":
+          let item = event["item"] as? [String: Any]
+          let isFirst = !items.contains { ($0["type"] as? String)?.hasSuffix("_call") == true }
+          let isPlan = isFirst && item?["name"] as? String == "controls"
+          draft = isPlan ? ReplyDraft(isCall: true) : nil
+        case "response.function_call_arguments.delta":
+          if let lines = draft?.add(event["delta"] as? String ?? "") { drafting(lines) }
         case "response.output_item.done":
           if let item = event["item"] as? [String: Any] { items.append(item) }
         case "response.completed":

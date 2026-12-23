@@ -39,18 +39,25 @@ enum WatchTests {
         isThere ? .init(access: app, window: OutlineReader.front(app)!) : nil
       }, lastChange: { [unowned self] in changed },
       patience: .init(
-        still: 0.15, calm: 0.06, visit: 0.6, total: 0.5, load: 0.15, settle: 0.08))
+        still: 0.15, calm: 0.06, visit: 0.6, total: 0.5, load: 0.15, settle: 0.08),
+      clock: .init(now: { [unowned self] in now }, pause: { [unowned self] in pass($0) }))
 
     init(_ children: [Node]) { app = SampleForm(children) }
 
-    func after(_ seconds: Double, _ change: @escaping @MainActor () -> Void) {
-      Task { @MainActor in
-        try? await Task.sleep(for: .seconds(seconds))
-        change()
-        changed = now
-      }
+    // Time passes only while the watch waits.
+    private(set) var now: TimeInterval = 1000
+    private var changes: [(time: TimeInterval, change: () -> Void)] = []
+    func after(_ seconds: Double, _ change: @escaping () -> Void) {
+      changes.append((now + seconds, change))
     }
-    var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private func pass(_ seconds: TimeInterval) {
+      now += seconds
+      for next in changes.filter({ $0.time <= now }) {
+        next.change()
+        changed = next.time
+      }
+      changes.removeAll { $0.time <= now }
+    }
 
     // The label and place of what was found, or why nothing was, and how long it took.
     func find(_ step: ControlStep) async throws -> (
@@ -210,6 +217,18 @@ enum WatchTests {
     func leaves(_ address: String, _ kind: Outline.Kind = .link) -> Bool {
       here.isLeft(
         by: .init(element: tab.element, role: "", kind: kind, label: "", address: address))
+    }
+    // Chromium’s own window has pages as well. The one in the tab is meant.
+    let bar = page(
+      "chrome://omnibox-popup.top-chrome/omnibox_popup.html", [Node(kAXButtonRole, "Dismiss")])
+    let settings = page("chrome://settings/", [Node(kAXButtonRole, "Reset")])
+    for (shown, wanted) in [([bar, tab], tab), ([bar, settings], settings), ([bar], bar)] {
+      let browser = SampleForm(shown)
+      let reader = OutlineReader(access: browser, bounds: .infinite)
+      let window = OutlineReader.front(browser)!
+      expect(reader.page(in: window)?.element == wanted.element)
+      expect(reader.read(window).page?.element == wanted.element)
+      expect(reader.page(in: window)?.isInternal == (shown.count == 1))
     }
     expect(leaves("https://example.com/b") && leaves("http://other.example"))
     expect(!leaves("https://example.com/a?b=1#end") && !leaves("") && !leaves("mailto:a@b.c"))

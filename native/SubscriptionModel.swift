@@ -12,16 +12,17 @@ private actor ProviderSession {
     codex = client
   }
 
-  func turn(_ provider: ScreenProvider, text: String, image: String?, stopper: Stopper) throws
-    -> Data
-  {
+  func turn(
+    _ provider: ScreenProvider, text: String, image: String?, stopper: Stopper,
+    drafting: @escaping @Sendable (String) -> Void = { _ in }
+  ) throws -> Data {
     if provider == .chatgpt {
       if let codex, !codex.process.isRunning {
         self.codex = nil
         throw ConversationLost()
       }
       try prepare()
-      return try codex!.turn(.screen, text, image: image, stopper: stopper)
+      return try codex!.turn(.screen, text, image: image, stopper: stopper, drafting: drafting)
     }
     if claude == nil { claude = try ClaudeBridge.connect() }
     let pipe = claude!
@@ -280,10 +281,16 @@ final class SubscriptionModel: ScreenModel {
     return ScreenReply(calls: calls)
   }
 
-  func respond(_ input: [AgentJSON]) async throws -> ScreenReply {
+  // Claude Code sends each step in one piece, so it has nothing to say meanwhile.
+  func respond(_ input: [AgentJSON], drafting: @escaping @MainActor (String) -> Void) async throws
+    -> ScreenReply
+  {
     let (text, image) = Self.unpack(input)
     stopper = Stopper()
-    let data = try await session.turn(provider, text: text, image: image, stopper: stopper)
+    let data = try await session.turn(provider, text: text, image: image, stopper: stopper) {
+      lines in
+      DispatchQueue.main.async { MainActor.assumeIsolated { drafting(lines) } }
+    }
     return try Self.decode(data)
   }
 }

@@ -136,9 +136,15 @@ final class Ears {
     return !words.isEmpty
   }
 
+  // Waits out a sentence in progress. True if it was only a noise.
+  func isClear() async throws -> Bool {
+    while !quiet, words.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    return words.isEmpty
+  }
+
   // Wait out a sentence in progress, then hand over what was said.
   func listen() async throws -> [String] {
-    while !quiet, words.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    _ = try await isClear()
     defer { words = [] }
     return words
   }

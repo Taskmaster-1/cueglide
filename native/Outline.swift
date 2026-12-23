@@ -51,11 +51,12 @@ struct Outline {
     var address = ""
     var isLoaded = true
 
-    // Browsers draw parts of their own window with pages, such as a side panel.
+    // Chromium draws parts of its own window with pages too, such as the
+    // suggestions under the address bar or a side panel.
     var isInternal: Bool {
-      let scheme = address.prefix { $0 != ":" }
-      return ["chrome", "brave", "edge", "vivaldi", "arc", "devtools", "chrome-extension"]
-        .contains(scheme)
+      let url = URL(string: address)
+      return url?.host()?.hasSuffix(".top-chrome") == true
+        || ["devtools", "chrome-extension"].contains(url?.scheme)
     }
 
     func isSame(as other: Page?) -> Bool {
@@ -498,9 +499,13 @@ enum ControlStep: Equatable {
 
   static let most = 80
 
-  static func parse(_ text: String) throws -> [ControlStep] {
-    let lines = text.split(whereSeparator: \.isNewline)
+  static func lines(_ text: String) -> [String] {
+    text.split(whereSeparator: \.isNewline)
       .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+  }
+
+  static func parse(_ text: String) throws -> [ControlStep] {
+    let lines = lines(text)
     guard (1...most).contains(lines.count) else {
       throw TaskFailure("Write 1 to \(most) lines, one step on each.")
     }
@@ -532,7 +537,7 @@ enum ControlStep: Equatable {
     return (name, String(body[body.index(after: end)...].dropFirst()))
   }
 
-  private static func step(_ line: String) -> ControlStep? {
+  static func step(_ line: String) -> ControlStep? {
     let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
     let verb = parts[0].lowercased()
     guard parts.count == 2 else { return verb == "read" ? .read : nil }

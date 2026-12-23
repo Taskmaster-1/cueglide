@@ -28,6 +28,9 @@ final class ScreenAgent {
   // What was already done for this request before the model was asked.
   private var note: String?
   private var forgotten = false
+  // A plan that started before the reply was complete.
+  private var early: Task<Outcome, Error>?
+  private var isWaiting = false
   // The text of a window that the model has already.
   private var attached = ""
   // The last request was a question about the world, so “and tomorrow?” is too.
@@ -171,16 +174,53 @@ final class ScreenAgent {
     let input = forgotten ? try await recap() : unsent
     unsent = []
     forgotten = false
+    let before = steps.count
     return try await waiting {
       do {
-        do { return try await model.respond(input) } catch is ConversationLost {}
-        do { return try await model.respond(try await recap()) } catch is ConversationLost {
+        do { return try await reply(to: input) } catch is ConversationLost {}
+        do { return try await reply(to: try await recap()) } catch is ConversationLost {
           throw Pause("I lost the connection to OpenAI. Say “continue” to try again.")
         }
       } catch let stop as Interrupted {
         forgotten = !stop.isRemembered
+        if !forgotten, steps.count > before {
+          // It remembers the question, but not its own unfinished reply.
+          let done = steps[before...].joined(separator: "; ")
+          unsent.append(
+            Self.message(
+              "developer",
+              "The user spoke before your last reply was complete. From its plan, this was done: "
+                + done + "."))
+        }
         return ScreenReply()
       }
+    }
+  }
+
+  // A plan starts to run while the model is still writing the rest of it.
+  private func reply(to input: [[String: Any]]) async throws -> ScreenReply {
+    let plan = PlanFeed()
+    var run: Task<Outcome, Error>?
+    do {
+      let reply = try await model.respond(input) { [self] lines in
+        plan.add(lines)
+        guard run == nil, !plan.isOver, !plan.steps.isEmpty else { return }
+        run = Task { try await operate(plan) }
+      }
+      if run != nil, case .tool(_, "controls", let arguments)? = reply.calls.first {
+        plan.finish(arguments["steps"] as? String ?? "")
+        early = run
+        return reply
+      }
+      plan.stop("the plan changed.")
+      _ = try await run?.value
+      return reply
+    } catch {
+      // Nothing may still be running when this ends.
+      plan.stop("the reply broke off.")
+      let result = await run?.result
+      if error is Interrupted { _ = try result?.get() }
+      throw error
     }
   }
 
@@ -194,7 +234,11 @@ final class ScreenAgent {
         try? await Task.sleep(for: .milliseconds(20))
       }
     }
-    defer { listening.cancel() }
+    isWaiting = true
+    defer {
+      isWaiting = false
+      listening.cancel()
+    }
     let pulse = Task {
       while true {
         try await Task.sleep(for: .seconds(15))
@@ -310,6 +354,9 @@ final class ScreenAgent {
     let end = ProcessInfo.processInfo.systemUptime + limits.seconds
     for _ in 0..<limits.turns where ProcessInfo.processInfo.systemUptime < end {
       let reply = try await respond()
+      // A plan that is under way stops by itself when the user speaks.
+      var ran = try await early?.value
+      early = nil
       // The plan is out of date if the user spoke while the model was thinking.
       var words = try await ears.listen()
       if reply.calls.isEmpty {
@@ -321,7 +368,7 @@ final class ScreenAgent {
         }
         continue
       }
-      if words.isEmpty, !reply.text.isEmpty { show(reply.text) }
+      if words.isEmpty, ran == nil, !reply.text.isEmpty { show(reply.text) }
       var remarks: [String] = []
       var answer: String?
       for call in reply.calls {
@@ -353,8 +400,9 @@ final class ScreenAgent {
           }
         case .tool(let id, let name, let arguments):
           var output: Any = "The user spoke first, so this didn’t happen."
-          if words.isEmpty {
-            let outcome = try await use(name, arguments)
+          if ran == nil, words.isEmpty { ran = try await use(name, arguments) }
+          if let outcome = ran {
+            ran = nil
             output = outcome.text
             answer = outcome.answer
             if answer == nil, let pace = outcome.pace {
@@ -387,6 +435,10 @@ final class ScreenAgent {
   // MARK: Asking
 
   private func ask(_ question: String) async throws -> Bool {
+    // While the model writes, anything the user says ends its reply. Their
+    // answer to a question must not.
+    while isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+    guard try await ears.isClear() else { return false }
     let was = current
     defer {
       // Clicking Confirm is not the user taking over the Mac.
@@ -451,7 +503,7 @@ final class ScreenAgent {
       do { plan = try ControlStep.parse(arguments["steps"] as? String ?? "") } catch let failure
         as TaskFailure
       { return Outcome(failure.message) }
-      return try await operate(plan)
+      return try await operate(PlanFeed(plan))
     case "read": return read()
     case "open_app", "open_url":
       if try await stepAside() {
@@ -533,7 +585,7 @@ final class ScreenAgent {
 
   // The app itself confirms most of these steps, so the next one can follow at
   // once. A click, key, menu item or address can change the whole window.
-  private func operate(_ plan: [ControlStep]) async throws -> Outcome {
+  private func operate(_ plan: PlanFeed) async throws -> Outcome {
     guard let picture else { return Outcome("Look at the screen first.") }
     // A line like that ran, and the lines after it have not caught up with it.
     var isMoving = false
@@ -544,18 +596,32 @@ final class ScreenAgent {
     // The numbers stand for the window in the picture, which may be gone now.
     var isElsewhere = false
     var isSure = true
-    for (index, step) in plan.enumerated() {
-      let rest = plan[(index + 1)...]
-      func stopped(_ reason: String) -> Outcome {
-        Outcome(
-          "Stopped at line \(index + 1) of \(plan.count): \(reason)"
-            + (index > 0 ? " The lines before it worked." : ""), isMoving ? .result : .known)
+    // How many lines were known at the last step that can change the window. A
+    // text further on was not looked for, so it may have been there all along.
+    var known = Int.max
+    var index = -1
+    func stopped(_ reason: String) -> Outcome {
+      let count = plan.isOver ? " of \(plan.steps.count)" : ""
+      return Outcome(
+        "Stopped at line \(index + 1)\(count): \(reason)"
+          + (index > 0 ? " The lines before it worked." : ""), isMoving ? .result : .known)
+    }
+    while true {
+      index += 1
+      let step: ControlStep
+      do {
+        guard let next = try await plan.step(index) else { break }
+        step = next
+      } catch let failure as TaskFailure { return stopped(failure.message) }
+      if step.changesView {
+        // A page can start to load at once.
+        if case .open = step {} else { try await plan.next(after: index) }
+        known = plan.steps.count
       }
+      let rest = plan.steps[(index + 1)...]
       switch step {
       case .say(let text):
-        if isVisiting, !isUnproven {
-          isUnproven = try await !desktop.arrives { [ears] in ears.quiet }
-        }
+        if isVisiting, !isUnproven { isUnproven = try await !arrives() }
         return isUnproven
           ? Outcome("Every line worked. Check the picture, then finish.", .result)
           : Outcome("Every line worked, and the user has your answer.", answer: text)
@@ -567,11 +633,11 @@ final class ScreenAgent {
       // A control with a name, a text or a page is waited for on its own. The
       // user has to see the page before a question about it.
       if isMoving, !step.waitsItself {
-        if isVisiting { _ = try await desktop.arrives { [ears] in ears.quiet } }
+        if isVisiting { _ = try await arrives() }
         try await desktop.settle(.between)
       }
       if try await stepAside() { return stopped("the user used the mouse or keyboard.") }
-      guard ears.quiet else { return stopped("the user started speaking.") }
+      guard try await ears.isClear() else { return stopped(Self.spoke) }
       switch step {
       case .confirm(let text):
         guard try await confirm(text) else { return stopped(Self.declined) }
@@ -579,12 +645,14 @@ final class ScreenAgent {
         continue
       case .see(let text):
         show("Waiting for “\(Self.short(text))”")
-        do { try await desktop.see(text) { [ears] in ears.quiet } } catch let failure as TaskFailure
+        do { try await patiently { try await desktop.see(text, keepGoing: $0) } } catch let failure
+          as TaskFailure
         {
           isMoving = false
-          return stopped(ears.quiet ? failure.message : "the user started speaking.")
+          return stopped(failure.message)
         }
-        (isMoving, isUnproven, isVisiting) = (false, false, false)
+        isMoving = false
+        if index < known { (isUnproven, isVisiting) = (false, false) }
         continue
       case .key(let keys):
         if model.reviewsActions, let problem = try await reviewStep(.press(keys), in: picture) {
@@ -607,11 +675,11 @@ final class ScreenAgent {
 
       var found: FoundControl?
       if step.name != nil {
-        do { found = try await desktop.find(step) { [ears] in ears.quiet } } catch let failure
-          as TaskFailure
+        do { found = try await patiently { try await desktop.find(step, keepGoing: $0) } } catch let
+          failure as TaskFailure
         {
           isMoving = false
-          return stopped(ears.quiet ? failure.message : "the user started speaking.")
+          return stopped(failure.message)
         }
         // Moving the pointer meanwhile is fine, as long as it has stopped now.
         if try await stepAside() { return stopped("the user used the mouse or keyboard.") }
@@ -643,14 +711,13 @@ final class ScreenAgent {
       do {
         try await desktop.operate(step, on: found) { [ears] in ears.quiet }
       } catch let failure as TaskFailure {
-        return stopped(ears.quiet ? failure.message : "the user started speaking.")
+        return stopped(ears.quiet ? failure.message : Self.spoke)
       }
       steps.append(about.done)
       if let text = step.text {
         if case .add = step { typed += text } else { typed = text }
         // Return, or a button without a name, could now send this.
-        let isLast = index == plan.count - 1 || plan[index + 1].text == nil
-        if isLast, Risk.returnSends(desktop.focus()) { draft = app }
+        if rest.first?.text == nil, Risk.returnSends(desktop.focus()) { draft = app }
       } else if step.changesView {
         typed = ""
         (isMoving, isSure) = (true, false)
@@ -659,6 +726,27 @@ final class ScreenAgent {
       }
     }
     return Outcome("Every line worked.", isMoving ? .result : .known)
+  }
+
+  private static let spoke = "the user started speaking."
+
+  // Speech makes a plan wait. If it turns out to be a noise, it looks again.
+  private func patiently<T>(_ look: (@escaping () -> Bool) async throws -> T) async throws -> T {
+    while true {
+      do { return try await look { [ears] in ears.quiet } } catch let failure as TaskFailure {
+        if ears.quiet { throw failure }
+        guard try await ears.isClear() else { throw TaskFailure(Self.spoke) }
+      }
+    }
+  }
+
+  // Did the page come that the last step asked for?
+  private func arrives() async throws -> Bool {
+    while true {
+      if try await desktop.arrives(keepGoing: { [ears] in ears.quiet }) { return true }
+      if ears.quiet { return false }
+      guard try await ears.isClear() else { return false }
+    }
   }
 
   // The same step as a question, while it happens, and for the record.
