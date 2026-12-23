@@ -38,7 +38,7 @@ For tasks like **“What does this error mean?”** or **“Find the cheapest di
 
 | Provider | How to start |
 | --- | --- |
-| **ChatGPT via Codex** | Install the Codex CLI, run `codex login` and choose ChatGPT. Check `codex login status`, then speak to Cueglide. Codex selects the model. |
+| **ChatGPT via Codex** | Install the Codex CLI, run `codex login` and choose ChatGPT. Check `codex login status`, then speak to Cueglide. It uses `gpt-6.1-terra` at ChatGPT’s Fast speed if your account has it, which uses more of your plan. A setting switches to standard speed. |
 | **Claude Code via MCP** | Sign in to Claude Code. From a trusted folder, run the command shown after saving. Ask Claude Code to call `cueglide_listen`, approve the tool if prompted and speak to Cueglide within 90 seconds. Keep the terminal open and request a new listener for each task. |
 
 **Auto** uses a waiting Claude Code session first, then an installed Codex CLI, then **Local only**. It never selects API billing or retries a failed request with another provider. The optional **OpenAI API key** mode uses `gpt-6.1-terra` through the separately billed Responses API. See the [provider setup guide](docs/screen.md#choose-a-provider) for commands and key storage.
@@ -47,12 +47,28 @@ For tasks like **“What does this error mean?”** or **“Find the cheapest di
 
 <p align="center"><img src="docs/working.png" width="340" alt="Cueglide shows the current step, Clicking Compose"></p>
 
-Simple commands run locally first. With screen control enabled, more complex requests or failed commands can use the selected provider. Cueglide asks for sharing permission separately for each provider. **Images can include other windows on the active display.** [See what leaves your Mac](docs/screen.md#what-leaves-your-mac).
+Simple commands run locally first. With screen control enabled, more complex requests or failed commands can use the selected provider. Questions about the world get an answer from the web, without a picture of your screen. Cueglide asks for sharing permission separately for each provider. **Images can include other windows on the active display.** [See what leaves your Mac](docs/screen.md#what-leaves-your-mac).
 
-- **Review the next action.** With ChatGPT or Claude, Cueglide can plan up to four steps from one image. One confirmation can cover focusing a named empty field and entering the exact text shown. Cueglide verifies the field again after focus moves. Other clicks, shortcuts and risky actions need separate review. Moving the pointer, scrolling and waiting can happen without a prompt.
-- **[Draw a sketch](docs/screen.md#draw-or-drag).** Select a pencil on a blank canvas and say **“Make a sketch of the Mona Lisa.”** ChatGPT and Claude can drag the mouse along a continuous path. You approve each stroke separately.
-- **Change your mind.** Say **“Actually, make it Saturday”** to interrupt the remaining steps or **“Stop”** to end the task. Cueglide looks again when the view changes. Completed actions stay in place.
-- **Stay nearby.** [API mode has different approval rules](docs/screen.md#what-it-asks-first). An approval can cover another action in the same risk category for up to a minute. Avoid tasks you couldn’t undo.
+- **A whole job at once.** The model sees the controls of the front window by name and number, and can plan a complete form or several pages in one reply. [How it works a window](docs/screen.md#how-it-works-a-window).
+- **It asks before risky steps.** Cueglide clicks and types by itself, and [asks before](docs/screen.md#what-it-asks-first) it sends, pays, deletes, installs or runs anything. To approve every step, turn on **Ask me before every click and text entry** under **Screen control**.
+- **[Draw a sketch](docs/screen.md#draw-or-drag).** Select a pencil on a blank canvas and say **“Make a sketch of the Mona Lisa.”** ChatGPT and Claude can drag the mouse along a continuous path.
+- **Change your mind.** Say **“Actually, make it Saturday”** to stop the remaining steps and start on the new request, or **“Stop”** to end the task. Completed actions stay in place.
+- **Stay nearby.** The checks can miss something. Avoid tasks you couldn’t undo.
+
+## Say it and it happens
+
+These need no model and no account, so they start as soon as you stop speaking. Join them with **“and”** or **“then”**.
+
+| Say | What happens |
+| --- | --- |
+| “Open YouTube and search for lofi beats” | Opens the results in your browser. Works for about 80 sites, from Gmail and Google Maps to GitHub and Amazon. |
+| “Search Google for flights to Goa” | Searches the web. |
+| “New tab”, “Go back”, “Copy that”, “Undo” | Presses the shortcut for it in the app in front. |
+| “Turn the volume down a bit”, “Mute”, “Pause the music” | Changes the sound. |
+| “Put this window on the left”, “Full screen”, “Hide this app” | Arranges windows. |
+| “Open Wi-Fi settings”, “Open Downloads” | Opens that page of System Settings, or that folder. |
+
+A key that could send or delete something asks first. When you close or quit something, the app itself asks about unsaved work.
 
 ## Give Cueglide a goal
 
@@ -85,7 +101,7 @@ The microphone stays available while Cueglide works in this mode. Each review st
 
 ## Name the steps yourself
 
-Try **“Focus Search then type summer holidays”** in an app with a field named Search. Cueglide finds the field, checks it has focus, and shows the proposed text. Say **“confirm”** to insert it. The text stays in the field for you to review or submit.
+Try **“Focus Search then type summer holidays”** in an app with a field named Search. Cueglide finds the field, checks it has focus and types the text. It stays in the field for you to review or submit.
 
 Say up to twelve steps in one phrase, using **“then”** between steps. For example, **“Switch to Calendar then scroll down”** brings a running app forward and scrolls its active window. Use a name that matches what your Mac shows. Typing and rewriting finish the sequence. Everything after **“type”** is literal text, including words like **“then click”**.
 
@@ -95,14 +111,14 @@ Say up to twelve steps in one phrase, using **“then”** between steps. For ex
 | “Switch to Calendar” | Brings the running app forward and checks that it became active. |
 | “Scroll down” | Scrolls the active window and looks for movement in the requested direction. |
 | “Focus Search” | Moves to a uniquely named editable field and verifies focus. |
-| “Check Spelling” | Asks before turning on a checkbox. If it’s already checked, leaves it alone. |
-| “Uncheck Spelling” | Turns it off after confirmation and reads the state back. |
-| “Click Export” | Finds a matching control in the window and asks before pressing it. |
-| “Choose New Tab” | Finds a named menu item in the active app and asks before choosing it. |
-| “Type see you tomorrow” | Previews the text to insert at the cursor or replace the selection. |
+| “Check Spelling” | Turns on a checkbox. If it’s already checked, leaves it alone. |
+| “Uncheck Spelling” | Turns it off and reads the state back. |
+| “Click Export” | Finds a matching control in the window and presses it. |
+| “Choose New Tab” | Finds a named menu item in the active app and chooses it. |
+| “Type see you tomorrow” | Inserts the text at the cursor or replaces the selection. |
 | “Make this shorter” | Rewrites selected text locally and shows the proposed replacement. |
 
-Explicit app, field focus and scroll commands run immediately. Clicks, checkbox changes, menu choices, edits and actions inferred by the local language model need confirmation. Review covers only the action and text shown. A matching creation command can include the full text in the same review. Cueglide only uses that combined approval for a single newly focused, empty native editor. Other destinations require separate review or stop the task. Review the target or wording, then say **“confirm”** or click **Confirm**. Say **“cancel”** to dismiss it. The review expires after 20 seconds.
+Commands that name an app or a control, or hold the exact text, run immediately. Risky ones such as Send or Delete, rewrites and actions inferred by the local language model need confirmation, and so does everything if you turn on **Ask me before every click and text entry**. Review covers only the action and text shown. A matching creation command can include the full text in the same review. Cueglide only uses that combined approval for a single newly focused, empty native editor. Other destinations require separate review or stop the task. Review the target or wording, then say **“confirm”** or click **Confirm**. Say **“cancel”** to dismiss it. The review expires after 20 seconds.
 
 Click the logo or use the shortcut again to stop a task. Actions already sent to macOS can’t be recalled. Drag the logo to move it. Right-click for the optional editor, app search and **Quit**.
 
@@ -117,7 +133,7 @@ Each app can have up to 32 named routines of up to eleven direct steps. Use name
 ## What Cueglide can reach
 
 - **Microphone** is requested when you start listening. The speech model loads in advance with the microphone off. Single-command mode closes the microphone while working. Hands-free mode also listens for interruptions.
-- **Accessibility** is needed for scrolling, controls and text in other apps. Enable Cueglide in **System Settings → Privacy & Security → Accessibility** for those actions. App discovery, switching and the built-in draft work without it.
+- **Accessibility** is needed for scrolling, controls and text in other apps. Chromium browsers and Electron apps describe their pages only while something asks for it, so Cueglide [switches that on](docs/screen.md#how-it-works-a-window) for a session and off again after it. Enable Cueglide in **System Settings → Privacy & Security → Accessibility** for those actions. App discovery, switching and the built-in draft work without it.
 - **Apple Intelligence** handles less predictable phrasing and rewrites when the on-device model is available. Common commands work without it.
 - **App support** depends on the app’s macOS Accessibility interface. Use an exact, unique name for a control. Focus a standard editable text field first for typing, or select a short passage for a rewrite. Protected fields are excluded. Some custom views, web content and menus expose too little information to act on.
 
@@ -165,7 +181,7 @@ Cueglide searches the system, local and user Applications folders, including nes
 [Rune](https://github.com/anomalyco/rune) draws the floating control. A Swift helper streams audio through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Command audio passes through a high-pass filter for rumble and a soft gate for quiet background noise. Other voices can still be recognized. Only a completed phrase can trigger a task. The language model can propose a supported action, and the native helper resolves the target.
 
 - **Local only** keeps speech, planning and visual lookup on your Mac. Only an explicit visual lookup captures the active window. Selecting this mode clears saved screen sharing approvals.
-- **Screen control** can send your transcribed request, display images, active app name, local time, pointer position and short failure notes to the selected provider. Audio stays on your Mac. The connected client may retain transcripts and images.
+- **Screen control** can send your transcribed request, display images, the names of controls and the text of the front window, active app name, local time and region, pointer position and short failure notes to the selected provider. The provider can search the web for an answer. Audio stays on your Mac. The connected client may retain transcripts and images.
 - **Local storage** includes workflows you save. Cueglide keeps no audio recordings, screen images or automatic transcript files. For follow-ups, a helper can stay idle for up to a minute with the microphone off. It keeps a field and window reference, range, character count, text digest and last rewrite instruction.
 - **Text edits** use Accessibility directly. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
 
