@@ -1710,6 +1710,26 @@ enum ScreenTests {
       expect(told.contains("user: no, Eva") && !told.contains("Stopped"), told)
     }
 
+    // Two messages in one reply never mix. The model hears how far the first
+    // one got, and nothing of the second one runs on a screen it hasn’t seen.
+    let second = "open https://a.example.com\nfill 2 Lima\nkey A"
+    for end in [plan(second), steps(button), words("Done.")] {
+      let twice = form()
+      twice.model.drafts[0] = [{ "fill 1 Ana" }, { nil }]
+      if !end.calls.isEmpty { twice.model.drafts[0]?.append { second } }
+      twice.plan({ end }, { words("Ok.") })
+      expect(try await twice.run() == "Ok.")
+      expect(twice.desktop.log == ["fill(1, \"Ana\")"], "\(twice.desktop.log)")
+      let told = twice.model.told(1)
+      expect(told.contains("Stopped at line 2: Your reply had two messages"), told)
+      expect(told.contains("The lines before it worked."), told)
+    }
+    // The same plan once more only goes on.
+    let again = form()
+    again.model.drafts[0] = [{ "fill 1 Ana\nfill 2 Lima" }, { "fill 1 Ana" }, { nil }]
+    again.plan({ plan("fill 1 Ana\nfill 2 Lima\nsay All in.") })
+    expect(try await again.run() == "All in." && again.desktop.log.count == 2)
+
     // A question that still waits for the reply goes away with it.
     for isLost in [false, true] {
       let open = form()

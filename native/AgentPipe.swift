@@ -268,6 +268,8 @@ final class CodexClient {
     }
     defer { stopper.disarm() }
     var answer: String?
+    // The last message counts. Codex may say of an earlier one that it isn’t it.
+    var asides: Set<String> = []
     var draft = (item: "", reply: ReplyDraft())
     do {
       while true {
@@ -276,9 +278,16 @@ final class CodexClient {
           params["threadId"] as? String == thread
         else { continue }
         switch event["method"] as? String {
+        case "item/started":
+          if params["turnId"] as? String == id, let item = params["item"] as? AgentJSON,
+            let name = item["id"] as? String, let phase = item["phase"] as? String,
+            phase != "final_answer"
+          {
+            asides.insert(name)
+          }
         case "item/agentMessage/delta":
           guard params["turnId"] as? String == id, let item = params["itemId"] as? String,
-            let part = params["delta"] as? String
+            !asides.contains(item), let part = params["delta"] as? String
           else { continue }
           if draft.item != item { draft = (item, ReplyDraft()) }
           if let lines = draft.reply.add(part) { drafting(lines) }

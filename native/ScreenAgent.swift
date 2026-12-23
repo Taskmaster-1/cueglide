@@ -218,13 +218,14 @@ final class ScreenAgent {
       if error is Interrupted { _ = try result?.get() }
       throw error
     }
-    if early != nil, case .tool(_, "controls", let arguments)? = reply.calls.first {
+    guard early != nil else { return reply }
+    if case .tool(_, "controls", let arguments)? = reply.calls.first {
       plan.finish(arguments["steps"] as? String ?? "")
-    } else {
-      plan.stop("the plan changed.")
-      _ = try await outcome()
+      return reply
     }
-    return reply
+    // The rest was written for a screen that may look different now.
+    plan.stop(PlanFeed.replaced)
+    return ScreenReply(calls: [.tool(id: "", name: "controls", arguments: [:])])
   }
 
   // What the plan came to that started early, once it is over.
@@ -616,7 +617,7 @@ final class ScreenAgent {
     var known = Int.max
     var index = -1
     func stopped(_ reason: String) -> Outcome {
-      let count = plan.isOver ? " of \(plan.steps.count)" : ""
+      let count = plan.isOver && index < plan.steps.count ? " of \(plan.steps.count)" : ""
       return Outcome(
         "Stopped at line \(index + 1)\(count): \(reason)"
           + (index > 0 ? " The lines before it worked." : ""), isMoving ? .result : .known)

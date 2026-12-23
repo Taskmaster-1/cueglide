@@ -59,6 +59,8 @@ final class PlanFeed {
   private var problem: String?
   // None of the lines that are left may run.
   var isStopped: Bool { problem != nil }
+  static let replaced =
+    "Your reply had two messages, and only the start of the first one ran."
 
   init(_ steps: [ControlStep]) {
     self.steps = steps
@@ -71,9 +73,16 @@ final class PlanFeed {
   // whole reply will tell what is wrong with it.
   func add(_ text: String) {
     guard !isOver else { return }
-    for line in ControlStep.lines(text).dropFirst(steps.count) {
-      guard steps.count < ControlStep.most, let step = ControlStep.step(line) else { return }
-      steps.append(step)
+    var whole: [ControlStep] = []
+    for line in ControlStep.lines(text) {
+      guard whole.count < ControlStep.most, let step = ControlStep.step(line) else { break }
+      whole.append(step)
+    }
+    // The model can write a second message. Its lines must not follow the first one’s.
+    if whole.starts(with: steps) {
+      steps = whole
+    } else if !steps.starts(with: whole) {
+      stop(Self.replaced)
     }
   }
 
@@ -82,7 +91,7 @@ final class PlanFeed {
     guard !isOver else { return }
     do {
       let whole = try ControlStep.parse(text)
-      if whole.starts(with: steps) { steps = whole } else { problem = "the plan changed." }
+      if whole.starts(with: steps) { steps = whole } else { problem = Self.replaced }
     } catch { problem = (error as? TaskFailure)?.message ?? "the plan can’t be read." }
     isOver = true
   }

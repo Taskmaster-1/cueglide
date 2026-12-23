@@ -54,6 +54,11 @@ def pretend_codex():
                 text = json.dumps(dict(steps=[step("controls", "key A\nkey B\nsay Hi.")]))
                 # Codex puts the fields in the order of the alphabet.
                 text = json.dumps(json.loads(text), sort_keys=True)
+                # A message on the side is not the plan, whatever it says.
+                aside = dict(type="agentMessage", id="a", phase="commentary", text="")
+                put(method="item/started", params=dict(threadId=thread, turnId=turn, item=aside))
+                put(method="item/agentMessage/delta", params=dict(
+                    threadId=thread, turnId=turn, itemId="a", delta=text.replace("key", "wait")))
                 for at in range(0, len(text), 9):
                     put(method="item/agentMessage/delta", params=dict(
                         threadId=thread, turnId=turn, itemId="m", delta=text[at:at + 9]))
