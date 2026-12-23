@@ -241,7 +241,11 @@ final class BrowserSession: DrawingPage {
     var here = first
     try mouse("mouseMoved", first, down: false)
     try mouse("mousePressed", first, down: true)
-    defer { try? mouse("mouseReleased", here, down: false) }
+    defer {
+      try? mouse("mouseReleased", here, down: false)
+      // Over the paper, the page shows a pointer that would be in the picture.
+      try? mouse("mouseMoved", CGPoint(x: 1, y: 1), down: false)
+    }
     for point in path.dropFirst() {
       let origin = here
       let count = max(1, Int(ceil(hypot(point.x - origin.x, point.y - origin.y) / 8)))
