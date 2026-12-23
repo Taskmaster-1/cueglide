@@ -417,10 +417,23 @@ enum ScreenTests {
     expect(!pace.isOver(start: 10, changed: 10.4, now: 10.45))
     expect(pace.isOver(start: 10, changed: 10.4, now: 10.51))
     expect(pace.isOver(start: 10, changed: 10.99, now: 11))
+    let click = ScreenAction.click(.left, .zero, [])
+    for (last, next, wanted) in [
+      (.move(.zero), click, nil), (.type("Ana"), click, .known),
+      (.type("Ana"), .press(["ENTER"]), .known), (.type("An"), .press(["DOWN"]), .between),
+      (.press(["TAB"]), .type("x"), .known), (.press(["SHIFT", "TAB"]), .type("x"), .known),
+      (.press(["ENTER"]), click, .between), (.press(["CMD", "TAB"]), click, .between),
+      (.press(["CMD+N"]), .type("x"), .between), (click, .type("x"), .between),
+      (click, click, .between), (.scroll(.zero, 0, 300, []), click, .between),
+    ] as [(ScreenAction, ScreenAction, ScreenPace?)] {
+      let pace = ScreenPace.between(last, next)
+      expect(pace?.react == wanted?.react, "\(last), \(next)")
+    }
 
     let screen = CGSize(width: 1470, height: 956)
     expect(!LiveScreen.matters([CGRect(x: 5, y: 5, width: 2, height: 20)], in: screen))
     expect(LiveScreen.matters([CGRect(x: 0, y: 0, width: 300, height: 200)], in: screen))
+    motion(in: screen)
 
     func drawn(_ text: String) -> CGImage {
       let context = CGContext(
@@ -1487,6 +1500,44 @@ enum ScreenTests {
     expect(try await spoken.run() == "Waiting.")
     let heard = spoken.model.told(1)
     expect(heard.contains("Stopped at line 2 of 2: the user started speaking."), heard)
+  }
+
+  // A video that was playing before a step doesn’t hold it up.
+  private static func motion(in screen: CGSize) {
+    let video = CGRect(x: 100, y: 100, width: 700, height: 400)
+    let menu = CGRect(x: 1200, y: 60, width: 250, height: 300)
+    let dot = CGRect(x: 1200, y: 60, width: 20, height: 20)
+    func play(_ from: Double, _ to: Double, in motion: inout ScreenMotion) {
+      for time in stride(from: from, to: to, by: 0.04) { motion.add([video], in: screen, at: time) }
+    }
+    var playing = ScreenMotion()
+    play(5, 11, in: &playing)
+    expect(playing.lastChange(since: 10) == 0)
+    playing.add([video, menu], in: screen, at: 11)
+    playing.add([video, dot], in: screen, at: 11.04)
+    expect(playing.lastChange(since: 10) == 11)
+    // One that only starts, or had stopped, is news.
+    var starting = ScreenMotion()
+    play(9.8, 11, in: &starting)
+    expect(starting.lastChange(since: 10) > 10.9)
+    var stopped = ScreenMotion()
+    play(5, 9.8, in: &stopped)
+    expect(stopped.lastChange(since: 10) == 0)
+    play(10.2, 10.5, in: &stopped)
+    expect(stopped.lastChange(since: 10) > 10.4)
+    // Without details, the whole display counts.
+    var whole = ScreenMotion()
+    play(5, 10, in: &whole)
+    whole.add([], in: screen, at: 10.1)
+    expect(whole.lastChange(since: 10) == 10.1)
+    // Areas outside or at the edge of the display are harmless.
+    whole.add(
+      [
+        CGRect(x: -50, y: -50, width: 5000, height: 5000),
+        CGRect(x: 9000, y: 0, width: 9, height: 9),
+      ],
+      in: screen, at: 10.2)
+    expect(whole.lastChange(since: 10) == 10.2)
   }
 
   private static func questions() {

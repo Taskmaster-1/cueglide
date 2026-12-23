@@ -670,9 +670,19 @@ final class ScreenAgent {
     if model.reviewsActions, actions.count > 1 {
       return try await visibleSteps(actions, in: picture)
     }
+    var before = desktop.focus()
     for (index, action) in actions.enumerated() {
       let place = "Stopped at step \(index + 1) of \(actions.count): "
-      if index > 0 { try await desktop.settle(.between) }
+      if index > 0, let last = actions[index - 1], let action,
+        let pace = ScreenPace.between(last, action)
+      {
+        if case .type = action {
+          try await desktop.settle(pace, orNewFieldAfter: before)
+        } else {
+          try await desktop.settle(pace)
+        }
+      }
+      before = desktop.focus()
       if try await stepAside() { return place + "the user used the mouse or keyboard." }
       guard ears.quiet else { return place + "the user started speaking." }
       guard let action else { return place + "that kind of step isn’t supported." }

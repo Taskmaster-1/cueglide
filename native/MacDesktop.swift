@@ -50,6 +50,17 @@ extension ScreenDesktop {
   func settle(_ pace: ScreenPace) async throws {
     try await settle(pace, since: ProcessInfo.processInfo.systemUptime)
   }
+
+  // Typing can start as soon as another field has the focus.
+  func settle(_ pace: ScreenPace, orNewFieldAfter old: ScreenFocus) async throws {
+    let start = ProcessInfo.processInfo.systemUptime
+    while ProcessInfo.processInfo.systemUptime - start < pace.react {
+      let focus = focus()
+      if focus.isEditor, let field = focus.element, field != old.element { return }
+      try await Task.sleep(for: .milliseconds(15))
+    }
+    try await settle(pace, since: start)
+  }
 }
 
 // A subscription drag must stay inside the same unobstructed window. Check
