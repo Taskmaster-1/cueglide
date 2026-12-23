@@ -7,7 +7,7 @@ cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 plutil -lint native/Info.plist
-build_helper target/debug/cueglide-helper -D STUDIO native/Planner.swift -D COMPUTER_TESTS native/ComputerTests.swift native/InstantTests.swift native/OutlineTests.swift native/ScreenTests.swift
+build_helper target/debug/cueglide-helper -D STUDIO native/Planner.swift -D COMPUTER_TESTS native/ComputerTests.swift native/InstantTests.swift native/OutlineTests.swift native/PageTests.swift native/ScreenTests.swift
 target/debug/cueglide-helper --self-test
 scripts/test-provider
 # The real panel and helper talk over their pipes. Only the desktop is pretend.

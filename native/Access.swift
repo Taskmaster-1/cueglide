@@ -1,6 +1,17 @@
 import AppKit
 import ApplicationServices
 
+// What to look for on a web page. The browser itself goes through the page.
+struct PageQuery {
+  // Fields are the text fields and checkboxes, without the buttons and links.
+  enum Kind { case controls, fields, anything }
+  var kind = Kind.controls
+  // Part of a name.
+  var text = ""
+  var isVisible = false
+  var limit = 400
+}
+
 // All cross-process calls live here. Tests supply a local accessibility tree.
 @MainActor
 protocol DesktopAccess {
@@ -15,16 +26,18 @@ protocol DesktopAccess {
   func write(_ element: AXUIElement, _ key: String, _ value: CFTypeRef) -> Bool
   func substring(_ field: AXUIElement, _ range: CFRange) -> String?
   func press(_ target: AXUIElement) -> Bool
+  // A page in this app can’t tell a press request from a click with the mouse.
+  var pressIsClick: Bool { get }
   func perform(_ action: String, on item: AXUIElement) -> Bool
   // The controls and links of a web page in one request, or nothing if the app can’t.
-  func search(_ page: AXUIElement, limit: Int) -> [AXUIElement]?
+  func search(_ page: AXUIElement, for query: PageQuery) -> [AXUIElement]?
   // All the text of a web page, scrolled into view or not.
   func text(of page: AXUIElement) -> String?
   func typeCharacter(_ character: Character) throws
   // At most 20 UTF-16 units, posted as one key press.
   func typeGroup(_ text: String) throws
   func hit(_ point: CGPoint) -> AXUIElement?
-  func scroll(_ point: CGPoint, pixels: Int32) throws
+  func scroll(_ point: CGPoint, pixels: Int32) async throws
 }
 
 @MainActor
@@ -124,16 +137,25 @@ struct MacAccess: DesktopAccess {
 
   func press(_ target: AXUIElement) -> Bool { perform(kAXPressAction, on: target) }
 
+  var pressIsClick: Bool { PageAccess.engine(of: owner) != nil }
+
   func perform(_ action: String, on item: AXUIElement) -> Bool {
     AXUIElementPerformAction(item, action as CFString) == .success
   }
 
-  func search(_ page: AXUIElement, limit: Int) -> [AXUIElement]? {
-    let query: [String: Any] = [
+  func search(_ page: AXUIElement, for wanted: PageQuery) -> [AXUIElement]? {
+    let keys: [String] =
+      switch wanted.kind {
+      case .controls: ["AXControlSearchKey", "AXLinkSearchKey"]
+      case .fields: ["AXTextFieldSearchKey", "AXCheckBoxSearchKey"]
+      case .anything:
+        ["AXStaticTextSearchKey", "AXControlSearchKey", "AXLinkSearchKey", "AXGraphicSearchKey"]
+      }
+    var query: [String: Any] = [
       "AXDirection": "AXDirectionNext", "AXImmediateDescendantsOnly": false,
-      "AXResultsLimit": limit, "AXVisibleOnly": false,
-      "AXSearchKey": ["AXControlSearchKey", "AXLinkSearchKey"],
+      "AXResultsLimit": wanted.limit, "AXVisibleOnly": wanted.isVisible, "AXSearchKey": keys,
     ]
+    if !wanted.text.isEmpty { query["AXSearchText"] = wanted.text }
     var result: CFTypeRef?
     guard
       AXUIElementCopyParameterizedAttributeValue(
@@ -185,20 +207,19 @@ struct MacAccess: DesktopAccess {
     return item
   }
 
-  func scroll(_ point: CGPoint, pixels: Int32) throws {
-    guard active,
-      let event = CGEvent(
-        scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-        wheel1: pixels, wheel2: 0, wheel3: 0)
-    else { throw TaskFailure("Couldn’t scroll this window.") }
-    event.location = point
-    event.postToPid(owner.processIdentifier)
+  // The wheel turns what is under the pointer, so the pointer goes there and back.
+  func scroll(_ point: CGPoint, pixels: Int32) async throws {
+    guard active else { throw TaskFailure("Couldn’t scroll this window.") }
+    let pointer = CGEvent(source: nil)?.location
+    try await Hands.shared.scroll(at: point, dx: 0, dy: CGFloat(-pixels))
+    if let pointer { try Hands.shared.move(to: pointer) }
   }
 }
 
 extension DesktopAccess {
+  var pressIsClick: Bool { false }
   func perform(_ action: String, on item: AXUIElement) -> Bool { false }
-  func search(_ page: AXUIElement, limit: Int) -> [AXUIElement]? { nil }
+  func search(_ page: AXUIElement, for query: PageQuery) -> [AXUIElement]? { nil }
   func text(of page: AXUIElement) -> String? { nil }
   func typeGroup(_ text: String) throws { for letter in text { try typeCharacter(letter) } }
 

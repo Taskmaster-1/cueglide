@@ -173,6 +173,9 @@ enum Applications {
         throw TaskFailure("macOS couldn’t open the selected app.")
       }
     }
+    // What comes next is often about a page in it.
+    PageAccess.shared.open(activated)
+    defer { PageAccess.shared.open(activated) }
     var observed = initial == activated
     return try await observe("macOS didn’t confirm the app came to the front.") {
       guard !activated.isTerminated, activated.bundleIdentifier == entry.label.identifier,
@@ -248,6 +251,9 @@ enum Applications {
     } catch let failure as TaskFailure { throw failure } catch {
       throw TaskFailure("Couldn’t open that page.")
     }
+    // A browser that was just launched only listens once it is in front.
+    PageAccess.shared.open(app)
+    defer { PageAccess.shared.open(app) }
     // What comes next is meant for the page. A slow launch is not a failure.
     try? await observe("", timeout: 2) { app.isActive ? () : nil }
   }

@@ -3,7 +3,7 @@ import ApplicationServices
 
 // A pretend app with a small tree of controls. Nothing here asks macOS anything.
 @MainActor
-private final class SampleForm: DesktopAccess {
+final class SampleForm: DesktopAccess {
   final class Node {
     let element: AXUIElement
     let role: String
@@ -39,6 +39,11 @@ private final class SampleForm: DesktopAccess {
   var isLocked = false
   var formats: (String) -> String = { $0 }
   var selectsOnFocus = false
+  // A web page in it, how far that can be scrolled, and how far it is.
+  var page: Node?
+  var length: CGFloat = 0
+  private(set) var scrolled: CGFloat = 0
+  var pressIsClick = false
 
   init(_ children: [Node], bar: Node? = nil) {
     window = Node(kAXWindowRole, "Form", children)
@@ -71,8 +76,13 @@ private final class SampleForm: DesktopAccess {
     case kAXRoleAttribute: return node.role as CFString
     case kAXChildrenAttribute: return node.children.map(\.element) as NSArray
     case kAXParentAttribute: return node.parent?.element
-    case kAXPositionAttribute: return AXValueCreate(.cgPoint, &node.frame.origin)
-    case kAXSizeAttribute: return AXValueCreate(.cgSize, &node.frame.size)
+    case kAXWindowAttribute: return window.element
+    case kAXPositionAttribute:
+      var origin = place(of: node).origin
+      return AXValueCreate(.cgPoint, &origin)
+    case kAXSizeAttribute:
+      var size = place(of: node).size
+      return AXValueCreate(.cgSize, &size)
     case kAXValueAttribute where isField:
       expect(node.about[kAXSubroleAttribute] == nil, "Never read what a password field holds.")
       return node.text as CFString
@@ -82,6 +92,20 @@ private final class SampleForm: DesktopAccess {
       return AXValueCreate(.cfRange, &range)
     default: return nil
     }
+  }
+
+  // Chromium puts what is out of view on the edge of the view.
+  private func place(of node: Node) -> CGRect {
+    guard let page, node !== page, !node.frame.intersects(window.frame),
+      items(in: page).contains(where: { $0 === node })
+    else { return node.frame }
+    let isAbove = node.frame.minY < window.frame.minY
+    let edge = isAbove ? window.frame.minY : window.frame.maxY - 1
+    return CGRect(x: node.frame.minX, y: edge, width: node.frame.width, height: 1)
+  }
+
+  private func items(in node: Node) -> [Node] {
+    node.children.flatMap { [$0] + items(in: $0) }
   }
 
   func branch(_ item: AXUIElement, menu: Bool) -> (String, [AXUIElement])? {
@@ -132,11 +156,44 @@ private final class SampleForm: DesktopAccess {
       insert(ignoresGroups ? String(text.prefix(1)) : text, into: focused)
     }
   }
-  func hit(_ point: CGPoint) -> AXUIElement? { nil }
-  func scroll(_ point: CGPoint, pixels: Int32) throws {}
+  func hit(_ point: CGPoint) -> AXUIElement? { page?.element }
+  func scroll(_ point: CGPoint, pixels: Int32) async throws {
+    log.append("scroll")
+    move(to: scrolled - CGFloat(pixels))
+  }
 
-  func search(_ page: AXUIElement, limit: Int) -> [AXUIElement]? {
-    node(page)?.children.map(\.element)
+  private func move(to target: CGFloat) {
+    guard let page else { return }
+    let next = min(length, max(0, target))
+    for item in items(in: page) { item.frame.origin.y += scrolled - next }
+    scrolled = next
+  }
+
+  func perform(_ action: String, on item: AXUIElement) -> Bool {
+    guard action == "AXScrollToVisible", let node = node(item) else { return false }
+    log.append("show \(node.about[kAXTitleAttribute] as? String ?? "")")
+    if !node.frame.intersects(window.frame) {
+      move(to: scrolled + node.frame.midY - window.frame.midY)
+    }
+    return true
+  }
+
+  func search(_ page: AXUIElement, for query: PageQuery) -> [AXUIElement]? {
+    guard let page = node(page) else { return nil }
+    let fields: Set = [kAXTextFieldRole, kAXTextAreaRole, kAXCheckBoxRole]
+    let others: Set = [kAXButtonRole, kAXPopUpButtonRole, kAXMenuItemRole, "AXLink"]
+    let hits = items(in: page).filter { item in
+      let isWanted =
+        switch query.kind {
+        case .controls: fields.contains(item.role) || others.contains(item.role)
+        case .fields: fields.contains(item.role)
+        case .anything: item.role != kAXGroupRole
+        }
+      let name = item.about[kAXTitleAttribute] as? String ?? ""
+      return isWanted && (!query.isVisible || item.frame.intersects(window.frame))
+        && (query.text.isEmpty || name.localizedCaseInsensitiveContains(query.text))
+    }
+    return hits.prefix(query.limit).map(\.element)
   }
   func text(of page: AXUIElement) -> String? {
     node(page)?.children.compactMap { $0.about[kAXTitleAttribute] as? String }

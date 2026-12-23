@@ -17,6 +17,7 @@ final class Inbox: @unchecked Sendable {
       while let line = readLine() { push(line) }
       if session {
         Hands.shared.stop()
+        PageAccess.shared.close()
         _exit(0)
       }
       end()

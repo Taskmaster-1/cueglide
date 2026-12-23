@@ -237,6 +237,8 @@ struct OutlineReader {
     var isLate: Bool { ProcessInfo.processInfo.systemUptime > deadline }
     var found: [Outline.Control] = []
     var seen: Set<AXUIElement> = []
+    var isComplete = true
+    var room = 400
 
     func add(_ item: AXUIElement, in clip: CGRect, onWeb: Bool) {
       guard seen.insert(item).inserted, var control = control(item, onWeb: onWeb) else { return }
@@ -255,28 +257,39 @@ struct OutlineReader {
       (window, access.frame(window)?.intersection(bounds) ?? bounds, false)
     ]
     while let (item, clip, onWeb) = stack.popLast() {
-      guard !isLate, found.count < 400 else { return (found, false) }
+      guard !isLate, room > 0 else { return (found, false) }
       guard let (role, children) = access.branch(item, menu: false) else { continue }
       var clip = clip
       if Outline.Kind(role: role, subrole: "") != nil {
         add(item, in: clip, onWeb: onWeb)
+        room -= 1
         // An open pop-up has its menu inside.
         guard [kAXPopUpButtonRole, kAXMenuButtonRole].contains(role) else { continue }
       }
       if role == kAXScrollAreaRole, let frame = access.frame(item) {
         clip = clip.intersection(frame)
       }
-      // Browsers can list the controls of a page in one go.
-      if role == "AXWebArea", let hits = access.search(item, limit: 400), !hits.isEmpty {
-        for hit in hits {
-          guard !isLate else { return (found, false) }
-          add(hit, in: clip, onWeb: true)
+      // Browsers can list the controls of a page in one go. What is in view comes
+      // first, and then the fields, so a long page can’t crowd them out.
+      if role == "AXWebArea" {
+        var isEmpty = true
+        for (kind, inView) in [
+          (PageQuery.Kind.controls, true), (.fields, false), (.controls, false),
+        ] {
+          let query = PageQuery(kind: kind, isVisible: inView)
+          let hits = access.search(item, for: query) ?? []
+          isEmpty = isEmpty && hits.isEmpty
+          isComplete = isComplete && hits.count < query.limit
+          for hit in hits {
+            guard !isLate else { return (found, false) }
+            add(hit, in: inView ? clip : .null, onWeb: true)
+          }
         }
-        continue
+        if !isEmpty { continue }
       }
       stack += children.reversed().map { ($0, clip, onWeb || role == "AXWebArea") }
     }
-    return (found, true)
+    return (found, isComplete)
   }
 }
 

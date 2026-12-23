@@ -53,11 +53,12 @@ struct ControlHands {
   // The same control must still be there. A new one with its name won’t do.
   private func check(_ listed: Outline.Control) throws -> Outline.Control {
     try proceed()
-    guard let now = reader.control(listed.element, onWeb: listed.onWeb), now.kind == listed.kind,
+    guard var now = reader.control(listed.element, onWeb: listed.onWeb), now.kind == listed.kind,
       now.label == listed.label
     else { throw TaskFailure("it’s gone or has changed.") }
     guard now.isEnabled else { throw TaskFailure("it’s disabled.") }
     guard !now.isSecret else { throw TaskFailure("the user has to fill that in.") }
+    now.isVisible = listed.isVisible
     return now
   }
 
@@ -258,8 +259,13 @@ struct ControlHands {
   }
 
   private func activate(_ control: Outline.Control) async throws {
-    // Pages often listen for the mouse itself. Apps handle a press request.
-    if control.onWeb, control.kind != .checkbox, control.kind != .option {
+    // The next picture has to show what came of it.
+    if control.onWeb, !control.isVisible {
+      _ = access.perform("AXScrollToVisible", on: control.element)
+    }
+    // Pages often listen for the mouse itself. Apps handle a press request, and
+    // so do the browsers that turn it into everything a mouse would do.
+    if control.onWeb, !access.pressIsClick, control.kind != .checkbox, control.kind != .option {
       if try await point(at: control) { return }
       if access.perform("AXScrollToVisible", on: control.element) {
         try await Task.sleep(for: .milliseconds(60))

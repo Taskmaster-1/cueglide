@@ -66,7 +66,7 @@ final class MacDesktop: ScreenDesktop {
   private var watched: (id: CGDirectDisplayID, frame: CGRect, hidden: Set<pid_t>)?
   private var seen: CGImage?
   private var user = UserInput()
-  private var editors: [String: Bool] = [:]
+  private static var editors: [String: Bool] = [:]
 
   // MARK: Watching
 
@@ -158,6 +158,8 @@ final class MacDesktop: ScreenDesktop {
     }
     // A stuck app must not hold up the task. Local commands keep their own limits.
     AXUIElementSetMessagingTimeout(system, 0.25)
+    // A picture without the controls of its page would cost a whole extra turn.
+    try await PageAccess.shared.ready(front())
     try await follow()
     let deadline = ProcessInfo.processInfo.systemUptime + 3
     var frame = try screen.latest()
@@ -193,7 +195,7 @@ final class MacDesktop: ScreenDesktop {
   private func outline(in picture: ScreenPicture) -> Outline? {
     guard let (access, window, app) = window() else { return nil }
     var (found, complete) = OutlineReader(access: access, bounds: picture.display).read(window)
-    if isCodeEditor(app) {
+    if Self.isCodeEditor(app) {
       // One of these can be a terminal.
       found.removeAll {
         $0.role == kAXTextAreaRole
@@ -382,7 +384,7 @@ final class MacDesktop: ScreenDesktop {
   }
 
   // VS Code and the many editors built from it all contain this file.
-  private func isCodeEditor(_ app: NSRunningApplication?) -> Bool {
+  static func isCodeEditor(_ app: NSRunningApplication?) -> Bool {
     guard let app, let bundle = app.bundleIdentifier else { return false }
     if let known = editors[bundle] { return known }
     let file = app.bundleURL?.appending(path: "Contents/Resources/app/product.json").path
@@ -401,7 +403,7 @@ final class MacDesktop: ScreenDesktop {
     let app = front()
     focus.app = app?.localizedName ?? "the current app"
     focus.bundle = app?.bundleIdentifier ?? ""
-    focus.hasTerminal = isCodeEditor(app)
+    focus.hasTerminal = Self.isCodeEditor(app)
     let field = element(system, kAXFocusedUIElementAttribute)
     if let field {
       focus.element = field

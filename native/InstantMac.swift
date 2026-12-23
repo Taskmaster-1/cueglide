@@ -125,6 +125,7 @@ extension Instant {
     guard let front = NSWorkspace.shared.frontmostApplication else {
       throw TaskFailure("No active app. Try again.")
     }
+    if access == nil { PageAccess.shared.pause(front.processIdentifier) }
     let access = try access ?? MacAccess(front)
     guard let window = access.element(access.root, kAXFocusedWindowAttribute) else {
       throw TaskFailure("\(access.name) has no window to move.")

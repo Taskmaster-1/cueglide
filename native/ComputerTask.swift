@@ -7,12 +7,19 @@ typealias Review = @MainActor (String) async throws -> Void
 func observe<T>(
   _ failure: String, timeout: TimeInterval = 1.2, read: () throws -> T?
 ) async throws -> T {
+  try await observe(TaskFailure(failure), timeout: timeout, read: read)
+}
+
+@MainActor
+func observe<T>(
+  _ failure: TaskFailure, timeout: TimeInterval, read: () throws -> T?
+) async throws -> T {
   let deadline = ProcessInfo.processInfo.systemUptime + timeout
   var delay = 16
   while true {
     try Task.checkCancellation()
     if let result = try read() { return result }
-    guard ProcessInfo.processInfo.systemUptime < deadline else { throw TaskFailure(failure) }
+    guard ProcessInfo.processInfo.systemUptime < deadline else { throw failure }
     try await Task.sleep(for: .milliseconds(delay))
     delay = min(96, delay * 2)
   }
@@ -93,6 +100,8 @@ struct ComputerTask {
         try await action(request) { message in try await review(prefix + message) }
       } catch var failure as TaskFailure {
         failure.message = prefix + failure.message
+        // The rest is still to be done.
+        if i < steps.count - 1 { failure.isOutcome = false }
         throw failure
       }
     }
