@@ -43,7 +43,8 @@ final class SampleForm: DesktopAccess {
   var page: Node?
   var length: CGFloat = 0
   private(set) var scrolled: CGFloat = 0
-  var pressIsClick = false
+  var isChromium = false
+  var selected: (text: String, ends: [Node])?
 
   init(_ children: [Node], bar: Node? = nil) {
     window = Node(kAXWindowRole, "Form", children)
@@ -187,17 +188,26 @@ final class SampleForm: DesktopAccess {
         switch query.kind {
         case .controls: fields.contains(item.role) || others.contains(item.role)
         case .fields: fields.contains(item.role)
+        case .texts: item.children.isEmpty && item.about[kAXValueAttribute] is String
+        case .frames: item.role == "AXWebArea"
         case .anything: item.role != kAXGroupRole
         }
-      let name = item.about[kAXTitleAttribute] as? String ?? ""
+      let name = (item.about[kAXTitleAttribute] ?? item.about[kAXValueAttribute]) as? String ?? ""
       return isWanted && (!query.isVisible || item.frame.intersects(window.frame))
         && (query.text.isEmpty || name.localizedCaseInsensitiveContains(query.text))
     }
     return hits.prefix(query.limit).map(\.element)
   }
   func text(of page: AXUIElement) -> String? {
-    node(page)?.children.compactMap { $0.about[kAXTitleAttribute] as? String }
+    guard let page = node(page) else { return nil }
+    if isChromium {
+      return items(in: page).compactMap { $0.about[kAXValueAttribute] as? String }.joined()
+    }
+    return page.children.compactMap { $0.about[kAXTitleAttribute] as? String }
       .joined(separator: "\n")
+  }
+  func selection(on page: AXUIElement) -> (text: String, ends: [AXUIElement])? {
+    selected.map { ($0.text, $0.ends.map(\.element)) }
   }
 }
 
@@ -215,6 +225,7 @@ enum OutlineTests {
     try steps()
     lists()
     reading()
+    pieces()
     try await writing()
     try await working()
     risks()
@@ -377,6 +388,91 @@ enum OutlineTests {
     app.window.children.append(sheet)
     expect(OutlineReader.front(app) == sheet.element)
     expect(reader.read(sheet.element).found.map(\.label) == ["Cancel"])
+  }
+
+  // Chromium gives a page’s text in pieces. All of these are from a real page.
+  private static func pieces() {
+    func piece(_ text: String, _ left: CGFloat, _ right: CGFloat, _ y: ClosedRange<CGFloat>) -> Node
+    {
+      let node = Node(text.isEmpty ? kAXGroupRole : kAXStaticTextRole)
+      node.about[kAXValueAttribute] = text as CFString
+      node.frame = CGRect(
+        x: left, y: y.lowerBound, width: right - left, height: y.upperBound - y.lowerBound)
+      return node
+    }
+    func cell(_ pieces: Node...) -> Node { Node(kAXCellRole, "", pieces) }
+    func block(_ pieces: Node...) -> Node { Node(kAXGroupRole, "", pieces) }
+    // Everything further down than 578 is out of view.
+    for top in [CGFloat(200), 900] {
+      let (row1, row2) = (top...(top + 17), (top + 22)...(top + 39))
+      let taxi = piece("Taxi", 35, 60, row1)
+      let sum = piece("210", 100, 124, row2)
+      let page = Node(
+        "AXWebArea", "",
+        [
+          block(
+            piece("All prices in ", 30, 106, row1), piece("euros", 105, 144, row1),
+            piece(".", 143, 148, row1)),
+          block(
+            piece("Second line", 30, 104, row1), piece("", 103, 103, row1),
+            piece("after a break.", 30, 113, row2)),
+          block(
+            piece("A sentence that wraps, with ", 30, 407, row1),
+            piece("bold words up to the next line", 30, 444, top...(top + 33)),
+            piece(" and then a ", 305, 380, row2),
+            Node("AXLink", "", [piece("link in it", 379, 426, row2)]),
+            piece(", before it ends.", 30, 430, row2)),
+          cell(taxi), cell(piece("12", 100, 116, row1)), cell(piece("34", 133, 149, row1)),
+          cell(piece("Hotel ", 35, 72, row2), piece("Lux", 71, 95, row2)), cell(sum),
+          cell(piece("95", 133, 149, row2)),
+          block(piece("• ", 54, 60, row1), piece("Ana", 70, 95, row1)),
+          block(piece("• ", 54, 60, row2), piece("Bob", 70, 95, row2)),
+          block(piece("10", 30, 46, row1), block(piece("6", 45, 52, row1))),
+          block(piece("One", 30, 57, row1)), block(piece("Two", 30, 56, row2)),
+          block(piece("A question?", 30, 120, row1)), block(piece("My answer", 300, 380, row2)),
+        ])
+      let app = SampleForm([page])
+      app.window.frame = CGRect(x: 0, y: 0, width: 900, height: 578)
+      (app.page, app.isChromium) = (page, true)
+      let reader = OutlineReader(access: app, bounds: .infinite)
+      let text = reader.text(app.window.element)
+      let table = "Taxi 12 34\nHotel Lux 210 95"
+      expect(
+        text.components(separatedBy: "\n") == [
+          "All prices in euros.", "Second line", "after a break.",
+          "A sentence that wraps, with bold words up to the next line and then a link in it, "
+            + "before it ends.",
+          "Taxi 12 34", "Hotel Lux 210 95", "• Ana", "• Bob", "10 6", "One", "Two",
+          "A question?", "My answer",
+        ], text)
+      // Only parts of the first and the last piece may be selected.
+      app.selected = ("Taxi1234Hotel Lux21095", [taxi, page.children[8].children[0]])
+      expect(reader.selection(app.window.element, focused: nil) == table)
+      app.selected = ("xi1234Hotel Lux21", [taxi, sum])
+      let some = reader.selection(app.window.element, focused: nil)
+      expect(some == "xi 12 34\nHotel Lux 21", some)
+      app.selected = ("ax", [taxi, taxi])
+      expect(reader.selection(app.window.element, focused: nil) == "ax")
+      // A triple click ends where the next piece starts. This one also starts
+      // where the piece before it ends.
+      let ends = [taxi, page.children[5].children[0]]
+      app.selected = ("12", ends)
+      expect(reader.selection(app.window.element, focused: nil) == "12")
+      // An end in something that has no text of its own, such as a button.
+      app.selected = ("xi1234", [taxi, page.children[0]])
+      expect(reader.selection(app.window.element, focused: nil) == "xi1234")
+    }
+    // A long text in a field is not on the list of controls, so it goes along here.
+    let essay = Node(kAXTextAreaRole, "Essay")
+    essay.text = String(repeating: "words ", count: 300)
+    let secret = Node(kAXTextFieldRole, "Password")
+    secret.about[kAXSubroleAttribute] = kAXSecureTextFieldSubrole as CFString
+    let page = Node(
+      "AXWebArea", "", [Node(kAXButtonRole, "Next"), essay, secret, Node(kAXTextFieldRole, "Name")])
+    let app = SampleForm([page])
+    let text = OutlineReader(access: app, bounds: .infinite).text(app.window.element)
+    expect(
+      text.hasPrefix("Next\nEssay\nPassword\nName\nThe field “Essay” holds:\nwords words"), text)
   }
 
   // One field in an app or on a page, and what it holds after the steps.

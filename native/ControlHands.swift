@@ -265,7 +265,7 @@ struct ControlHands {
     }
     // Pages often listen for the mouse itself. Apps handle a press request, and
     // so do the browsers that turn it into everything a mouse would do.
-    if control.onWeb, !access.pressIsClick, control.kind != .checkbox, control.kind != .option {
+    if control.onWeb, !access.isChromium, control.kind != .checkbox, control.kind != .option {
       if try await point(at: control) { return }
       if access.perform("AXScrollToVisible", on: control.element) {
         try await Task.sleep(for: .milliseconds(60))

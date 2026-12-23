@@ -292,28 +292,49 @@ extension OutlineReader {
       if words.isEmpty { return other.contains(text) }
       return " \(Risk.words(other).joined(separator: " ")) ".contains(" \(words) ")
     }
+    func names(_ item: AXUIElement, isText: Bool = true) -> Bool {
+      if let control = control(item) { return has(control.label) || has(contents(control)) }
+      return isText
+        && [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains {
+          has(access.attribute(item, $0) as? String)
+        }
+    }
     let deadline = ProcessInfo.processInfo.systemUptime + budget
     if has(access.attribute(window, kAXTitleAttribute) as? String) { return true }
     var stack = [window]
     while let item = stack.popLast(), ProcessInfo.processInfo.systemUptime < deadline {
       guard let (role, children) = access.branch(item, menu: false) else { continue }
       if role == "AXWebArea" {
-        let query = PageQuery(kind: .anything, text: text, isVisible: true, limit: 1)
+        // This also finds “Order 12” in “Order 123”.
+        let query = PageQuery(kind: .anything, text: text, isVisible: true, limit: 5)
         if let hits = access.search(item, for: query) {
+          if hits.contains(where: { names($0) }) { return true }
           // A page can also split a sentence over several elements.
-          if !hits.isEmpty || has(access.text(of: item)) { return true }
+          let whole = access.text(of: item)
+          if has(whole) || access.isChromium && Self.sticks(text, in: whole ?? "") { return true }
           continue
         }
       }
-      if let control = control(item) {
-        if has(control.label) || has(contents(control)) { return true }
-      } else if [kAXStaticTextRole, "AXHeading"].contains(role),
-        has(access.attribute(item, kAXValueAttribute) as? String)
-          || has(access.attribute(item, kAXTitleAttribute) as? String)
-      {
-        return true
-      }
+      if names(item, isText: [kAXStaticTextRole, "AXHeading"].contains(role)) { return true }
       stack += children.reversed()
+    }
+    return false
+  }
+
+  // Chromium puts nothing between the parts of a page, so other words can stick
+  // to the ends of this text. A longer number is another number, though.
+  static func sticks(_ text: String, in page: String) -> Bool {
+    let words = Risk.words(text)
+    guard words.count > 1, let first = words[0].first, let last = words[words.count - 1].last
+    else { return false }
+    let whole = Risk.words(page).joined()
+    var start = whole.startIndex
+    while let hit = whole.range(of: words.joined(), range: start..<whole.endIndex) {
+      let isLonger =
+        first.isNumber && whole[..<hit.lowerBound].last?.isNumber == true
+        || last.isNumber && whole[hit.upperBound...].first?.isNumber == true
+      if !isLonger { return true }
+      start = whole.index(after: hit.lowerBound)
     }
     return false
   }

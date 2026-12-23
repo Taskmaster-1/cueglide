@@ -4,7 +4,8 @@ import ApplicationServices
 // What to look for on a web page. The browser itself goes through the page.
 struct PageQuery {
   // Fields are the text fields and checkboxes, without the buttons and links.
-  enum Kind { case controls, fields, anything }
+  // Texts are the parts that a page’s text consists of. Frames are pages in it.
+  enum Kind { case controls, fields, texts, frames, anything }
   var kind = Kind.controls
   // Part of a name.
   var text = ""
@@ -26,14 +27,16 @@ protocol DesktopAccess {
   func write(_ element: AXUIElement, _ key: String, _ value: CFTypeRef) -> Bool
   func substring(_ field: AXUIElement, _ range: CFRange) -> String?
   func press(_ target: AXUIElement) -> Bool
-  // A page in this app can’t tell a press request from a click with the mouse.
-  var pressIsClick: Bool { get }
+  // A page in this app can’t tell a press request from a click with the mouse,
+  // and its text comes without anything between one part and the next.
+  var isChromium: Bool { get }
   func perform(_ action: String, on item: AXUIElement) -> Bool
   // The controls and links of a web page in one request, or nothing if the app can’t.
   func search(_ page: AXUIElement, for query: PageQuery) -> [AXUIElement]?
   // All the text of a web page, scrolled into view or not.
   func text(of page: AXUIElement) -> String?
-  func selectedText(on page: AXUIElement) -> String?
+  // What is selected there, and the elements in which that starts and ends.
+  func selection(on page: AXUIElement) -> (text: String, ends: [AXUIElement])?
   func typeCharacter(_ character: Character) throws
   // At most 20 UTF-16 units, posted as one key press.
   func typeGroup(_ text: String) throws
@@ -138,7 +141,7 @@ struct MacAccess: DesktopAccess {
 
   func press(_ target: AXUIElement) -> Bool { perform(kAXPressAction, on: target) }
 
-  var pressIsClick: Bool { PageAccess.engine(of: owner) != nil }
+  var isChromium: Bool { PageAccess.engine(of: owner) != nil }
 
   func perform(_ action: String, on item: AXUIElement) -> Bool {
     AXUIElementPerformAction(item, action as CFString) == .success
@@ -149,6 +152,8 @@ struct MacAccess: DesktopAccess {
       switch wanted.kind {
       case .controls: ["AXControlSearchKey", "AXLinkSearchKey"]
       case .fields: ["AXTextFieldSearchKey", "AXCheckBoxSearchKey"]
+      case .texts: ["AXStaticTextSearchKey"]
+      case .frames: ["AXFrameSearchKey"]
       case .anything:
         ["AXStaticTextSearchKey", "AXControlSearchKey", "AXLinkSearchKey", "AXGraphicSearchKey"]
       }
@@ -167,15 +172,32 @@ struct MacAccess: DesktopAccess {
   }
 
   func text(of page: AXUIElement) -> String? {
-    ask(page, "AXTextMarkerRangeForUIElement", page).flatMap {
-      ask(page, "AXStringForTextMarkerRange", $0) as? String
+    func whole(_ page: AXUIElement) -> String? {
+      // Safari’s range for the page itself can stop short at a frame.
+      guard let start = attribute(page, "AXStartTextMarker"),
+        let end = attribute(page, "AXEndTextMarker"),
+        [start, end].allSatisfy({ CFGetTypeID($0) == AXTextMarkerGetTypeID() })
+      else { return nil }
+      let range = AXTextMarkerRangeCreate(nil, start as! AXTextMarker, end as! AXTextMarker)
+      return ask(page, "AXStringForTextMarkerRange", range) as? String
     }
+    guard let text = whole(page) else { return nil }
+    // Chromium includes what is in the frames.
+    let frames = isChromium ? [] : search(page, for: PageQuery(kind: .frames, limit: 20)) ?? []
+    return ([text] + frames.compactMap(whole)).joined(separator: "\n")
   }
 
-  func selectedText(on page: AXUIElement) -> String? {
-    attribute(page, "AXSelectedTextMarkerRange").flatMap {
-      ask(page, "AXStringForTextMarkerRange", $0) as? String
-    }
+  func selection(on page: AXUIElement) -> (text: String, ends: [AXUIElement])? {
+    guard let range = attribute(page, "AXSelectedTextMarkerRange"),
+      CFGetTypeID(range) == AXTextMarkerRangeGetTypeID(),
+      let text = ask(page, "AXStringForTextMarkerRange", range) as? String
+    else { return nil }
+    guard isChromium, !text.isEmpty else { return (text, []) }
+    let markers = range as! AXTextMarkerRange
+    let ends = [
+      AXTextMarkerRangeCopyStartMarker(markers), AXTextMarkerRangeCopyEndMarker(markers),
+    ].compactMap { ask(page, "AXUIElementForTextMarker", $0) }
+    return (text, ends.map { $0 as! AXUIElement })
   }
 
   private func ask(_ page: AXUIElement, _ key: String, _ value: CFTypeRef) -> CFTypeRef? {
@@ -225,11 +247,11 @@ struct MacAccess: DesktopAccess {
 }
 
 extension DesktopAccess {
-  var pressIsClick: Bool { false }
+  var isChromium: Bool { false }
   func perform(_ action: String, on item: AXUIElement) -> Bool { false }
   func search(_ page: AXUIElement, for query: PageQuery) -> [AXUIElement]? { nil }
   func text(of page: AXUIElement) -> String? { nil }
-  func selectedText(on page: AXUIElement) -> String? { nil }
+  func selection(on page: AXUIElement) -> (text: String, ends: [AXUIElement])? { nil }
   func typeGroup(_ text: String) throws { for letter in text { try typeCharacter(letter) } }
 
   func attributes(_ element: AXUIElement, _ keys: [String]) -> [String: CFTypeRef]? {

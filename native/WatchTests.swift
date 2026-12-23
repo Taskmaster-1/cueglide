@@ -259,6 +259,21 @@ enum WatchTests {
       stage.app.window.children = [page("https://mail.example/2", [shown])]
     }
     expect(try await stage.see("Message sent") == "")
+    // Chromium runs the parts of a page together. A longer number is another number.
+    stage.app.isChromium = true
+    func piece(_ text: String) -> Node {
+      let piece = Node(kAXStaticTextRole)
+      piece.about[kAXValueAttribute] = text as CFString
+      return piece
+    }
+    let parts = ["Reports", "Link ", "copied", "Entry 1", "Order 123", "Paid 7", "12"].map(piece)
+    stage.app.window.children = [page("https://mail.example/3", parts)]
+    stage.watch.start(from: nil)
+    expect(try await stage.see("Link copied") == "")
+    expect(try await stage.see("Order 123") == "")
+    expect(try await stage.see("Order 12") == "“Order 12” didn’t show up.")
+    expect(try await stage.see("Paid 71") == "“Paid 71” didn’t show up.")
+    stage.app.isChromium = false
     // What a password field holds is never read. The pretend app checks that.
     let secret = Node(kAXTextFieldRole, "Password")
     secret.about[kAXSubroleAttribute] = kAXSecureTextFieldSubrole as CFString

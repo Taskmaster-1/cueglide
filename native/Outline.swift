@@ -389,8 +389,12 @@ extension OutlineReader {
       guard let (role, children) = access.branch(item, menu: false) else { continue }
       switch role {
       case "AXWebArea":
-        if let page = access.text(of: item), !page.isEmpty {
-          add(page)
+        let whole =
+          access.isChromium
+          ? pieces(on: item, until: deadline).map(joined) : access.text(of: item)
+        if let whole, !whole.isEmpty {
+          add(whole)
+          longFields(on: item, besides: whole).forEach(add)
           continue
         }
       case kAXStaticTextRole, "AXHeading":
@@ -421,8 +425,128 @@ extension OutlineReader {
       let text = access.attribute(focused, kAXSelectedTextAttribute) as? String ?? ""
       if !text.isEmpty { return Self.short(Self.plain(text)) }
     }
-    guard let page = page(in: window) else { return "" }
-    return Self.short(Self.plain(access.selectedText(on: page.element) ?? ""))
+    guard let page = page(in: window), let selected = access.selection(on: page.element) else {
+      return ""
+    }
+    var text = selected.text
+    if access.isChromium, selected.ends.count == 2, selected.ends[0] != selected.ends[1],
+      var pieces = pieces(
+        on: page.element, between: selected.ends, until: ProcessInfo.processInfo.systemUptime + 1),
+      let first = pieces.first?.text, let last = pieces.last
+    {
+      // Only parts of the first and the last one may be selected.
+      pieces[0].text =
+        first.indices.lazy.map { String(first[$0...]) }.first(where: text.hasPrefix) ?? ""
+      if last.element == selected.ends[1] {
+        pieces[pieces.count - 1].text =
+          (0...last.text.count).reversed().lazy.map { String(last.text.prefix($0)) }
+          .first(where: text.hasSuffix) ?? ""
+      }
+      text = joined(pieces)
+    }
+    return Self.short(Self.plain(text))
+  }
+
+  // MARK: Pages in Chromium
+
+  // It gives the text of a page without anything between the parts, so 12 and
+  // 34 in two cells would read 1234. Here each part comes with its place.
+  private struct Piece {
+    let element: AXUIElement
+    var text: String
+    let block: AXUIElement?
+    var frame = CGRect.zero
+    // What is out of view lies on the edge of the view, with no size.
+    var isPlaced: Bool { frame.width > 1 }
+    var isInView: Bool { frame.height > 1 }
+  }
+
+  // In the order for reading. Nothing if one of the two ends is not a piece.
+  private func pieces(
+    on page: AXUIElement, between ends: [AXUIElement] = [], until deadline: TimeInterval
+  ) -> [Piece]? {
+    guard var items = access.search(page, for: PageQuery(kind: .texts, limit: 20_000)) else {
+      return nil
+    }
+    if let first = ends.first, let last = ends.last {
+      guard let start = items.firstIndex(of: first), let end = items.lastIndex(of: last),
+        start <= end
+      else { return nil }
+      items = Array(items[start...end])
+    }
+    var pieces: [Piece] = []
+    var length = 0
+    let keys = [kAXValueAttribute, kAXParentAttribute, kAXPositionAttribute, kAXSizeAttribute]
+    for item in items {
+      guard length < Self.longest, ProcessInfo.processInfo.systemUptime < deadline else { break }
+      guard let about = access.attributes(item, keys) else { continue }
+      // A line break is a piece without a text.
+      let text = about[kAXValueAttribute] as? String ?? ""
+      var piece = Piece(
+        element: item, text: text.isEmpty ? "\n" : text,
+        block: about[kAXParentAttribute].map { $0 as! AXUIElement })
+      _ = access.read(about[kAXPositionAttribute], .cgPoint, into: &piece.frame.origin)
+      _ = access.read(about[kAXSizeAttribute], .cgSize, into: &piece.frame.size)
+      pieces.append(piece)
+      length += text.count
+    }
+    return pieces
+  }
+
+  private func joined(_ pieces: [Piece]) -> String {
+    var text = pieces.first?.text ?? ""
+    for (last, next) in zip(pieces, pieces.dropFirst()) { text += gap(last, next) + next.text }
+    return text
+  }
+
+  // What a person sees between two pieces: nothing within a sentence, a space
+  // before the next column, or else a new line.
+  private func gap(_ last: Piece, _ next: Piece) -> String {
+    // Where a sentence goes on in another style, there is a space or a mark.
+    let first = next.text.first
+    let goesOn =
+      last.text.last?.isWhitespace == true || first?.isWhitespace == true
+      || first?.isPunctuation == true
+    let isSameBlock = last.block == next.block
+    if goesOn, isSameBlock { return "" }
+    if last.isPlaced, next.isPlaced {
+      let space = next.frame.minX - last.frame.maxX
+      let isSameLine =
+        last.isInView && next.isInView
+        ? next.frame.minY < last.frame.maxY - 2
+        : space <= 2 || [last, next].allSatisfy { role($0.block) == kAXCellRole }
+      if isSameLine, space > 2 { return "\t" }
+      if isSameLine, space >= -3 {
+        // Cells without a margin, or a power of ten.
+        let areNumbers = last.text.last?.isNumber == true && first?.isNumber == true
+        return areNumbers && !isSameBlock ? " " : ""
+      }
+    }
+    return goesOn && paragraph(last) == paragraph(next) ? "" : "\n"
+  }
+
+  private func role(_ item: AXUIElement?) -> String? {
+    item.flatMap { access.attribute($0, kAXRoleAttribute) as? String }
+  }
+
+  // A link is a part of the paragraph around it.
+  private func paragraph(_ piece: Piece) -> AXUIElement? {
+    guard let block = piece.block, role(block) == "AXLink" else { return piece.block }
+    return access.element(block, kAXParentAttribute)
+  }
+
+  // MARK: Fields on a page
+
+  // The list of controls has the short ones, and some are a part of the text.
+  private func longFields(on page: AXUIElement, besides text: String) -> [String] {
+    (access.search(page, for: PageQuery(kind: .fields)) ?? []).compactMap { item in
+      guard let control = control(item), control.kind == .field, !control.isSecret,
+        let count = access.attribute(item, kAXNumberOfCharactersAttribute) as? Int, count > 400,
+        let value = access.attribute(item, kAXValueAttribute) as? String,
+        !Self.sticks(String(value.prefix(80)), in: text)
+      else { return nil }
+      return "The field “\(control.label)” holds:\n\(value.prefix(Self.longest))"
+    }
   }
 
   // Without marks that could pass for the tags around it.
