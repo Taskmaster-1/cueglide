@@ -88,6 +88,9 @@ final class ScreenAgent {
     than a browser. Keep names, numbers and other private details on the screen out of it.
     - Check each new picture before going on. If a step had no effect, try another way instead of \
     repeating it. Use wait while something is loading.
+    - When you look for a person, go by the employer or place the user named, since many people \
+    share a name. A picture on the right page can still show someone else, so check who it is \
+    credited to. Say so if you can't be sure.
     - In a chat box ENTER sends and SHIFT+ENTER starts a new line.
     - Do only what was asked. Leave the user's other windows, tabs, drafts and settings alone.
     - If they ask a question, answer it from what you can see or look up. If they ask how or \
@@ -586,15 +589,23 @@ final class ScreenAgent {
     return nil
   }
 
-  // An address can carry something private to whoever runs the site.
+  // An address can carry something private to whoever runs the site. And the
+  // person can see who looked at their LinkedIn profile.
   private func refuse(_ url: URL) async throws -> String? {
     if url.user() != nil || url.password() != nil {
       return "This address holds a sign-in name. Use one without it."
     }
     let text = url.absoluteString.removingPercentEncoding ?? url.absoluteString
-    guard Risk.holdsPrivateNumber(text) else { return nil }
-    let question = "Send a card or ID number to \(url.host() ?? "this site")?"
-    return try await allowed(.pay, question) ? nil : Self.declined
+    if Risk.holdsPrivateNumber(text) {
+      let question = "Send a card or ID number to \(url.host() ?? "this site")?"
+      return try await allowed(.pay, question) ? nil : Self.declined
+    }
+    let isVisit =
+      BrowserTabs.isProfile(url) && !said.joined().lowercased().contains("linkedin")
+    guard model.reviewsActions || isVisit else { return nil }
+    let question = "Open this page?\n" + url.absoluteString
+    return try await ask(question + (isVisit ? "\nThe person may see your visit." : ""))
+      ? nil : Self.declined
   }
 
   // MARK: Plans

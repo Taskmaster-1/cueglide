@@ -138,6 +138,30 @@ struct Voice {
   static func main() async {
     let args = CommandLine.arguments
     guard let mode = args.dropFirst().first else { exit(2) }
+    if mode == "--draw" {
+      guard args.count == 4, let provider = ScreenProvider(rawValue: args[2]),
+        [.chatgpt, .claude].contains(provider),
+        ProcessInfo.processInfo.environment["CUEGLIDE_LOCAL_ONLY"] != "1",
+        ProcessInfo.processInfo.environment["OPENAI_API_KEY"] != ""
+      else {
+        emit("error", "Usage: --draw chatgpt|claude 'request' with remote providers enabled")
+        exit(2)
+      }
+      do {
+        switch try await BrowserDrawing.run(args[3], provider: provider, ears: nil) {
+        case .answer(let answer): emit("answer", answer)
+        case .elsewhere:
+          throw TaskFailure("Name one person whose photo to look for, or leave the photo out.")
+        }
+      } catch let failure as TaskFailure {
+        emit("error", failure.message)
+        exit(1)
+      } catch {
+        emit("error", "Drawing stopped.")
+        exit(1)
+      }
+      return
+    }
     if mode == "--control" || mode == "--session" {
       await Computer.run(session: mode == "--session")
       return

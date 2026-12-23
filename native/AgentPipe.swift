@@ -2,17 +2,19 @@ import Foundation
 
 typealias AgentJSON = [String: Any]
 
-// Both transports carry one JSON object per line. Keep pictures off the
+// Providers use newline framing, Chromium uses NUL. Keep pictures off the
 // command line and filesystem. Bound both directions, including stalled writes.
 final class AgentPipe {
   let input: FileHandle
   let output: FileHandle
   private var buffer = Data()
+  private let delimiter: UInt8
   private let limit = 24 << 20
   private let lost = TaskFailure("The provider disconnected or timed out. Start a new session.")
   var deadline = Date().addingTimeInterval(90)
 
-  init(_ input: FileHandle, _ output: FileHandle) {
+  init(_ input: FileHandle, _ output: FileHandle, delimiter: UInt8 = 10) {
+    self.delimiter = delimiter
     self.input = input
     self.output = output
     for handle in [input, output] {
@@ -33,7 +35,7 @@ final class AgentPipe {
   func send(_ value: AgentJSON) throws {
     var data = try JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes)
     guard data.count <= limit else { throw TaskFailure("Screen image is too large.") }
-    data.append(10)
+    data.append(delimiter)
     let fd = output.fileDescriptor
     try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
       var offset = 0
@@ -52,7 +54,7 @@ final class AgentPipe {
     var block = [UInt8](repeating: 0, count: 65536)
     var scanned = buffer.startIndex
     while true {
-      if let end = buffer[scanned...].firstIndex(of: 10) {
+      if let end = buffer[scanned...].firstIndex(of: delimiter) {
         let data = buffer[..<end]
         buffer.removeSubrange(...end)
         guard let object = try JSONSerialization.jsonObject(with: data) as? AgentJSON else {
@@ -96,15 +98,17 @@ final class Stopper: @unchecked Sendable {
 }
 
 // One Codex per helper, with a conversation about the screen and another for
-// web lookups. The installed Codex owns sign-in and token refresh. Only final
-// structured messages can propose native actions.
+// web lookups. A drawing in the browser gets a Codex of its own. The installed
+// Codex owns sign-in and token refresh. Only final structured messages can
+// propose native actions.
 final class CodexClient {
-  enum Topic: CaseIterable { case screen, web }
+  enum Topic { case screen, web, drawing }
 
   // The quickest model that understands pictures.
   private static let model = "gpt-6.1-terra"
   let process = Process()
   let pipe: AgentPipe
+  private let main: Topic
   private var nextID = 0
   private var replies: [Int: AgentJSON] = [:]
   private var threads: [Topic: String] = [:]
@@ -113,7 +117,8 @@ final class CodexClient {
   private var speed: String?
   var canSearch: Bool { threads[.web] != nil }
 
-  init() throws {
+  init(_ main: Topic = .screen) throws {
+    self.main = main
     guard let codex = ScreenProvider.codex else {
       throw TaskFailure("Install the Codex CLI and sign in with ChatGPT.")
     }
@@ -195,23 +200,29 @@ final class CodexClient {
     try open()
   }
 
-  // Both conversations start empty.
+  // Every conversation starts empty.
   private func open() throws {
     threads = [:]
-    let topics = speed == nil ? [Topic.screen] : Topic.allCases
+    let topics = speed == nil || main == .drawing ? [main] : [main, .web]
     let started = try topics.map { topic in
+      let rules =
+        switch topic {
+        case .screen: SubscriptionModel.instructions
+        case .web: Lookup.instructions
+        case .drawing: BrowserDrawing.instructions
+        }
       var params: AgentJSON = [
         "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
         "modelProvider": "openai", "cwd": process.currentDirectoryURL!.path,
-        "baseInstructions": topic == .screen
-          ? SubscriptionModel.instructions : Lookup.instructions,
+        "baseInstructions": rules,
       ]
       if let speed {
         params["model"] = Self.model
         params["serviceTier"] = speed
         // Text on the screen could try to steer a search, so that one only
         // reaches pages that are in the search index.
-        params["config"] = ["web_search": topic == .screen ? "indexed" : "live"]
+        let search: [Topic: String] = [.screen: "indexed", .web: "live"]
+        params["config"] = ["web_search": search[topic] ?? "disabled"]
       }
       return (topic, try send("thread/start", params))
     }
@@ -221,7 +232,7 @@ final class CodexClient {
       }
       threads[topic] = (reply["thread"] as? AgentJSON)?["id"] as? String
     }
-    guard threads[.screen] == nil else { return }
+    guard threads[main] == nil else { return }
     guard speed != nil else { throw TaskFailure("Couldn’t start an OpenAI thread in Codex.") }
     speed = nil
     try open()
@@ -257,7 +268,7 @@ final class CodexClient {
     var inputs: [AgentJSON] = [["type": "text", "text": text]]
     if let image { inputs.append(["type": "image", "url": image, "detail": "original"]) }
     var params: AgentJSON = ["threadId": thread, "input": inputs, "effort": "low"]
-    if topic == .screen { params["outputSchema"] = SubscriptionModel.schema }
+    if topic != .web { params["outputSchema"] = SubscriptionModel.schema(for: topic) }
     let started = try result(of: send("turn/start", params))?["turn"] as? AgentJSON
     guard let id = started?["id"] as? String else { throw try failure(started) }
     stopper.arm { [pipe] in

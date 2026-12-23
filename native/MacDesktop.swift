@@ -586,6 +586,6 @@ final class MacDesktop: ScreenDesktop {
     guard let url, ["http", "https"].contains(url.scheme?.lowercased()),
       url.host()?.isEmpty == false, url.absoluteString.count <= 2000
     else { throw TaskFailure("Only a full web address can be opened.") }
-    try await Applications.open(url)
+    if await BrowserTabs.open(url) == nil { try await Applications.open(url) }
   }
 }

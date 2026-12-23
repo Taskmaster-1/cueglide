@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import JavaScriptCore
 import Network
 
 // No screen capture, input events, permission prompts, keychain access or
@@ -324,6 +325,8 @@ enum ScreenTests {
     try await subscriptions()
     try await batches()
     try await strokes()
+    try await browserDrawing()
+    try await DrawingTests.check()
     try await connection()
   }
 
@@ -493,6 +496,8 @@ enum ScreenTests {
       CTLineDraw(CTLineCreateWithAttributedString(line), context)
       return context.makeImage()!
     }
+    expect(BrowserDrawing.ink(drawn("")) == 0)
+    expect(BrowserDrawing.ink(drawn("Visible dark strokes")) > 15)
     let send = drawn("Send message")
     let spot = CGPoint(x: 240, y: 100)
     expect(Pixels.differ(send, drawn("XXXXXXXXXXXX"), near: spot))
@@ -1517,6 +1522,31 @@ enum ScreenTests {
     _ = try await card.run()
     expect(card.reviews.count == 1 && card.desktop.log.isEmpty)
 
+    // Someone who wants a question before every step gets one for a page too.
+    // The words of a “no” are for this task, and not the next request.
+    for allow in [true, false] {
+      let page = form()
+      page.model.reviewsActions = true
+      page.answers = [allow ? "confirm" : "reply\tno, use the other shop"]
+      page.plan({ tool("open_url", ["url": "https://a.example/work"]) }, { words("Done.") })
+      expect(try await page.run() == "Done." && page.ears.quiet)
+      expect(page.reviews == ["Open this page?\nhttps://a.example/work"])
+      expect(page.desktop.log == (allow ? ["open https://a.example/work"] : []))
+      expect(page.model.told(1).contains(allow ? "Opened." : "the user didn’t approve it."))
+      expect(allow || page.model.told(1).hasSuffix("user: no, use the other shop"))
+    }
+    // The other person can see a visit to their LinkedIn profile, so it asks,
+    // unless the user wanted to go there.
+    for (request, questions) in [("find out who Alex Lee is", 1), ("open Alex on LinkedIn", 0)] {
+      let visit = form()
+      visit.answers = ["confirm"]
+      visit.plan({ plan("open https://in.linkedin.com/in/alex-lee\nsay Here.") })
+      expect(try await visit.run(request) == "Here.")
+      expect(visit.desktop.log.first == "open https://in.linkedin.com/in/alex-lee", request)
+      expect(visit.reviews.count == questions, request)
+      expect(visit.reviews.allSatisfy { $0.contains("may see your visit") })
+    }
+
     // Numbers are for the window in the picture, and nothing else.
     let away = form()
     away.plan({ plan("open Notes\nfill 1 Hi") }, { plan("press 6\nfill 1 Hi") }, { words("Ok.") })
@@ -1950,6 +1980,134 @@ enum ScreenTests {
     _ = try await leak.run()
     expect(leak.desktop.log.isEmpty && leak.model.told(1).contains("sign-in name"))
     expect(leak.reviews == ["Send a card or ID number to example.com?"])
+  }
+
+  private static func browserDrawing() async throws {
+    let request = "Find a photo of Alex Lee who works at Acme and draw a sketch with a pen"
+    expect(BrowserDrawing.tool(request) == "Ink pen")
+    expect(BrowserDrawing.tool("draw a tree with a pencil") == "Pencil")
+    // Execute the actual automation script against mock application objects.
+    let js = JSContext()!
+    js.evaluateScript(BrowserTabs.script)
+    js.evaluateScript(
+      """
+      const windows = {};
+      function Application(id) {
+        return {running:()=>true, frontmost:()=>id==='first', windows:()=>windows[id],
+          activate:()=>{}, Tab:o=>({url:()=>o.url,name:()=>''})};
+      }
+      function fixture(urls, mode='normal', title='') {
+        const tabs=urls.map(u=>({url:()=>u,name:()=>title}));
+        tabs.url=()=>tabs.map(t=>t.url());
+        return {tabs,mode:()=>mode,id:()=>7};
+      }
+      const a='https://www.linkedin.com/in/alex-lee', b='https://www.linkedin.com/feed/';
+      windows.first=[fixture([a],'incognito'),fixture([a+'.evil']),fixture([a],'normal','Sign in')];
+      windows.second=[fixture([b,a+'/?trk=abc'])];
+      """)
+    expect(js.evaluateScript("run([a,'profile','first','second'])")?.toString() == "second/7:reuse")
+    expect(js.evaluateScript("windows.second[0].activeTabIndex === 2")?.toBool() == true)
+    expect(
+      js.evaluateScript("run([a+'-2','profile','first','second'])")?.toString() == "second/7:new")
+    expect(js.evaluateScript("windows.second[0].tabs.length === 3")?.toBool() == true)
+    expect(
+      js.evaluateScript("run(['https://linkedin.com.evil.com/','page','first'])")?.toString() == "")
+    expect(js.evaluateScript("run([a+'?id=2','page','second'])")?.toString() == "second/7:new")
+    js.evaluateScript("windows.other=[fixture([a],'incognito'),fixture(['https://example.org/'])]")
+    expect(js.evaluateScript("run([a,'page','other'])")?.toString() == "")
+    expect(js.evaluateScript("run([a,'profile','other'])")?.toString() == "other/7:new")
+    expect(js.evaluateScript("windows.other[1].tabs.length === 2")?.toBool() == true)
+    js.evaluateScript("windows.third=[fixture([b])]")
+    expect(
+      js.evaluateScript("run([a,'profile','second','third','skip=second/7'])")?.toString()
+        == "third/7:new")
+    expect(js.evaluateScript("run([a,'profile','second','skip=second/7'])")?.toString() == "")
+    expect(js.exception == nil)
+    expect(
+      BrowserTabs.validPhoto(
+        URL(string: "https://media.licdn.com/dms/image/id/profile-displayphoto-shrink_400_400/0")!))
+    for url in [
+      "https://media.licdn.com.evil.com/dms/image/x/profile-displayphoto-1",
+      "https://media.licdn.com/dms/image/x/company-logo-1",
+      "https://evil@media.licdn.com/dms/image/x/profile-displayphoto-1",
+    ] {
+      expect(!BrowserTabs.validPhoto(URL(string: url)!))
+    }
+    let subject = try BrowserSearch.Subject("Alex Lee|Acme", request: request)
+    let linkedIn = [
+      "text": "Alex Lee - Engineer @Acme", "url": "https://in.linkedin.com/in/alex-lee",
+    ]
+    let github = ["text": "Alex Lee at Acme", "url": "https://github.com/alex-lee"]
+    var visits = [URL]()
+    let first = try await BrowserSearch.firstProfile(for: subject) { page in
+      visits.append(page)
+      return [linkedIn, github]
+    }
+    expect(first?.host == "www.linkedin.com")
+    expect(visits == [subject.web])
+    visits = []
+    let fallback = try await BrowserSearch.firstProfile(for: subject) { page in
+      visits.append(page)
+      if page == subject.web { return [["text": "Alex Lee at Example", "url": linkedIn["url"]!]] }
+      return [github]
+    }
+    expect(fallback?.host == "github.com" && visits == [subject.web, subject.profiles])
+    expect(subject.followUp("alex-lee")?.absoluteString.contains("Acme") == true)
+    expect(subject.followUp("https://example.com") == nil)
+    expect(subject.relevant("Photograph of Alex Lee, Acme"))
+    expect(subject.relevant("Alex Lee\nEngineering @AcmeHQ"))
+    expect(!subject.relevant("Alex Lee at AcmeLabs"))
+    expect(BrowserSession.allowed(subject.web) && BrowserSession.allowed(subject.profiles))
+    let publicPage = "https://github.com/alex-lee"
+    let link = Data(publicPage.utf8).base64EncodedString()
+    expect(
+      BrowserSearch.destination("https://www.bing.com/ck/a?u=a1" + link)?.absoluteString
+        == publicPage)
+    expect(BrowserSearch.destination(publicPage + "?tracking=1")?.absoluteString == publicPage)
+    expect(
+      BrowserSearch.destination("https://in.linkedin.com/in/alex-lee/")?.host == "www.linkedin.com")
+    for bad in [
+      "https://evil.example/alex-lee", "https://github.com/settings",
+      "https://github.com/user/repo", "https://in.linkedin.com/login",
+      "https://github.com@evil.example/user",
+      "https://www.bing.com/ck/a?u=a1broken",
+    ] {
+      expect(BrowserSearch.destination(bad) == nil, bad)
+    }
+    for text in [
+      "Alex Lee", "Alex Lee Acme generated avatar", "Alex Lee, Acme cartoon",
+      "Alex Lee at another employer", "Alex Leeman Acme", "Lee and Alex at Acme",
+    ] {
+      expect(!subject.relevant(text), text)
+    }
+    for value in [
+      "Alex Lee|", "Alex Lee|Example", "Alex Lee|Acme|extra", "Lex|Acme",
+      "https://example.org|Acme", "||",
+    ] {
+      expect((try? BrowserSearch.Subject(value, request: request)) == nil, value)
+    }
+    expect(BrowserSession.allowed(subject.search) && BrowserSession.allowed(subject.article))
+    for url in [
+      "https://wavespeed.ai/payment", "file:///tmp/test", "https://example.org/",
+      "https://wavespeed.ai.evil.example/free-tools/sketchpad", "http://www.bing.com/images/search",
+      "https://a@www.bing.com/images/search", "https://en.wikipedia.org/wiki/Special:Login",
+    ] {
+      expect(!BrowserSession.allowed(URL(string: url)!), url)
+    }
+    typealias Step = SubscriptionModel.Proposal
+    let path = Step(action: "drag", text: "30,45 40,75", x: 4, y: 5, dy: 0)
+    let bounds = CGRect(x: 50, y: 90, width: 100, height: 100)
+    let four = try BrowserDrawing.paths(Array(repeating: path, count: 4), in: bounds)
+    expect(four.count == 4 && four[0].first == CGPoint(x: 54.5, y: 95.5))
+    expect(four[3].last == CGPoint(x: 90.5, y: 165.5))
+    for invalid in [
+      [], Array(repeating: path, count: 5),
+      [path, Step(action: "click", text: "", x: 4, y: 6, dy: 0)],
+      [path, Step(action: "drag", text: "14,15 100,60", x: 5, y: 5, dy: 0)],
+      [Step(action: "drag", text: "25,55", x: 4, y: -1, dy: 0)],
+    ] {
+      expect((try? BrowserDrawing.paths(invalid, in: bounds)) == nil)
+    }
   }
 
   private static func routing() {

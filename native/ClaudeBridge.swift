@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // The user runs the interactive Claude Code client. Its MCP tool waits for a
 // request from the same Cueglide installation. Nothing listens on the network.
@@ -63,6 +64,16 @@ enum ClaudeBridge {
   }
 
   static func connect() throws -> AgentPipe { try verify(endpoint(server: false)) }
+
+  // A conversation that one part of a task leaves for the next one.
+  private static let left = OSAllocatedUnfairLock<AgentPipe?>(uncheckedState: nil)
+  static func leave(_ pipe: AgentPipe) { left.withLockUnchecked { $0 = pipe } }
+  static func take() -> AgentPipe? {
+    left.withLockUnchecked { pipe in
+      defer { pipe = nil }
+      return pipe
+    }
+  }
 
   private static func acceptRequest() throws -> AgentPipe {
     // Serialize listeners and clear a stale socket left after an abrupt quit.
@@ -163,8 +174,8 @@ enum ClaudeBridge {
               ] as AgentJSON,
             ],
             [
-              "name": "cueglide_step", "description": SubscriptionModel.instructions,
-              "inputSchema": SubscriptionModel.schema,
+              "name": "cueglide_step", "description": SubscriptionModel.toolInstructions,
+              "inputSchema": SubscriptionModel.schema(for: nil),
             ],
           ] as [AgentJSON]
         ]

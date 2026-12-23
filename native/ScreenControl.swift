@@ -12,6 +12,10 @@ final class ScreenControl {
   var available: Bool { provider != .local }
   // Naming a control or speaking a text is approval enough, unless it is risky.
   var trustsDirectCommands: Bool { !carefully }
+  // Who plans this drawing, if it is one for the web.
+  func drawingProvider(for request: String) -> ScreenProvider? {
+    [.chatgpt, .claude].contains(provider) && BrowserDrawing.matches(request) ? provider : nil
+  }
   private let consent: URL
   private var key: Task<String?, Never>?
   private var current: ScreenAgent?

@@ -1,13 +1,16 @@
 import Foundation
 
 // Synchronous pipe I/O stays off the UI actor. Only plain data crosses back.
-private actor ProviderSession {
+actor ProviderSession {
+  private let topic: CodexClient.Topic
   private var codex: CodexClient?
   private var claude: AgentPipe?
 
+  init(_ topic: CodexClient.Topic = .screen) { self.topic = topic }
+
   func prepare() throws {
     guard codex == nil else { return }
-    let client = try CodexClient()
+    let client = try CodexClient(topic)
     try client.start()
     codex = client
   }
@@ -22,9 +25,9 @@ private actor ProviderSession {
         throw ConversationLost()
       }
       try prepare()
-      return try codex!.turn(.screen, text, image: image, stopper: stopper, drafting: drafting)
+      return try codex!.turn(topic, text, image: image, stopper: stopper, drafting: drafting)
     }
-    if claude == nil { claude = try ClaudeBridge.connect() }
+    if claude == nil { claude = try ClaudeBridge.take() ?? ClaudeBridge.connect() }
     let pipe = claude!
     pipe.deadline = Date().addingTimeInterval(90)
     var content: [AgentJSON] = [["type": "text", "text": text]]
@@ -59,6 +62,13 @@ private actor ProviderSession {
   func finish() {
     let done = "Every line worked, and the user has your answer. " + ClaudeBridge.farewell
     try? claude?.send(["finished": true, "content": [["type": "text", "text": done]]])
+    claude = nil
+  }
+
+  // Claude Code still waits for the result of its last step. Whoever goes on
+  // with the request answers it there.
+  func handOver() {
+    if let claude { ClaudeBridge.leave(claude) }
     claude = nil
   }
 }
@@ -122,18 +132,28 @@ final class SubscriptionModel: ScreenModel {
       Give one step in each reply. Only click and fill can go together, up to 4 of them, when all
       their targets are in the picture now. A button that changes the view comes last.
       """
-  nonisolated static var schema: AgentJSON {
+  // Claude Code gets one description for every kind of task.
+  nonisolated static let toolInstructions =
+    instructions + """
+
+      - subject, photo, skip: only for a drawing in the browser. The messages about one say so. Then
+      go by them, and not by the rules above.
+      """
+
+  // Without a topic it has the steps of all of them.
+  nonisolated static func schema(for topic: CodexClient.Topic?) -> AgentJSON {
+    let drawing = ["subject", "photo", "skip"]
+    let screen = [
+      "controls", "open_url", "open_app", "read", "confirm", "click", "double_click", "drag",
+      "fill", "type", "keypress", "move", "scroll", "wait", "finish",
+    ]
+    let actions =
+      topic == .drawing ? ["drag", "finish"] + drawing : topic == nil ? screen + drawing : screen
     let integer = ["type": "integer"]
     let step: AgentJSON = [
       "type": "object", "additionalProperties": false,
       "properties": [
-        "action": [
-          "type": "string",
-          "enum": [
-            "controls", "open_url", "open_app", "read", "confirm", "click", "double_click", "drag",
-            "fill", "type", "keypress", "move", "scroll", "wait", "finish",
-          ],
-        ],
+        "action": ["type": "string", "enum": actions] as AgentJSON,
         "text": ["type": "string"], "x": integer, "y": integer, "dy": integer,
       ] as AgentJSON, "required": ["action", "text", "x", "y", "dy"],
     ]
@@ -188,7 +208,7 @@ final class SubscriptionModel: ScreenModel {
 
   // Keep the wire format shared by Codex and MCP. Parse only unsigned pixel
   // pairs, with a bounded cost even for a path that doubles back on itself.
-  private nonisolated static func stroke(from start: CGPoint, through text: String) -> [CGPoint]? {
+  nonisolated static func stroke(from start: CGPoint, through text: String) -> [CGPoint]? {
     let pairs = text.split(separator: " ")
     guard (1...127).contains(pairs.count) else { return nil }
     var points = [start]

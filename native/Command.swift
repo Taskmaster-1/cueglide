@@ -424,7 +424,9 @@ enum Computer {
     var (text, front) = (request, front)
     var note: String?
     var since: TimeInterval?
-    if !isRoutine, let plan = Instant.plan(request, in: setting()) {
+    // “Find a photo of …” would otherwise start as a search in the browser.
+    let artist = isRoutine ? nil : control?.drawingProvider(for: request)
+    if !isRoutine, artist == nil, let plan = Instant.plan(request, in: setting()) {
       last = nil
       pointed = nil
       // Showing a step also opens the microphone. That is for longer tasks.
@@ -451,7 +453,7 @@ enum Computer {
         text = ""
       }
     }
-    if !text.isEmpty,
+    if !text.isEmpty, artist == nil,
       control == nil || isRoutine || isExact(text, pointed: pointed != nil, edited: edited)
     {
       if note != nil {
@@ -483,10 +485,19 @@ enum Computer {
       try await control.agree(review)
       emit("screen")
     }
-    let isLookup = note == nil && Lookup.fits(request)
-    emit("step", isLookup ? "Looking it up" : "Looking at your screen")
     defer { control.finishRequest() }
-    return try await control.agent().run(request, note: note, since: since)
+    var words = [request]
+    if let artist {
+      emit("step", "Getting ready to draw")
+      switch try await BrowserDrawing.run(request, provider: artist, ears: ears) {
+      case .answer(let answer): return answer
+      case .elsewhere(let said, let about): (words, note) = (said, about)
+      }
+    }
+    let isLookup = note == nil && words.count == 1 && Lookup.fits(request)
+    emit("step", isLookup ? "Looking it up" : "Looking at your screen")
+    return try await control.agent().run(
+      words.joined(separator: "\n"), note: note, since: since)
   }
 
   // A browser takes a moment to open up its page.
