@@ -70,7 +70,8 @@ enum BrowserDrawing {
     ]
     let search = BrowserSearch()
     var visited = 0
-    var sources = [subject.search, exact.url!, subject.article]
+    var sources = [subject.search, exact.url!]
+    if subject.context.isEmpty { sources.append(subject.article) }
     func accept(_ data: Data, host: String, caption: String) async throws -> Bool {
       try check()
       let detect = VNDetectFaceRectanglesRequest()
@@ -101,32 +102,52 @@ enum BrowserDrawing {
         query,
         at: sources.firstIndex(where: { BrowserSearch.profile($0) == nil }) ?? sources.endIndex)
     }
-    if !subject.context.isEmpty {
-      let leads = try await search.profiles(for: subject, in: browser, check: check)
-      sources.insert(contentsOf: leads.profiles, at: 0)
-      for role in leads.roles { refine(role) }
+    if !subject.context.isEmpty,
+      let lead = try await search.firstProfile(for: subject, in: browser, check: check)
+    {
+      sources.insert(lead, at: 0)
+
+      emit("step", "Checking the first matching profile on " + (lead.host ?? "the web"))
     }
     while !sources.isEmpty && seen.count < 11 {
       let url = sources.removeFirst()
       guard seen.insert(url).inserted else { continue }
       try check()
-      if BrowserSearch.profile(url) != nil { refine(url.lastPathComponent) }
-      if url.host == "www.linkedin.com",
-        let header = try await BrowserTabs.header(url, for: subject)
-      {
+      if url.host == "www.linkedin.com" {
+        guard
+          let header = try await BrowserTabs.header(
+            url, for: subject,
+            browsers: browser.personalBrowsers, check: check)
+        else {
+          throw TaskFailure(
+            "I found a LinkedIn result but couldn’t verify a signed-in profile with the requested name and employer in the available browser windows. I stopped there."
+          )
+        }
         try check()
         rejectedProfile = true
-        emit("step", "Matched name and employer on LinkedIn. Following profile clues.")
-        if let role = subject.role(from: header.headline) { refine(role) }
-        if let photo = header.photo, let data = try? await BrowserTabs.photo(photo),
-          try await accept(
+        emit("step", "Matched name and employer on LinkedIn. Checking attributed photos and links.")
+        for photo in header.photos {
+          try check()
+          guard let data = try? await BrowserTabs.photo(photo) else { continue }
+          let attribution =
+            photo.path.contains("/profile-displayphoto-")
+            ? "profile picture linked to this profile"
+            : "photo labeled with the name and employer in profile activity"
+          if try await accept(
             data, host: "www.linkedin.com",
-            caption: subject.name + " " + subject.context + " · matching LinkedIn profile header")
-        {
-          return "www.linkedin.com"
+            caption: subject.name + " " + subject.context + " · " + attribution)
+          {
+            return "www.linkedin.com"
+          }
+          emit("step", "Skipped an image that did not pass the photograph check")
         }
+        // A verified profile narrows the remaining search to its own links.
+        // Never fall through to a broad name or image search on a login wall.
+        sources = header.links.filter { !seen.contains($0) }
+        if !sources.isEmpty { browser.show() }
         continue
       }
+      if !rejectedProfile && BrowserSearch.profile(url) != nil { refine(url.lastPathComponent) }
       try check()
       if followUps.contains(url) { emit("step", "Refining the image search with a profile clue") }
       emit("step", "Looking for a photograph of \(subject.name) on \(url.host ?? "the web")")
@@ -170,16 +191,14 @@ enum BrowserDrawing {
           return {items:items.slice(0,32)}
         })()
         """#)
-      if url.host == "github.com", let label = info["label"] as? String, subject.relevant(label) {
+      if !rejectedProfile, url.host == "github.com", let label = info["label"] as? String,
+        subject.relevant(label)
+      {
         for link in info["links"] as? [String] ?? [] {
           guard let raw = URL(string: link), let profile = BrowserSearch.profile(raw),
             profile.host == "www.linkedin.com"
           else { continue }
-          if seen.contains(profile) || sources.contains(profile) {
-            emit("step", "GitHub links to the same LinkedIn profile")
-          } else {
-            sources.insert(profile, at: 0)
-          }
+          sources.insert(profile, at: 0)
           break
         }
       }

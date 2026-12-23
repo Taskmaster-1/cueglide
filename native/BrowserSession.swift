@@ -4,6 +4,9 @@ import AppKit
 // profile or expose a debugging port. The model never supplies scripts or URLs.
 @MainActor
 final class BrowserSession {
+  // Snapshot before launching our disposable instance. A browser with no
+  // open LinkedIn tab can still hold a signed-in session.
+  let personalBrowsers: [String]
   private let process = Process()
   private let pipe: AgentPipe
   private let folder = FileManager.default.temporaryDirectory.appending(
@@ -28,6 +31,9 @@ final class BrowserSession {
     let preferred = workspace.urlForApplication(toOpen: URL(string: "https://example.org")!)
       .flatMap { Bundle(url: $0)?.bundleIdentifier }
     let order = ids.filter { $0 == preferred } + ids.filter { $0 != preferred }
+    personalBrowsers = order.filter {
+      !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
+    }
     guard
       let bin = order.compactMap({ workspace.urlForApplication(withBundleIdentifier: $0) })
         .compactMap({ Bundle(url: $0)?.executableURL }).first

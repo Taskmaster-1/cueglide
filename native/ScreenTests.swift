@@ -209,7 +209,7 @@ enum ScreenTests {
     try await subscriptions()
     try await batches()
     try await strokes()
-    try browserDrawing()
+    try await browserDrawing()
     try await connection()
   }
 
@@ -1096,7 +1096,7 @@ enum ScreenTests {
     }
   }
 
-  private static func browserDrawing() throws {
+  private static func browserDrawing() async throws {
     let request = "Find a photo of Alex Lee who works at Acme and draw a sketch with a pen"
     expect(BrowserDrawing.matches(request) && BrowserDrawing.needsPhoto(request))
     expect(BrowserDrawing.tool(request) == "Ink pen")
@@ -1121,20 +1121,29 @@ enum ScreenTests {
       function fixture(urls, mode='normal', title='') {
         const tabs=urls.map(u=>({url:()=>u,name:()=>title}));
         tabs.url=()=>tabs.map(t=>t.url());
-        return {tabs,mode:()=>mode};
+        return {tabs,mode:()=>mode,id:()=>7};
       }
       const a='https://www.linkedin.com/in/alex-lee', b='https://www.linkedin.com/feed/';
       windows.first=[fixture([a],'incognito'),fixture([a+'.evil']),fixture([a],'normal','Sign in')];
       windows.second=[fixture([b,a+'/?trk=abc'])];
       """)
-    expect(js.evaluateScript("run([a,'profile','first','second'])")?.toString() == "second:reuse")
+    expect(js.evaluateScript("run([a,'profile','first','second'])")?.toString() == "second/7:reuse")
     expect(js.evaluateScript("windows.second[0].activeTabIndex === 2")?.toBool() == true)
     expect(
-      js.evaluateScript("run([a+'-2','profile','first','second'])")?.toString() == "second:new")
+      js.evaluateScript("run([a+'-2','profile','first','second'])")?.toString() == "second/7:new")
     expect(js.evaluateScript("windows.second[0].tabs.length === 3")?.toBool() == true)
     expect(
       js.evaluateScript("run(['https://linkedin.com.evil.com/','page','first'])")?.toString() == "")
-    expect(js.evaluateScript("run([a+'?id=2','page','second'])")?.toString() == "second:new")
+    expect(js.evaluateScript("run([a+'?id=2','page','second'])")?.toString() == "second/7:new")
+    js.evaluateScript("windows.other=[fixture([a],'incognito'),fixture(['https://example.org/'])]")
+    expect(js.evaluateScript("run([a,'page','other'])")?.toString() == "")
+    expect(js.evaluateScript("run([a,'profile','other'])")?.toString() == "other/7:new")
+    expect(js.evaluateScript("windows.other[1].tabs.length === 2")?.toBool() == true)
+    js.evaluateScript("windows.third=[fixture([b])]")
+    expect(
+      js.evaluateScript("run([a,'profile','second','third','skip=second/7'])")?.toString()
+        == "third/7:new")
+    expect(js.evaluateScript("run([a,'profile','second','skip=second/7'])")?.toString() == "")
     expect(js.exception == nil)
     expect(
       BrowserTabs.validPhoto(
@@ -1147,8 +1156,24 @@ enum ScreenTests {
       expect(!BrowserTabs.validPhoto(URL(string: url)!))
     }
     let subject = try BrowserSearch.Subject("Alex Lee|Acme", request: request)
-    expect(subject.role(from: "Engineer @Acme | AI") == "Engineer")
-    expect(subject.role(from: "Engineer @Example") == nil)
+    let linkedIn = [
+      "text": "Alex Lee - Engineer @Acme", "url": "https://in.linkedin.com/in/alex-lee",
+    ]
+    let github = ["text": "Alex Lee at Acme", "url": "https://github.com/alex-lee"]
+    var visits = [URL]()
+    let first = try await BrowserSearch.firstProfile(for: subject) { page in
+      visits.append(page)
+      return [linkedIn, github]
+    }
+    expect(first?.host == "www.linkedin.com")
+    expect(visits == [subject.web])
+    visits = []
+    let fallback = try await BrowserSearch.firstProfile(for: subject) { page in
+      visits.append(page)
+      if page == subject.web { return [["text": "Alex Lee at Example", "url": linkedIn["url"]!]] }
+      return [github]
+    }
+    expect(fallback?.host == "github.com" && visits == [subject.web, subject.profiles])
     expect(subject.followUp("alex-lee")?.absoluteString.contains("Acme") == true)
     expect(subject.followUp("https://example.com") == nil)
     expect(subject.relevant("Photograph of Alex Lee, Acme"))

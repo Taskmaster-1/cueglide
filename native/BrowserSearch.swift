@@ -49,7 +49,7 @@ struct BrowserSearch {
         path: name.replacingOccurrences(of: " ", with: "_"))
     }
 
-    // A handle or job title refines the query. It never replaces the name
+    // A handle refines the query. It never replaces the name
     // and affiliation checks on the resulting photograph.
     func followUp(_ clue: String) -> URL? {
       guard (2...55).contains(clue.count), !Risk.holdsPrivateNumber(clue),
@@ -58,17 +58,6 @@ struct BrowserSearch {
       let refined = ["\"" + name + "\"", context, "\"" + clue + "\"", "photo"].joined(
         separator: " ")
       return lookup("https://www.bing.com/images/search", refined)
-    }
-
-    func role(from headline: String) -> String? {
-      guard relevant(name + " " + headline),
-        let index = headline.firstIndex(where: { "@|".contains($0) })
-      else { return nil }
-      let role = headline[..<index].trimmingCharacters(in: .whitespaces)
-      guard role.split(separator: " ").count <= 5, role.allSatisfy({ $0.isLetter || $0 == " " }),
-        followUp(role) != nil
-      else { return nil }
-      return role
     }
 
     func relevant(_ caption: String) -> Bool {
@@ -133,19 +122,29 @@ struct BrowserSearch {
     return profile(url)
   }
 
-  struct Leads {
-    var profiles = [URL]()
-    var roles = [String]()
+  // Follow the first relevant result immediately. Never issue a secondary
+  // directory search just to confirm an already identified profile.
+  static func firstProfile(for subject: Subject, rows: (URL) async throws -> [AgentJSON])
+    async throws -> URL?
+  {
+    for page in [subject.web, subject.profiles] {
+      for row in try await rows(page) {
+        guard let label = row["text"] as? String, subject.relevant(label),
+          let link = row["url"] as? String, let profile = destination(link)
+        else { continue }
+        return profile
+      }
+    }
+    return nil
   }
 
-  func profiles(for subject: Subject, in browser: BrowserSession, check: () throws -> Void)
-    async throws -> Leads
+  func firstProfile(for subject: Subject, in browser: BrowserSession, check: () throws -> Void)
+    async throws -> URL?
   {
-    var results = Leads()
-    for page in [subject.web, subject.profiles] {
+    try await Self.firstProfile(for: subject) { page in
       try check()
       emit("step", "Searching \(page.host ?? "the web") for \(subject.name) at \(subject.context)")
-      do { try await browser.navigate(page) } catch { continue }
+      do { try await browser.navigate(page) } catch { return [] }
       try check()
       try browser.check()
       let data = try browser.read(
@@ -159,24 +158,7 @@ struct BrowserSearch {
           return {rows};
         })()
         """#)
-      for row in data["rows"] as? [AgentJSON] ?? [] {
-        guard let label = row["text"] as? String, subject.relevant(label),
-          let link = row["url"] as? String, let profile = Self.destination(link),
-          !results.profiles.contains(profile)
-        else { continue }
-        results.profiles.append(profile)
-        if profile.host == "www.linkedin.com" {
-          for line in label.components(separatedBy: .newlines) {
-            let suffix = line.components(separatedBy: " - ").last ?? line
-            if let role = subject.role(from: suffix) {
-              results.roles.append(role)
-              break
-            }
-          }
-        }
-        if results.profiles.count == 3 { return results }
-      }
+      return data["rows"] as? [AgentJSON] ?? []
     }
-    return results
   }
 }
