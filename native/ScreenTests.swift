@@ -310,6 +310,17 @@ enum ScreenTests {
     print(answer ?? "Needs the screen.")
   }
 
+  // The conversation of a web drawing, with no browser. The photo it accepts
+  // has to come again if that conversation gets lost.
+  static func draw(_ provider: ScreenProvider) async throws {
+    let planner = BrowserDrawing.Planner(provider)
+    let photo = Data("photo".utf8)
+    for text in ["Review this photo.", "Draw it."] {
+      let steps = try await planner.plan(text, image: text == "Draw it." ? nil : photo)
+      print(steps.map(\.action).joined(separator: " "))
+    }
+  }
+
   static func run() async throws {
     actions()
     try chords()

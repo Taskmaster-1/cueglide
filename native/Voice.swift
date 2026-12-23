@@ -171,7 +171,9 @@ struct Voice {
         let provider = ScreenProvider(rawValue: args[2])
       {
         do {
-          if args.count > 3 {
+          if args.last == "drawing" {
+            try await ScreenTests.draw(provider)
+          } else if args.count > 3 {
             try await ScreenTests.ask(provider, args[3])
           } else {
             try await ScreenTests.probe(provider)
