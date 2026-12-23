@@ -151,6 +151,22 @@ enum Risk: CaseIterable {
     }
   }
 
+  // A listed control is known to be a button, so even a long name counts.
+  static func step(_ step: ControlStep, on control: Outline.Control?) -> Risk? {
+    func name(_ text: String) -> Risk? {
+      // A long link is a headline.
+      let isLink = control?.kind == .link
+      return label(text) ?? (isLink ? nil : label(words(text).prefix(6).joined(separator: " ")))
+    }
+    switch step {
+    case .fill(_, let text), .add(_, let text): return holdsPrivateNumber(text) ? .pay : nil
+    case .press, .set(_, true): return control.flatMap { name($0.label) }
+    case .choose(_, let option): return name(option)
+    case .menu(let path): return path.last.flatMap(name)
+    case .set, .key, .confirm, .say: return nil
+    }
+  }
+
   private static let terminals = [
     "com.apple.terminal", "com.googlecode.iterm2", "dev.warp", "com.mitchellh.ghostty",
     "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper",

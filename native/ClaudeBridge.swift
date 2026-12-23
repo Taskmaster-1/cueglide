@@ -105,7 +105,8 @@ enum ClaudeBridge {
     let data = output.fileHandleForReading.readDataToEndOfFile()
     status.waitUntilExit()
     guard status.terminationStatus == 0,
-      let account = try? JSONSerialization.jsonObject(with: data) as? AgentJSON else { return false }
+      let account = try? JSONSerialization.jsonObject(with: data) as? AgentJSON
+    else { return false }
     return subscription(account)
   }
 
@@ -131,6 +132,8 @@ enum ClaudeBridge {
     _ = execv("/usr/bin/env", &argv)
     return 1
   }
+
+  static let farewell = "Wait for the user to request another session."
 
   static func serve() {
     var session: AgentPipe?
@@ -180,7 +183,7 @@ enum ClaudeBridge {
                 "content": [
                   [
                     "type": "text",
-                    "text": "Finished. Wait for the user to request another session.",
+                    "text": "Finished. " + farewell,
                   ]
                 ]
               ]
@@ -191,6 +194,7 @@ enum ClaudeBridge {
           if let pipe = session {
             pipe.deadline = Date().addingTimeInterval(120)
             result = try pipe.read()
+            if result.removeValue(forKey: "finished") != nil { session = nil }
           }
         } catch {
           session = nil

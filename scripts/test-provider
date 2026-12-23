@@ -30,20 +30,26 @@ with tempfile.TemporaryDirectory(prefix="cue-provider-") as tmp:
         tools = result(2)["tools"]
         assert [t["name"] for t in tools] == ["cueglide_listen", "cueglide_step"]
         step = tools[1]["inputSchema"]["properties"]["steps"]["items"]
-        assert "drag" in step["properties"]["action"]["enum"]
+        assert {"drag", "controls", "confirm"} <= set(step["properties"]["action"]["enum"])
         send(3, "tools/call", name="cueglide_step", arguments={})
         assert result(3)["isError"]
-        send(4, "tools/call", name="cueglide_listen", arguments={})
-        for _ in range(200):
-            if (Path(tmp)/"cueglide-mcp.sock").exists():
-                break
-            time.sleep(.01)
-        with subprocess.Popen([binary, "--test-subscription", "claude"], env=env) as test:
-            assert result(4)["content"][1]["mimeType"] == "image/jpeg"
-            args = dict(action="type", x=0, y=0, dy=0, text="LIME 472")
-            send(5, "tools/call", name="cueglide_step", arguments={"steps": [args]})
-            assert "Simulation complete" in result(5)["content"][0]["text"]
-            send(6, "tools/call", name="cueglide_step", arguments={"steps": [dict(args, action="finish")]})
-            assert "Finished" in result(6)["content"][0]["text"]
-            assert test.wait(timeout=10) == 0
-        assert not (Path(tmp)/"cueglide-mcp.sock").exists()
+        # A request ends with an answer of its own, or with one after a list of controls.
+        for i, end, text in [(4, "finish", "LIME 472"), (8, "controls", "say LIME 472")]:
+            send(i, "tools/call", name="cueglide_listen", arguments={})
+            for _ in range(200):
+                if (Path(tmp)/"cueglide-mcp.sock").exists():
+                    break
+                time.sleep(.01)
+            with subprocess.Popen([binary, "--test-subscription", "claude"], env=env) as test:
+                assert result(i)["content"][1]["mimeType"] == "image/jpeg"
+                args = dict(action="type", x=0, y=0, dy=0, text="LIME 472")
+                send(i + 1, "tools/call", name="cueglide_step", arguments={"steps": [args]})
+                assert "Simulation complete" in result(i + 1)["content"][0]["text"]
+                args.update(action=end, text=text)
+                send(i + 2, "tools/call", name="cueglide_step", arguments={"steps": [args]})
+                answer = result(i + 2)
+                assert "Wait for the user" in answer["content"][0]["text"] and "finished" not in answer
+                assert test.wait(timeout=10) == 0
+            send(i + 3, "tools/call", name="cueglide_step", arguments={"steps": [args]})
+            assert result(i + 3)["isError"]
+            assert not (Path(tmp)/"cueglide-mcp.sock").exists()

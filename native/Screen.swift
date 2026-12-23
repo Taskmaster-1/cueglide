@@ -5,9 +5,11 @@ import Vision
 
 // What the model sees, with what is needed to turn its pixels into places on the display.
 struct ScreenPicture {
-  let jpeg: Data
+  var jpeg: Data
   let size: CGSize
   let display: CGRect
+  // The controls of the front window, when the app describes them.
+  var outline: Outline?
 
   var url: String { "data:image/jpeg;base64," + jpeg.base64EncodedString() }
 
@@ -46,6 +48,8 @@ struct ScreenPace {
   static let between = ScreenPace(react: 0.25, quiet: 0.08, limit: 0.7)
   static let result = ScreenPace(react: 0.35, quiet: 0.14, limit: 1.6)
   static let patient = ScreenPace(react: 2, quiet: 0.3, limit: 3)
+  // The app has already confirmed the change. Only the picture has to catch up.
+  static let known = ScreenPace(react: 0.06, quiet: 0.05, limit: 0.3)
 
   func isOver(start: TimeInterval, changed: TimeInterval, now: TimeInterval) -> Bool {
     if now - start >= limit { return true }

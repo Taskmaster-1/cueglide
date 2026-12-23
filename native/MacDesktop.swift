@@ -25,6 +25,11 @@ protocol ScreenDesktop: AnyObject {
   func perform(
     _ action: ScreenAction, in picture: ScreenPicture, keepGoing: @escaping () -> Bool
   ) async throws
+  // Works a control from the picture’s list and checks the result.
+  func operate(_ step: ControlStep, in outline: Outline, keepGoing: @escaping () -> Bool)
+    async throws
+  // What the front window says, including the parts out of view.
+  func text() -> String
   func openApp(_ name: String) async throws
   func openPage(_ url: URL?) async throws
   func close() async
@@ -167,9 +172,43 @@ final class MacDesktop: ScreenDesktop {
     user.reset()
     let image = try Pixels.image(frame)
     seen = image
-    return ScreenPicture(
-      jpeg: try await Task.detached { try Pixels.jpeg(image) }.value,
-      size: CGSize(width: image.width, height: image.height), display: watched.frame)
+    let jpeg = Task.detached { try Pixels.jpeg(image) }
+    var picture = ScreenPicture(
+      jpeg: Data(), size: CGSize(width: image.width, height: image.height), display: watched.frame)
+    picture.outline = outline(in: picture)
+    picture.jpeg = try await jpeg.value
+    return picture
+  }
+
+  // The window in front, unless it belongs to a private app or to a terminal,
+  // where typing means something else.
+  private func window() -> (access: MacAccess, window: AXUIElement, app: NSRunningApplication)? {
+    guard let app = front(), !hiddenApps().contains(app.processIdentifier),
+      !Risk.isTerminal(app.bundleIdentifier ?? ""), let access = try? MacAccess(app),
+      let window = OutlineReader.front(access)
+    else { return nil }
+    return (access, window, app)
+  }
+
+  private func outline(in picture: ScreenPicture) -> Outline? {
+    guard let (access, window, app) = window() else { return nil }
+    var (found, complete) = OutlineReader(access: access, bounds: picture.display).read(window)
+    if isCodeEditor(app) {
+      // One of these can be a terminal.
+      found.removeAll {
+        $0.role == kAXTextAreaRole
+          && ($0.label.isEmpty || $0.label.lowercased().hasPrefix("terminal"))
+      }
+    }
+    let title = access.attribute(window, kAXTitleAttribute) as? String ?? ""
+    return Outline(
+      app: access.name, title: title, window: window, found: found, complete: complete
+    ) { picture.pixel($0) }
+  }
+
+  func text() -> String {
+    guard let (access, window, _) = window() else { return "" }
+    return OutlineReader(access: access, bounds: .infinite).text(window)
   }
 
   func settle(_ pace: ScreenPace, since: TimeInterval) async throws {
@@ -436,6 +475,29 @@ final class MacDesktop: ScreenDesktop {
     case .wait: try await settle(.patient)
     case .look: break
     }
+  }
+
+  func operate(_ step: ControlStep, in outline: Outline, keepGoing: @escaping () -> Bool)
+    async throws
+  {
+    guard let app = front(), !hiddenApps().contains(app.processIdentifier) else {
+      throw TaskFailure("that app is private.")
+    }
+    let hands = ControlHands(
+      access: try MacAccess(app), window: outline.window,
+      keepGoing: { keepGoing() && self.activity == .none },
+      press: { keys in
+        guard let chord = Chord(keys, layout: self.layout) else {
+          throw TaskFailure("Unknown key.")
+        }
+        try self.hands.press(chord)
+      },
+      click: { point in
+        guard self.top(point)?.owner == app.processIdentifier else { return false }
+        try await self.hands.click(.left, at: point)
+        return true
+      })
+    try await hands.carryOut(step, on: step.id.flatMap { outline.controls[$0] })
   }
 
   func openApp(_ name: String) async throws {

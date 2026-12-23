@@ -16,7 +16,13 @@ protocol ScreenModel: AnyObject {
   func warm()
   // Takes only what is new since the last turn.
   func respond(_ input: [[String: Any]]) async throws -> ScreenReply
+  // The request is done and needs no further reply.
+  func finish()
   func close()
+}
+
+extension ScreenModel {
+  func finish() {}
 }
 
 // The service holds a conversation only for as long as its connection lives.
@@ -172,6 +178,18 @@ final class ModelSocket: ScreenModel {
     function(
       "confirm", "Ask the user to approve one step, right before taking it.", "step",
       "The exact step and its effect, such as: Send “On my way” to Sam in Messages"),
+    function(
+      "controls",
+      "Work the numbered controls of the front window. One step per line:\n"
+        + ControlStep.help, "steps", "The lines, in order"),
+    [
+      "type": "function", "name": "read", "strict": true,
+      "description": "Get all the text of the front window, including what is out of view.",
+      "parameters": [
+        "type": "object", "additionalProperties": false, "required": [String](),
+        "properties": [String: Any](),
+      ] as [String: Any],
+    ],
     function(
       "open_app", "Open or switch to an app on this Mac. Quicker than Spotlight.", "name",
       "The app’s name, such as Safari"),

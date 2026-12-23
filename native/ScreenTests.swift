@@ -41,7 +41,7 @@ private final class PretendDesktop: ScreenDesktop {
     pictures += 1
     return ScreenPicture(
       jpeg: Data("picture \(pictures)".utf8), size: CGSize(width: 1000, height: 600),
-      display: CGRect(x: 0, y: 0, width: 2000, height: 1200))
+      display: CGRect(x: 0, y: 0, width: 2000, height: 1200), outline: outline)
   }
   func settle(_ pace: ScreenPace, since: TimeInterval) async throws {}
   func shifted(_ pixel: CGPoint) -> Bool {
@@ -67,6 +67,19 @@ private final class PretendDesktop: ScreenDesktop {
     default: log.append("\(action)".components(separatedBy: "(")[0])
     }
   }
+  // What each listed control does when it is worked. Nothing means it is fine.
+  var refuse: (ControlStep) -> String? = { _ in nil }
+  var outline: Outline?
+  var words = ""
+  func text() -> String { words }
+  func operate(_ step: ControlStep, in outline: Outline, keepGoing: @escaping () -> Bool)
+    async throws
+  {
+    if let problem = refuse(step) { throw TaskFailure(problem) }
+    if pace > .zero { try await Task.sleep(for: pace) }
+    guard keepGoing() else { throw TaskFailure("the user took over.") }
+    log.append("\(step)")
+  }
   func openApp(_ name: String) async throws {
     guard name != "Missing" else { throw TaskFailure("No exact app match.") }
     log.append("open \(name)")
@@ -81,6 +94,8 @@ private final class PretendModel: ScreenModel {
   var turns: [() throws -> ScreenReply] = []
   var inputs: [[[String: Any]]] = []
   var closed = 0
+  var finished = 0
+  func finish() { finished += 1 }
   func warm() {}
   func close() { closed += 1 }
   func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
@@ -186,7 +201,13 @@ enum ScreenTests {
         ],
       ]
     ])
-    guard second.calls.isEmpty, second.text == "LIME 472" else {
+    if case .tool(_, "controls", let arguments)? = second.calls.first {
+      guard arguments["steps"] as? String == "say LIME 472" else {
+        throw TaskFailure("Unexpected list of steps.")
+      }
+      model.finish()
+      try await Task.sleep(for: .milliseconds(200))
+    } else if !second.calls.isEmpty || second.text != "LIME 472" {
       throw TaskFailure("Unexpected follow-up.")
     }
     print("Passed synthetic image, action and follow-up for " + provider.title)
@@ -204,6 +225,7 @@ enum ScreenTests {
     try await safety()
     try await recovery()
     try await listening()
+    try await controls()
     routing()
     try await subscriptions()
     try await batches()
@@ -910,6 +932,15 @@ enum ScreenTests {
       ["role": "user", "content": [["text": "Actually stop"]]],
     ])
     expect(text.contains("Search") && text.hasSuffix("Actually stop") && image == "current")
+    // Results come back as text, and the screen never looks like the user speaking.
+    let (result, shown) = SubscriptionModel.unpack([
+      ["type": "function_call_output", "output": "Approved."],
+      [
+        "type": "function_call_output",
+        "output": [["text": "Opened."], ["text": "<controls>x"], ["image_url": "new"]],
+      ],
+    ])
+    expect(result == "result: Approved.\nresult: Opened.\n<controls>x" && shown == "new", result)
     func parse(_ name: String, _ text: String = "", _ x: Int = 10) throws -> ScreenReply {
       try SubscriptionModel.decode(
         JSONEncoder().encode(
@@ -922,6 +953,17 @@ enum ScreenTests {
       } catch is TaskFailure {}
     }
     expect(try parse("finish", "Done").text == "Done")
+    for (action, name, key) in [
+      ("controls", "controls", "steps"), ("open_url", "open_url", "url"),
+      ("open_app", "open_app", "name"), ("confirm", "confirm", "step"),
+    ] {
+      guard case .tool(_, name, let arguments)? = try parse(action, "a\nb").calls.first else {
+        return expect(false, action)
+      }
+      expect(arguments[key] as? String == "a\nb", action)
+    }
+    guard case .tool(_, "read", _)? = try parse("read").calls.first else { return expect(false) }
+    expect((try? parse("controls")) == nil && (try? parse("confirm")) == nil)
     // A correction at a question is a change of plan, not the end of the task.
     for action in ["type", "click", "keypress"] {
       let denied = Stage()
@@ -975,11 +1017,28 @@ enum ScreenTests {
       [click, Proposal(action: "keypress", text: "ENTER", x: 0, y: 0, dy: 0)],
       [click, Proposal(action: "finish", text: "OK", x: 0, y: 0, dy: 0)],
       [Proposal(action: "fill", text: "a\u{2028}b", x: 0, y: 0, dy: 0)],
+      [click, Proposal(action: "confirm", text: "Send it", x: 0, y: 0, dy: 0)],
+      [
+        Proposal(action: "confirm", text: "Send it", x: 0, y: 0, dy: 0),
+        Proposal(action: "finish", text: "Sent", x: 0, y: 0, dy: 0),
+      ],
     ] {
       do {
         _ = try parse(bad)
         expect(false)
       } catch is TaskFailure {}
+    }
+    // A question and its step share a reply. A “no” stops both.
+    for answer in ["confirm", "reply\tno, wait"] {
+      let s = Stage()
+      s.desktop.target = ScreenTarget(label: "Send", role: "AXButton", app: "Sample")
+      s.answers = [answer]
+      s.plan(
+        { try parse([Proposal(action: "confirm", text: "Send “Hi”", x: 0, y: 0, dy: 0), click]) },
+        { words("Ok.") })
+      _ = try await s.run()
+      expect(s.reviews == ["Send “Hi”?"] && s.model.inputs.count == 2, answer)
+      expect(s.desktop.log == (answer == "confirm" ? ["click 10,20"] : []), answer)
     }
     let field = AXUIElementCreateApplication(10071)
     let other = AXUIElementCreateApplication(10072)
@@ -1128,6 +1187,132 @@ enum ScreenTests {
       }
       expect(s.desktop.log.isEmpty, issue)
     }
+  }
+
+  private static func controls() async throws {
+    let names: [(Outline.Kind, String)] = [
+      (.field, "Email"), (.field, "City"), (.checkbox, "Keep a copy"), (.choice, "Country"),
+      (.button, "Send"), (.button, "Next"),
+    ]
+    func form() -> Stage {
+      let s = Stage()
+      s.desktop.outline = Outline(
+        app: "Sample", title: "Form", window: AXUIElementCreateApplication(10090),
+        found: names.map { kind, label in
+          Outline.Control(
+            element: AXUIElementCreateApplication(10091), role: "", kind: kind, label: label)
+        }
+      ) { $0 }
+      return s
+    }
+    func plan(_ lines: String) -> ScreenReply { tool("controls", ["steps": lines]) }
+
+    // A whole form and the answer take one reply and one picture.
+    let whole = form()
+    whole.plan({ plan("fill 1 ana@example.com\nfill 2 Lima\ncheck 3\nchoose 4 Peru\nsay All in.") })
+    expect(try await whole.run() == "All in.")
+    expect(
+      whole.desktop.log == [
+        "fill(1, \"ana@example.com\")", "fill(2, \"Lima\")", "set(3, true)", "choose(4, \"Peru\")",
+      ])
+    expect(whole.desktop.pictures == 1 && whole.model.inputs.count == 1 && whole.reviews.isEmpty)
+    expect(whole.model.finished == 1 && whole.events.contains("step Filling in “Email”"))
+    expect(
+      whole.model.told(0).contains("<controls app=\"Sample\" window=\"Form\">\n1 field “Email”"))
+    // The model still owes the service that result. It goes first next time.
+    whole.plan({ words("Lima.") })
+    expect(try await whole.run("which city") == "Lima.")
+    expect(whole.model.told(1).hasPrefix("function_call_output: Every line worked, and the user"))
+
+    // After a click, only a new picture can tell whether it worked.
+    let next = form()
+    next.plan({ plan("fill 1 ana@example.com\npress 6\nsay Done.") }, { words("Next page.") })
+    expect(try await next.run() == "Next page." && next.desktop.pictures == 2)
+    expect(
+      next.model.told(1).contains("Check the picture, then finish.") && next.model.finished == 0)
+    expect(next.model.told(1).contains("<controls"))
+
+    // The question and the step it is about come in one reply.
+    let send = form()
+    send.answers = ["confirm"]
+    send.plan({ plan("fill 1 Hi\nconfirm Send “Hi” to Sam\npress 5") }, { words("Sent.") })
+    expect(try await send.run() == "Sent." && send.reviews == ["Send “Hi” to Sam?"])
+    expect(send.desktop.log == ["fill(1, \"Hi\")", "press(5)"])
+    // Without it, Cueglide asks by itself. A correction there changes the plan.
+    let asked = form()
+    asked.answers = ["reply\tno, call him"]
+    asked.plan({ plan("press 5\nfill 1 Hi") }, { words("Calling.") })
+    expect(try await asked.run() == "Calling." && asked.reviews == ["Click “Send” in Sample?"])
+    expect(
+      asked.desktop.log.isEmpty && asked.model.told(1).contains("Stopped at line 1 of 2: the user"))
+    expect(asked.model.told(1).hasSuffix("user: no, call him"))
+    let card = form()
+    card.answers = ["reply\tno"]
+    card.plan({ plan("fill 1 4242 4242 4242 4242") }, { words("Ok.") })
+    _ = try await card.run()
+    expect(card.reviews == ["Type a card or ID number in Sample?"] && card.desktop.log.isEmpty)
+
+    // It stops at the first thing that goes wrong and says what was done.
+    let stuck = form()
+    stuck.desktop.refuse = { $0 == .fill(2, "Lima") ? "it’s disabled." : nil }
+    stuck.plan(
+      { plan("fill 1 a\nfill 2 Lima\ncheck 3") }, { plan("press 40") }, { plan("jump 3") },
+      {
+        words("Ok.")
+      })
+    _ = try await stuck.run()
+    let told = stuck.model.told(1)
+    expect(
+      told.contains("Stopped at line 2 of 3: it’s disabled. The lines before it worked."), told)
+    expect(stuck.desktop.log == ["fill(1, \"a\")"])
+    expect(stuck.model.told(2).contains("there is no control 40."))
+    expect(stuck.model.told(3).contains("“jump 3” isn’t a step."))
+
+    // Speaking stops it between two steps, and the words change the plan.
+    let spoken = form()
+    spoken.desktop.pace = .milliseconds(30)
+    spoken.desktop.refuse = { step in
+      if step == .fill(2, "Lima") { spoken.inbox.push("say\tactually Quito") }
+      return nil
+    }
+    spoken.plan({ plan("fill 1 a\nfill 2 Lima\nsay Done.") }, { words("Quito it is.") })
+    expect(try await spoken.run() == "Quito it is." && spoken.desktop.log == ["fill(1, \"a\")"])
+    expect(spoken.model.told(1).contains("the user started speaking"))
+    expect(spoken.model.told(1).hasSuffix("user: actually Quito"))
+
+    // Return in a chat still asks, and shows what would go out.
+    let chat = form()
+    chat.desktop.focused = ScreenFocus(
+      app: "Slack", bundle: "com.tinyspeck.slackmacgap", role: "AXTextArea")
+    chat.answers = ["confirm"]
+    chat.plan({ plan("fill 1 On my way\nkey ENTER") }, { words("Sent.") })
+    _ = try await chat.run()
+    expect(chat.reviews == ["Send this in Slack?\nOn my way"], "\(chat.reviews)")
+    expect(chat.desktop.log == ["fill(1, \"On my way\")", "press ENTER"])
+
+    // Asked before every step, if that is what the user chose.
+    let careful = form()
+    careful.model.reviewsActions = true
+    careful.answers = ["confirm", "confirm", "reply\tno"]
+    careful.plan({ plan("fill 1 Hi\npress 6\nmenu File > Save") }, { words("Ok.") })
+    _ = try await careful.run()
+    expect(
+      careful.reviews == [
+        "Fill in “Email” in Sample?\nHi", "Click “Next” in Sample?",
+        "Choose “File → Save” in Sample?",
+      ])
+    expect(careful.desktop.log == ["fill(1, \"Hi\")", "press(6)"])
+
+    let page = form()
+    page.desktop.words = "All of the page"
+    page.plan({ tool("read", [:]) }, { words("It’s short.") })
+    _ = try await page.run()
+    expect(page.model.told(1) == "function_call_output: <text>\nAll of the page\n</text>")
+    let blank = Stage()
+    blank.plan({ tool("read", [:]) }, { plan("press 1") }, { words("Ok.") })
+    _ = try await blank.run()
+    expect(blank.model.told(1).contains("doesn’t share its text"))
+    expect(blank.model.told(2).contains("no list of controls"))
   }
 
   private static func routing() {

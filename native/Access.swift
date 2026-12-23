@@ -15,7 +15,14 @@ protocol DesktopAccess {
   func write(_ element: AXUIElement, _ key: String, _ value: CFTypeRef) -> Bool
   func substring(_ field: AXUIElement, _ range: CFRange) -> String?
   func press(_ target: AXUIElement) -> Bool
+  func perform(_ action: String, on item: AXUIElement) -> Bool
+  // The controls and links of a web page in one request, or nothing if the app can’t.
+  func search(_ page: AXUIElement, limit: Int) -> [AXUIElement]?
+  // All the text of a web page, scrolled into view or not.
+  func text(of page: AXUIElement) -> String?
   func typeCharacter(_ character: Character) throws
+  // At most 20 UTF-16 units, posted as one key press.
+  func typeGroup(_ text: String) throws
   func hit(_ point: CGPoint) -> AXUIElement?
   func scroll(_ point: CGPoint, pixels: Int32) throws
 }
@@ -115,21 +122,54 @@ struct MacAccess: DesktopAccess {
     return result as? String
   }
 
-  func press(_ target: AXUIElement) -> Bool {
-    AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
+  func press(_ target: AXUIElement) -> Bool { perform(kAXPressAction, on: target) }
+
+  func perform(_ action: String, on item: AXUIElement) -> Bool {
+    AXUIElementPerformAction(item, action as CFString) == .success
   }
 
-  func typeCharacter(_ character: Character) throws {
-    let units = Array(String(character).utf16)
+  func search(_ page: AXUIElement, limit: Int) -> [AXUIElement]? {
+    let query: [String: Any] = [
+      "AXDirection": "AXDirectionNext", "AXImmediateDescendantsOnly": false,
+      "AXResultsLimit": limit, "AXVisibleOnly": false,
+      "AXSearchKey": ["AXControlSearchKey", "AXLinkSearchKey"],
+    ]
+    var result: CFTypeRef?
+    guard
+      AXUIElementCopyParameterizedAttributeValue(
+        page, "AXUIElementsForSearchPredicate" as CFString, query as CFDictionary, &result)
+        == .success
+    else { return nil }
+    return result as? [AXUIElement]
+  }
+
+  func text(of page: AXUIElement) -> String? {
+    // A long page takes longer than one of its buttons.
+    AXUIElementSetMessagingTimeout(page, 1)
+    defer { AXUIElementSetMessagingTimeout(page, 0) }
+    func ask(_ key: String, _ value: CFTypeRef) -> CFTypeRef? {
+      var result: CFTypeRef?
+      return AXUIElementCopyParameterizedAttributeValue(page, key as CFString, value, &result)
+        == .success ? result : nil
+    }
+    return ask("AXTextMarkerRangeForUIElement", page).flatMap {
+      ask("AXStringForTextMarkerRange", $0) as? String
+    }
+  }
+
+  func typeCharacter(_ character: Character) throws { try typeGroup(String(character)) }
+
+  func typeGroup(_ text: String) throws {
+    let units = Array(text.utf16)
     let modifiers: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand, .maskShift]
-    let key: CGKeyCode = character == " " ? 49 : 0
-    guard (1...20).contains(units.count), WebTyping.printable(character),
+    let key: CGKeyCode = text == " " ? 49 : 0
+    guard (1...20).contains(units.count), text.allSatisfy(WebTyping.printable),
       CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty,
       let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
       let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false),
       active
     else { throw TaskFailure("Typing stopped. Check the field and release modifier keys.") }
-    // The public action takes one printable character, never a key code or a shortcut.
+    // The public action takes printable characters, never a key code or a shortcut.
     // Events go only to the foreground process which owns the reviewed field.
     for event in [down, up] {
       event.flags = []
@@ -157,6 +197,11 @@ struct MacAccess: DesktopAccess {
 }
 
 extension DesktopAccess {
+  func perform(_ action: String, on item: AXUIElement) -> Bool { false }
+  func search(_ page: AXUIElement, limit: Int) -> [AXUIElement]? { nil }
+  func text(of page: AXUIElement) -> String? { nil }
+  func typeGroup(_ text: String) throws { for letter in text { try typeCharacter(letter) } }
+
   func attributes(_ element: AXUIElement, _ keys: [String]) -> [String: CFTypeRef]? {
     var snapshot: [String: CFTypeRef] = [:]
     for key in keys { snapshot[key] = attribute(element, key) }
