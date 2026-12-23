@@ -165,6 +165,13 @@ struct Voice {
         await ScreenTests.rehearse()
         return
       }
+      if mode == "--test-speed", args.count == 3, let pid = pid_t(args[2]) {
+        do { try await SpeedTests.run(pid) } catch {
+          print((error as? TaskFailure)?.message ?? "\(error)")
+          exit(1)
+        }
+        return
+      }
     #endif
     if mode == "--apps" {
       await Applications.run()

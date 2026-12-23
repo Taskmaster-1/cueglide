@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Office</title>
+<style>body { font: 14px sans-serif } label { margin-right: 8px } input { width: 90px }</style>
+<!-- Like a web app, each part takes a moment to answer. scripts/test-speed knows how long. -->
+<button id="new">New message</button>
+<button id="share">Share</button>
+<a href="/report">Report</a>
+<div id="menu"></div>
+<div id="dialog"></div>
+<p id="note"></p>
+<form></form>
+<script>
+  const $ = (selector) => document.querySelector(selector);
+  const send = (what) => fetch("/sent", { method: "POST", body: JSON.stringify(what) });
+  const later = (ms, work) => setTimeout(work, ms);
+
+  for (let i = 1; i < 30; i++)
+    $("form").insertAdjacentHTML("beforeend", `<label>Entry ${i} <input></label>`);
+  $("form").insertAdjacentHTML("beforeend", "<button>Save entries</button>");
+  $("form").onsubmit = (event) => {
+    event.preventDefault();
+    send([...document.querySelectorAll("form input")].map((field) => field.value));
+    $("#note").textContent = "29 entries saved";
+  };
+
+  $("#share").onclick = () => later(150, () => {
+    $("#menu").innerHTML = `<div role="menu"><div role="menuitem" tabindex="0">Email</div>
+      <div role="menuitem" tabindex="0" id="copy">Copy link</div></div>`;
+    $("#copy").onclick = () => later(120, () => {
+      $("#menu").innerHTML = "";
+      $("#note").innerHTML = "Link <b>copied</b>";
+      send(["copied"]);
+    });
+  });
+
+  $("#new").onclick = () => later(200, () => {
+    $("#dialog").innerHTML = `<div role="dialog" aria-label="Compose">
+      <input aria-label="To recipients"> <input placeholder="Subject">
+      <div contenteditable role="textbox" aria-label="Message body"></div>
+      <button disabled>Send</button></div>`;
+    const [to, subject] = $("#dialog").querySelectorAll("input");
+    const [body, button] = [$("[role=textbox]"), $("#dialog button")];
+    body.oninput = () => later(80, () => (button.disabled = false));
+    button.onclick = () => {
+      send([to.value, subject.value, body.innerText.trim()]);
+      $("#dialog").innerHTML = "";
+      later(300, () => ($("#note").textContent = "Message sent"));
+    };
+  });
+
+  new EventSource("/moves").onmessage = (event) => (location = event.data);
+</script>

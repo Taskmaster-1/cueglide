@@ -196,6 +196,7 @@ CUEGLIDE_TEST_HELPER=target/Cueglide.app/Contents/MacOS/cueglide-helper scripts/
 These checks run without a provider account.
 
 - `scripts/check` covers Rust formatting, tests, Clippy, native command routing, selections, app discovery and audio conversion. A simulated app tests delayed controls, changed selections, ambiguous labels, checkbox state and unverified clicks. Screen tests use a simulated desktop, a scripted model and a local server, including a Claude MCP exchange.
+- `scripts/test-speed` times whole plans on a local page that stays out of sight, in Safari’s engine and in Chromium. Run `scripts/check` first and allow Accessibility for your terminal.
 - `scripts/build-app` packages the app and checks its signature.
 - `scripts/test-voice` replays synthesized English speech without a microphone or external app actions. It covers hands-free interruption, two-step commands, confirmation, background noise, draft correction, app switching and a [chart edit](docs/studio.md).
 
@@ -230,6 +231,17 @@ After `scripts/check`, choose a probe below. Both count toward your plan limits 
 - **Claude** — Run `target/debug/cueglide-helper --claude` and ask Claude Code to call `cueglide_listen`. In a second terminal, run `target/debug/cueglide-helper --test-subscription claude`.
 
 **Live display test with an API key.** `scripts/test-desktop --screen` automatically approves screen sharing, sends display images to OpenAI and controls a temporary window. Run it only on a display safe to share. API charges apply.
+
+### What Cueglide adds to the model’s reply
+
+`scripts/test-speed` on an M5, from the finished plan to the checked result. The page takes part of that time itself. The model’s reply, listening and your answers to questions come on top.
+
+| Plan | The page itself | Safari’s engine | Chromium |
+| --- | ---: | ---: | ---: |
+| Fill in 29 entries and save | – | 1.0 s | 1.0 s |
+| Write and send a message in a dialog | 0.6 s | 0.9 s | 0.9 s |
+| Copy a link from a menu | 0.3 s | 0.5 s | 0.4 s |
+| Follow a link to a slow page and fill it in | 1.0 s | 1.2 s | 1.2 s |
 
 ### Screen task timings
 
