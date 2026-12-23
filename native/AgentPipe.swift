@@ -33,7 +33,10 @@ final class AgentPipe {
   }
 
   func send(_ value: AgentJSON) throws {
-    var data = try JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes)
+    // In a fixed order, because the model writes the parts of a step in the order
+    // of the schema. A plan can only start early if “action” comes first.
+    var data = try JSONSerialization.data(
+      withJSONObject: value, options: [.withoutEscapingSlashes, .sortedKeys])
     guard data.count <= limit else { throw TaskFailure("Screen image is too large.") }
     data.append(delimiter)
     let fd = output.fileDescriptor

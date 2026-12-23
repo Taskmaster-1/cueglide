@@ -51,9 +51,10 @@ def pretend_codex():
             if "Take your time" in params["input"][0]["text"]:
                 continue
             if "Write a plan" in params["input"][0]["text"]:
-                text = json.dumps(dict(steps=[step("controls", "key A\nkey B\nsay Hi.")]))
-                # Codex puts the fields in the order of the alphabet.
-                text = json.dumps(json.loads(text), sort_keys=True)
+                plan = step("controls", "key A\nkey B\nsay Hi.")
+                # The model writes the parts of a step in the order of the schema.
+                order = params["outputSchema"]["properties"]["steps"]["items"]["properties"]
+                text = json.dumps(dict(steps=[{name: plan[name] for name in order}]))
                 # A message on the side is not the plan, whatever it says.
                 aside = dict(type="agentMessage", id="a", phase="commentary", text="")
                 put(method="item/started", params=dict(threadId=thread, turnId=turn, item=aside))

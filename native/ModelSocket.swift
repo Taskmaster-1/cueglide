@@ -136,7 +136,8 @@ final class ModelSocket: ScreenModel {
     if continuing, previous == nil { throw ConversationLost() }
     let body = try JSONSerialization.data(
       withJSONObject: Self.request(input, previous: previous, isWeb: web == nil),
-      options: .withoutEscapingSlashes)
+      // The service can reuse what it knows of a request that starts the same way.
+      options: [.withoutEscapingSlashes, .sortedKeys])
     // This ends the conversation too. Waiting for the rest would take longer.
     var stopped = false
     stop = {
