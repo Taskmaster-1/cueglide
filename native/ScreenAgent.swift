@@ -82,8 +82,8 @@ final class ScreenAgent {
     - Take the quickest reliable route. An address can already hold what you would type: a search \
     with its filters, directions, a draft or a Google Calendar event. In apps, use menu items and \
     keyboard shortcuts with CMD.
-    - Use read for the whole text of a window or page instead of scrolling through it. If <text> \
-    came with the request, you have it already.
+    - A web page comes with its text in <text>. Later pictures bring what is new there. Use read \
+    for the rest of a long page and for the text of other apps, instead of scrolling through it.
     - If you have a web search, use it for facts the screen doesn't show, since that is quicker \
     than a browser. Keep names, numbers and other private details on the screen out of it.
     - Check each new picture before going on. If a step had no effect, try another way instead of \
@@ -138,19 +138,38 @@ final class ScreenAgent {
     ["type": "input_text", "text": text]
   }
 
-  // The picture, after the list of controls that goes with it.
-  private static func view(_ picture: ScreenPicture) -> [[String: Any]] {
-    (picture.outline?.text).flatMap { $0.isEmpty ? nil : [text($0)] } ?? []
+  // The picture, after the list of controls and the text that go with it.
+  private func view(_ picture: ScreenPicture, for request: String? = nil) -> [[String: Any]] {
+    list(picture, for: request).map(Self.text)
       + [["type": "input_image", "image_url": picture.url, "detail": "original"]]
   }
 
-  private static func message(_ role: String, _ text: String, _ picture: ScreenPicture? = nil)
+  private func list(_ picture: ScreenPicture, for request: String? = nil) -> [String] {
+    [picture.outline?.text ?? ""].filter { !$0.isEmpty } + reading(picture, for: request)
+  }
+
+  private static func message(_ role: String, _ text: String, _ view: [[String: Any]] = [])
     -> [String: Any]
   {
     // What the assistant said goes back as plain text.
     if role == "assistant" { return ["type": "message", "role": role, "content": text] }
-    let content = [Self.text(text)] + (picture.map(view) ?? [])
-    return ["type": "message", "role": role, "content": content]
+    return ["type": "message", "role": role, "content": [Self.text(text)] + view]
+  }
+
+  // What is written there comes along with a picture of a web page. In other
+  // apps it does if the request is about it. Asking for it would take the model
+  // another turn.
+  private func reading(_ picture: ScreenPicture, for request: String?) -> [String] {
+    let selected = request.map(Reading.pointsAtText) == true ? desktop.selection() : ""
+    if !selected.isEmpty { return ["<text selected by the user>\n\(selected)\n</text>"] }
+    let isAboutText = request.map(Reading.isAboutText) == true
+    guard isAboutText || picture.outline?.page != nil else { return [] }
+    let text = desktop.text()
+    guard !text.isEmpty else { return [] }
+    defer { attached = text }
+    guard text != attached else { return ["<text>\n(The same as before.)\n</text>"] }
+    let isAll = isAboutText || request.map(Reading.isQuestion) == true
+    return Reading.news(in: text, since: attached, limit: isAll ? .max : 4000)
   }
 
   // The service forgot the conversation. Tell it again, with a new picture.
@@ -166,9 +185,10 @@ final class ScreenAgent {
     }
     input.append(Self.message("developer", about))
     if !steps.isEmpty { input.append(Self.message("assistant", summary)) }
-    input.append(Self.message("user", said.joined(separator: "\n"), try await look()))
     attached = ""
-    return input + attachment()
+    let request = said.joined(separator: "\n")
+    input.append(Self.message("user", request, view(try await look(), for: request)))
+    return input
   }
 
   private var setting: String { [desktop.setting, note].compactMap { $0 }.joined(separator: " ") }
@@ -344,31 +364,15 @@ final class ScreenAgent {
       try await desktop.settle(.patient, since: since)
       picture = try await look()
     }
-    unsent += [
-      Self.message("developer", setting),
-      Self.message("user", said.joined(separator: "\n"), picture),
-    ]
-    // After a lost conversation, the recap brings it.
-    if !forgotten { unsent += attachment() }
+    // After a lost conversation, the recap brings all of this.
+    if !forgotten {
+      let request = said.joined(separator: "\n")
+      unsent += [
+        Self.message("developer", setting),
+        Self.message("user", request, view(picture, for: request)),
+      ]
+    }
     return try await work()
-  }
-
-  // A request about what is written there gets the words along with the picture.
-  // Asking for them would take the model another turn.
-  private func attachment() -> [[String: Any]] {
-    let request = said.joined(separator: " ")
-    let selected = Reading.pointsAtText(request) ? desktop.selection() : ""
-    if !selected.isEmpty {
-      return [Self.message("user", "<text selected by the user>\n\(selected)\n</text>")]
-    }
-    guard Reading.isAboutText(request) else { return [] }
-    let text = desktop.text()
-    guard !text.isEmpty else { return [] }
-    guard text != attached else {
-      return [Self.message("developer", "The text of the window is the same as before.")]
-    }
-    attached = text
-    return [Self.message("user", "<text>\n\(text)\n</text>")]
   }
 
   private func work() async throws -> String {
@@ -384,7 +388,8 @@ final class ScreenAgent {
         said += words
         // Otherwise the next turn starts with everything that was said.
         if !forgotten {
-          unsent.append(Self.message("user", words.joined(separator: "\n"), try await look()))
+          let words = words.joined(separator: "\n")
+          unsent.append(Self.message("user", words, view(try await look(), for: words)))
         }
         continue
       }
@@ -415,9 +420,7 @@ final class ScreenAgent {
           ]
           if !checks.isEmpty { output["acknowledged_safety_checks"] = checks }
           unsent.append(output)
-          if let list = picture.outline?.text, !list.isEmpty {
-            unsent.append(Self.message("user", list))
-          }
+          for text in list(picture) { unsent.append(Self.message("user", text)) }
         case .tool(let id, let name, let arguments):
           var output: Any = "The user spoke first, so this didn’t happen."
           if ran == nil, words.isEmpty { ran = try await use(name, arguments) }
@@ -427,7 +430,7 @@ final class ScreenAgent {
             answer = outcome.answer
             if answer == nil, let pace = outcome.pace {
               try await desktop.settle(pace)
-              output = [Self.text(outcome.text)] + Self.view(try await look())
+              output = [Self.text(outcome.text)] + view(try await look())
             }
           }
           unsent.append(["type": "function_call_output", "call_id": id, "output": output])
@@ -445,8 +448,9 @@ final class ScreenAgent {
       said += words
       if !words.isEmpty {
         // After an answer that no longer counts, the model has not seen the result.
-        let picture = answer == nil ? nil : try await look()
-        unsent.append(Self.message("user", words.joined(separator: "\n"), picture))
+        let words = words.joined(separator: "\n")
+        unsent.append(
+          Self.message("user", words, answer == nil ? [] : view(try await look(), for: words)))
       }
     }
     throw Pause("This is taking a while, so I stopped. Say “continue” to keep going.")
@@ -544,6 +548,7 @@ final class ScreenAgent {
   private func read(_ pace: ScreenPace? = nil) -> Outcome {
     show("Reading")
     let text = desktop.text()
+    if !text.isEmpty { attached = text }
     return Outcome(
       text.isEmpty
         ? "This window doesn’t share its text. Read the picture, and scroll if there is more."
@@ -969,7 +974,7 @@ final class ScreenAgent {
       "Drag in \(focus.app) through \(path.count) points?\n"
       + "\(describe(source, start)) → \(describe(destination, end))"
     // What they said instead reaches the model with the next picture.
-    guard try await ask(question) else { return "Stopped: " + Self.declined }
+    guard try await ask(String(question)) else { return "Stopped: " + Self.declined }
     guard await desktop.target(start, in: picture) == source,
       await desktop.target(end, in: picture) == destination,
       desktop.focus() == focus, desktop.dragWindow(path, in: picture) == window,

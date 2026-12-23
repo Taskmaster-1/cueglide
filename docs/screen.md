@@ -94,7 +94,8 @@ During a task, your selected provider can receive the following information.
 - what you said, as text
 - pictures of the display with your active window, after each group of steps
 - the names and states of the controls in the front window, and what its shorter text fields hold, including parts that are out of view
-- the text of the front window or page, or what you have selected, when your request is about it or the model asks for it
+- the text of a web page, or of an app that is built like one, including parts that are out of view. In other apps, the text of the front window when your request is about it or the model asks for it
+- what you have selected, when your request could be about it
 - the name of the app in front, the local time and where your pointer is
 - for a question about the world, your question, the local time, your time zone and your Mac’s region setting. The model can also search the web while it works on your screen. It is told to keep private details out of a search.
 - short notes about steps that didn’t work

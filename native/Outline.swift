@@ -382,6 +382,8 @@ extension OutlineReader {
       parts.append(text)
       length += text.count
     }
+    // The address of a page is no part of its text.
+    var skipsFields = page(in: window)?.address.hasPrefix("http") == true
     var stack = [window]
     while let item = stack.popLast(), length < Self.longest,
       ProcessInfo.processInfo.systemUptime < deadline
@@ -397,6 +399,7 @@ extension OutlineReader {
           longFields(on: item, besides: whole).forEach(add)
           continue
         }
+        skipsFields = false
       case kAXStaticTextRole, "AXHeading":
         let value = access.attribute(item, kAXValueAttribute) as? String
         if let text = value ?? access.attribute(item, kAXTitleAttribute) as? String, !text.isEmpty {
@@ -404,7 +407,7 @@ extension OutlineReader {
           continue
         }
       case kAXTextFieldRole, kAXTextAreaRole:
-        guard let control = control(item), !control.isSecret else { continue }
+        guard !skipsFields, let control = control(item), !control.isSecret else { continue }
         let count = access.attribute(item, kAXNumberOfCharactersAttribute) as? Int ?? 0
         add(
           count > Self.longest

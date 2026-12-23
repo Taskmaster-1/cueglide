@@ -1436,6 +1436,7 @@ enum ScreenTests {
 
     try await plans(form, plan)
     try await drafts(form, plan)
+    try await news(form, plan)
 
     let page = form()
     page.desktop.words = "All of the page"
@@ -1631,8 +1632,7 @@ enum ScreenTests {
     expect(stage.model.told(0).contains("<text>\nPrices rose by 3%.\n</text>"), stage.model.told(0))
     // The same words don’t go twice, and other requests go without them.
     _ = try await stage.run("how much does this page say they rose")
-    expect(
-      !stage.model.told(1).contains("<text>") && stage.model.told(1).contains("same as before"))
+    expect(stage.model.told(1).contains("<text>\n(The same as before.)\n</text>"))
     _ = try await stage.run("click the button")
     expect(!stage.model.told(2).contains("text"), stage.model.told(2))
     // A conversation that starts over needs them again.
@@ -1641,7 +1641,7 @@ enum ScreenTests {
     lost.plan({ words("Up.") }, { throw ConversationLost() }, { words("3%.") }, { words("Yes.") })
     for _ in 1...3 { _ = try await lost.run("summarize this page") }
     expect(lost.model.told(2).contains("<text>\nPrices"), lost.model.told(2))
-    expect(lost.model.told(3).contains("same as before"), lost.model.told(3))
+    expect(lost.model.told(3).contains("(The same as before.)"), lost.model.told(3))
     // What the user selected is what they mean.
     stage.desktop.selected = "Hello."
     _ = try await stage.run("translate this to Spanish")
@@ -1650,6 +1650,87 @@ enum ScreenTests {
     expect(!told.contains("Prices rose"), told)
     let (text, _) = SubscriptionModel.unpack(stage.model.inputs[3])
     expect(text.contains("\n<text selected") && !text.contains("user: <text"), text)
+  }
+
+  // Every picture of a web page brings its text, and later what has changed there.
+  private static func news(_ form: () -> Stage, _ plan: @escaping (String) -> ScreenReply)
+    async throws
+  {
+    func lines(_ range: ClosedRange<Int>) -> String {
+      range.map { "Line \($0)" }.joined(separator: "\n")
+    }
+    let shop = "Shop\nYour cart is empty.\nBlue lamp\nRed lamp"
+    func news(_ text: String, _ old: String, _ limit: Int = 4000) -> [String] {
+      Reading.news(in: text, since: old, limit: limit)
+    }
+    expect(news(shop, "") == ["<text>\n\(shop)\n</text>"])
+    expect(
+      news("Shop\n1 item in your cart\nBlue lamp\nRed lamp", shop) == [
+        "<text that is new>\n1 item in your cart\n</text>",
+        "<text that is gone>\nYour cart is empty.\n</text>",
+      ])
+    // Once more is new as well.
+    expect(news(shop + "\nBlue lamp", shop) == ["<text that is new>\nBlue lamp\n</text>"])
+    expect(
+      news("Shop\nYour cart is empty.\nRed lamp", shop) == [
+        "<text that is gone>\nBlue lamp\n</text>"
+      ])
+    // Another page keeps the menu at most, and what was on the last one is no news.
+    expect(news("Shop\nPay here", shop) == ["<text that is new>\nPay here\n</text>"])
+    expect(news("Weather", shop) == ["<text>\nWeather\n</text>"])
+    // Sorted another way, the order is the news.
+    let sorted = "Shop\nYour cart is empty.\nRed lamp\nBlue lamp"
+    expect(news(sorted, shop) == ["<text>\n\(sorted)\n</text>"])
+    expect(
+      news(lines(1...9), "", 13) == [
+        "<text>\nLine 1\nLine 2\n(The rest is cut off. Use read for it.)\n</text>"
+      ])
+
+    for text in ["Until when is it open?", "what does the blue one cost", "Is it free"] {
+      expect(Reading.isQuestion(text), text)
+    }
+    for text in ["add the blue lamp to my cart", "Sort them by price."] {
+      expect(!Reading.isQuestion(text), text)
+    }
+
+    let stage = form()
+    let page = stage.desktop.outline!
+    stage.desktop.outline = Outline(
+      app: page.app, window: page.window, page: Outline.Page(element: page.window),
+      found: page.controls.sorted { $0.key < $1.key }.map(\.value)
+    ) { $0 }
+    stage.desktop.words = shop
+    stage.desktop.refuse = { _ in
+      stage.desktop.words = "Shop\n1 item in your cart\nBlue lamp\nRed lamp"
+      return nil
+    }
+    stage.plan(
+      { plan("press 6") }, { words("It’s in your cart.") }, { words("Pressed.") },
+      { words("1900.") })
+    expect(try await stage.run("add the blue lamp to my cart") == "It’s in your cart.")
+    expect(stage.model.told(0).contains("<text>\n\(shop)\n</text>"), stage.model.told(0))
+    let told = stage.model.told(1)
+    expect(told.contains("<text that is new>\n1 item in your cart\n</text>"), told)
+    expect(told.contains("<text that is gone>\nYour cart is empty.\n</text>"), told)
+    // A long page is cut, unless the user asks something about it.
+    stage.desktop.words = lines(1...900)
+    _ = try await stage.run("press the button")
+    expect(stage.model.told(2).contains("Line 400\n") && !stage.model.told(2).contains("Line 900"))
+    expect(stage.model.told(2).contains("Use read for it."))
+    stage.desktop.words = lines(1000...1900)
+    _ = try await stage.run("What is the last line?")
+    expect(stage.model.told(3).contains("Line 1900\n</text>"))
+    // Other apps keep theirs until the request is about it.
+    let notes = form()
+    notes.desktop.words = "Milk"
+    notes.plan({ words("Done.") }, { plan("read") }, { words("Milk.") }, { words("One thing.") })
+    _ = try await notes.run("press the button")
+    expect(!notes.model.told(0).contains("Milk"))
+    // What the model asked for itself doesn’t come twice.
+    _ = try await notes.run("press the button")
+    expect(notes.model.told(2).contains("<text>\nMilk\n</text>"), notes.model.told(2))
+    _ = try await notes.run("summarize this")
+    expect(notes.model.told(3).contains("(The same as before.)"), notes.model.told(3))
   }
 
   // The first lines of a plan run while the model is still writing the rest.

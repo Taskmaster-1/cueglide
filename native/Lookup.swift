@@ -227,4 +227,46 @@ enum Reading {
     return isTask && (isPaper || !words.isDisjoint(with: pointers.union(["window", "screen"])))
       || isQuestion && isPaper
   }
+
+  // The answer can be anywhere on the page that the user is looking at.
+  static func isQuestion(_ request: String) -> Bool {
+    request.hasSuffix("?") || Risk.words(request).first.map(questions.contains) == true
+  }
+
+  // What the model hasn't been told yet about the text of a window: all of it
+  // at first, and then the lines that are new or gone.
+  static func news(in text: String, since old: String, limit: Int) -> [String] {
+    func block(_ about: String, _ text: String, limit: Int) -> String {
+      let isLong = text.count > limit
+      let text = isLong ? text.prefix(limit) + "\n(The rest is cut off. Use read for it.)" : text
+      return "<text\(about)>\n\(text)\n</text>"
+    }
+    func lines(_ text: String) -> [Substring] { text.split(whereSeparator: \.isNewline) }
+    let (before, now) = (lines(old), lines(text))
+    var left: [Substring: Int] = [:]
+    for line in before { left[line, default: 0] += 1 }
+    let new = now.filter { line in
+      guard let count = left[line], count > 0 else { return true }
+      left[line] = count - 1
+      return false
+    }
+    let gone = before.filter { line in
+      guard let count = left[line], count > 0 else { return false }
+      left[line] = count - 1
+      return true
+    }
+    // Another page, or the same lines in another order.
+    guard new.count < now.count, !new.isEmpty || !gone.isEmpty else {
+      return [block("", text, limit: limit)]
+    }
+    var news: [String] = []
+    if !new.isEmpty {
+      news.append(block(" that is new", new.joined(separator: "\n"), limit: limit))
+    }
+    // After a move to another page with the same menu, most of it is gone.
+    if !gone.isEmpty, gone.count * 2 <= before.count {
+      news.append(block(" that is gone", gone.joined(separator: "\n"), limit: 400))
+    }
+    return news
+  }
 }

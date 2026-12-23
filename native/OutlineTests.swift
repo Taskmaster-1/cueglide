@@ -462,6 +462,14 @@ enum OutlineTests {
       app.selected = ("xi1234", [taxi, page.children[0]])
       expect(reader.selection(app.window.element, focused: nil) == "xi1234")
     }
+    // The address of a page is not a part of its text.
+    let address = Node(kAXTextFieldRole, "Address and search bar")
+    address.text = "example.org/?key=1234"
+    let web = Node("AXWebArea", "", [Node(kAXStaticTextRole, "Welcome")])
+    web.about["AXURL"] = URL(string: "https://example.org/?key=1234")! as CFURL
+    let browser = SampleForm([address, web])
+    let shown = OutlineReader(access: browser, bounds: .infinite).text(browser.window.element)
+    expect(shown.contains("Welcome") && !shown.contains("1234"), shown)
     // A long text in a field is not on the list of controls, so it goes along here.
     let essay = Node(kAXTextAreaRole, "Essay")
     essay.text = String(repeating: "words ", count: 300)
