@@ -131,16 +131,8 @@ final class PageAccess: @unchecked Sendable {
 
   @MainActor
   static func hasPage(_ access: any DesktopAccess) -> Bool {
-    var queue = [access.element(access.root, kAXFocusedWindowAttribute)].compactMap { $0 }
-    var next = 0
-    while next < min(queue.count, 400) {
-      let item = queue[next]
-      next += 1
-      guard let (role, children) = access.branch(item, menu: false) else { continue }
-      if role == "AXWebArea", !children.isEmpty { return true }
-      queue += children
-    }
-    return false
+    guard let window = access.element(access.root, kAXFocusedWindowAttribute) else { return false }
+    return OutlineReader(access: access, bounds: .infinite).page(in: window) != nil
   }
 
   // While this is on, macOS can animate a window that is told to move, which

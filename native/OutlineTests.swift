@@ -243,9 +243,34 @@ enum OutlineTests {
       .confirm("Send “Hi” to Sam"), .say("All in."),
     ]
     expect(plan == wanted, "\(plan)")
+    // Names, for what isn’t on the list yet.
+    let later = try ControlStep.parse(
+      """
+      open https://example.com/new?to=sam
+      fill "Subject" Lunch at “Nobu”
+      fill “Say "hi"” Hello
+      add "Notes" "quoted"
+      choose "Country" India
+      check "Keep a copy"
+      press Copy link
+      click “Sign in”
+      click 4
+      see "Message sent"
+      see Saved “Plan”
+      read
+      """)
+    let named: [ControlStep] = [
+      .open("https://example.com/new?to=sam"), .fill("Subject", "Lunch at “Nobu”"),
+      .fill("Say \"hi\"", "Hello"), .add("Notes", "\"quoted\""), .choose("Country", "India"),
+      .set("Keep a copy", true), .press("Copy link"), .press("Sign in"), .press(4),
+      .see("Message sent"), .see("Saved “Plan”"), .read,
+    ]
+    expect(later == named, "\(later)")
+    expect(later[1].name == "Subject" && later[8].name == nil && later[9].target == nil)
     for bad in [
-      "", "\n", "click 3", "fill Ana", "fill 3x Ana", "press", "press 3 now", "choose 4", "add 2",
-      "key A+B+C+D+E+F", "menu File", "menu File > ", "say Done\npress 3", "say",
+      "", "\n", "tap 3", "fill Ana", "fill 3x Ana", "press", "press 3 now", "choose 4", "add 2",
+      "key A+B+C+D+E+F", "menu File", "menu File > ", "say Done\npress 3", "say", "open", "see",
+      "read\npress 3", "fill \"Street Main", "press \"\"", "press \"Save\" now", "add \"Note\"",
       String(repeating: "press 1\n", count: ControlStep.most + 1),
     ] {
       do {
@@ -333,7 +358,7 @@ enum OutlineTests {
     ])
     let reader = OutlineReader(access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
     let window = OutlineReader.front(app)!
-    let (found, complete) = reader.read(window)
+    let (found, complete, _) = reader.read(window)
     let list = Outline(app: "Sample", window: window, found: found) { $0 }
     expect(
       list.text.components(separatedBy: "\n").dropFirst().dropLast() == [
@@ -385,7 +410,13 @@ enum OutlineTests {
         if keys == ["SHIFT", "ENTER"] { try app.typeCharacter("\n") }
         if keys == ["BACKSPACE"] { try app.typeCharacter("\u{200B}") }
       }, click: { _ in false })
-    for step in steps { try await hands.carryOut(step, on: step.id.flatMap { list.controls[$0] }) }
+    for step in steps {
+      guard case .number(let id)? = step.target else {
+        try await hands.carryOut(step, on: nil)
+        continue
+      }
+      try await hands.carryOut(step, on: list.controls[id])
+    }
   }
 
   private static func writing() async throws {

@@ -42,14 +42,23 @@ struct ScreenPicture {
 
 // How long to give the screen: to react at all, to stop moving, and in total.
 struct ScreenPace {
-  let react: TimeInterval
+  var react: TimeInterval
   let quiet: TimeInterval
   let limit: TimeInterval
+  // Then also wait while the window's page is loading.
+  var loads = false
   static let between = ScreenPace(react: 0.25, quiet: 0.08, limit: 0.7)
-  static let result = ScreenPace(react: 0.35, quiet: 0.14, limit: 1.6)
-  static let patient = ScreenPace(react: 2, quiet: 0.3, limit: 3)
+  static let result = ScreenPace(react: 0.35, quiet: 0.14, limit: 1.6, loads: true)
+  static let patient = ScreenPace(react: 2, quiet: 0.3, limit: 3, loads: true)
   // The app has already confirmed the change. Only the picture has to catch up.
   static let known = ScreenPace(react: 0.06, quiet: 0.05, limit: 0.3)
+
+  // A page often has to ask its server first. Looking too soon costs a whole turn.
+  var onPage: ScreenPace {
+    var pace = self
+    if loads { pace.react = max(react, 0.8) }
+    return pace
+  }
 
   func isOver(start: TimeInterval, changed: TimeInterval, now: TimeInterval) -> Bool {
     if now - start >= limit { return true }
@@ -139,6 +148,8 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       self.stream = nil
     }
   }
+
+  var lastChange: TimeInterval { lock.withLock { changed } }
 
   func latest() throws -> CVPixelBuffer? {
     try lock.withLock {

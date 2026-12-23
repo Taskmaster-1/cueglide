@@ -57,16 +57,25 @@ final class ScreenAgent {
     what they say, so expect small mistakes in names and punctuation.
 
     # Working
-    - The user is watching, and every reply takes a few seconds. Do as much as you are sure of in \
-    each one, and end it where you need to see the result.
+    - The user is watching. A reply takes you a few seconds, and a step takes a fraction of one. \
+    So put the whole job in one controls plan when you can tell how it will go: open the page, \
+    work what comes up there by name, check the result with see and end with say. The plan stops \
+    by itself at the first line that fails, and you get a new picture then. End it early only \
+    where you have to see something to decide.
+    - For example, to tell Ana in Gmail that lunch is off:
+    open https://mail.google.com/mail/?view=cm&fs=1&to=ana@example.com&su=Lunch&body=Lunch%20is%20off.
+    confirm Send “Lunch is off.” to ana@example.com
+    press "Send"
+    see "Message sent"
+    say Sent.
     - The newest picture shows the display right now. Coordinates are pixels in that picture.
     - The list in <controls> comes with it and numbers the controls of the window in front. Use \
     controls for anything on that list: it is quicker than the mouse, works out of view and is \
     checked for you. Fill in a whole form in one reply. Go by the newest list only.
     - Click at a place in the picture for what the list leaves out.
-    - Take the quickest reliable route. Use open_app and open_url to get to an app or a site. \
-    open_url can go straight to a page of results or a filled-in search. In apps, use menu items \
-    and keyboard shortcuts with CMD.
+    - Take the quickest reliable route. An address can already hold what you would type: a search \
+    with its filters, directions, a draft or a Google Calendar event. In apps, use menu items and \
+    keyboard shortcuts with CMD.
     - Use read for the whole text of a window or page instead of scrolling through it.
     - If you have a web search, use it for facts the screen doesn't show, since that is quicker \
     than a browser. Keep names, numbers and other private details on the screen out of it.
@@ -401,29 +410,70 @@ final class ScreenAgent {
         as TaskFailure
       { return Outcome(failure.message) }
       return try await operate(plan)
-    case "read":
-      show("Reading")
-      let text = desktop.text()
-      return Outcome(
-        text.isEmpty
-          ? "This window doesn’t share its text. Read the picture, and scroll if there is more."
-          : "<text>\n\(text)\n</text>")
+    case "read": return read()
     case "open_app", "open_url":
-      let app = name == "open_app" ? argument("name") : nil
-      let url = URL(string: argument("url"))
-      if let url, let problem = try await refuse(url) { return Outcome(problem) }
       if try await stepAside() {
         return Outcome("The user was using the Mac, so this didn’t happen.", .result)
       }
-      let place = String((app ?? url?.host() ?? "a page").prefix(40))
-      show("Opening \(place)")
-      do {
-        if let app { try await desktop.openApp(app) } else { try await desktop.openPage(url) }
-      } catch let failure as TaskFailure { return Outcome(failure.message, .result) }
-      steps.append("opened \(place)")
+      let place =
+        name == "open_app" ? Place.app(argument("name")) : .page(URL(string: argument("url")))
+      if let problem = try await go(to: place) { return Outcome(problem, .result) }
       return Outcome("Opened.", .result)
     default: return Outcome("There is no tool with that name.")
     }
+  }
+
+  // With a pace, the model also gets a new picture.
+  private func read(_ pace: ScreenPace? = nil) -> Outcome {
+    show("Reading")
+    let text = desktop.text()
+    return Outcome(
+      text.isEmpty
+        ? "This window doesn’t share its text. Read the picture, and scroll if there is more."
+        : "<text>\n\(text)\n</text>", pace)
+  }
+
+  private enum Place {
+    case app(String)
+    case page(URL?)
+
+    // “bbc.com/news” is a page as well.
+    init(_ text: String) {
+      if text.contains("://") {
+        self = .page(URL(string: text))
+      } else if let (url, _) = Instant.domain(text) {
+        self = .page(url)
+      } else {
+        self = .app(text)
+      }
+    }
+  }
+
+  // Returns why it didn’t happen, for the model. `rest` is what the plan does there.
+  private func go(to place: Place, then rest: ArraySlice<ControlStep> = []) async throws -> String?
+  {
+    let name: String
+    switch place {
+    case .app(let app): name = app
+    case .page(let url):
+      if let url, let problem = try await refuse(url) { return problem }
+      name = url?.host() ?? "a page"
+    }
+    let short = String(name.prefix(40))
+    show("Opening \(short)")
+    do {
+      switch place {
+      case .app(let app):
+        desktop.start(before: rest, visit: .none)
+        try await desktop.openApp(app)
+      case .page(let url):
+        desktop.start(before: rest, visit: url.map { .certain($0) } ?? .none)
+        try await desktop.openPage(url)
+      }
+    } catch let failure as TaskFailure { return failure.message }
+    steps.append("opened \(short)")
+    typed = ""
+    return nil
   }
 
   // An address can carry something private to whoever runs the site.
@@ -434,58 +484,122 @@ final class ScreenAgent {
     let text = url.absoluteString.removingPercentEncoding ?? url.absoluteString
     guard Risk.holdsPrivateNumber(text) else { return nil }
     let question = "Send a card or ID number to \(url.host() ?? "this site")?"
-    return try await allowed(.pay, question) ? nil : "Stopped: " + Self.declined
+    return try await allowed(.pay, question) ? nil : Self.declined
   }
 
-  // MARK: Listed controls
+  // MARK: Plans
 
-  // The app itself confirms each of these steps, so the next one can follow at
-  // once. Only a click, key or menu item can change what is on screen.
+  // The app itself confirms most of these steps, so the next one can follow at
+  // once. A click, key, menu item or address can change the whole window.
   private func operate(_ plan: [ControlStep]) async throws -> Outcome {
-    guard let picture, let outline = picture.outline else {
-      return Outcome("This window has no list of controls. Use the picture.")
-    }
-    var pressed = false
+    guard let picture else { return Outcome("Look at the screen first.") }
+    // A line like that ran, and the lines after it have not caught up with it.
+    var isMoving = false
+    // It ran, and nothing has shown yet that it worked.
+    var isUnproven = false
+    // It asked for a page, and that page has not been seen yet.
+    var isVisiting = false
+    // The numbers stand for the window in the picture, which may be gone now.
+    var isElsewhere = false
+    var isSure = true
     for (index, step) in plan.enumerated() {
+      let rest = plan[(index + 1)...]
       func stopped(_ reason: String) -> Outcome {
         Outcome(
           "Stopped at line \(index + 1) of \(plan.count): \(reason)"
-            + (index > 0 ? " The lines before it worked." : ""), pressed ? .result : .known)
+            + (index > 0 ? " The lines before it worked." : ""), isMoving ? .result : .known)
       }
-      if case .say(let text) = step {
-        return pressed
+      switch step {
+      case .say(let text):
+        if isVisiting, !isUnproven {
+          isUnproven = try await !desktop.arrives { [ears] in ears.quiet }
+        }
+        return isUnproven
           ? Outcome("Every line worked. Check the picture, then finish.", .result)
           : Outcome("Every line worked, and the user has your answer.", answer: text)
+      case .read:
+        if isMoving { try await desktop.settle(.result) }
+        return read(isMoving ? .known : nil)
+      default: break
       }
-      if pressed { try await desktop.settle(.between) }
+      // A control with a name, a text or a page is waited for on its own. The
+      // user has to see the page before a question about it.
+      if isMoving, !step.waitsItself {
+        if isVisiting { _ = try await desktop.arrives { [ears] in ears.quiet } }
+        try await desktop.settle(.between)
+      }
       if try await stepAside() { return stopped("the user used the mouse or keyboard.") }
       guard ears.quiet else { return stopped("the user started speaking.") }
-      if case .confirm(let text) = step {
+      switch step {
+      case .confirm(let text):
         guard try await confirm(text) else { return stopped(Self.declined) }
+        isMoving = false
         continue
-      }
-      if case .key(let keys) = step {
+      case .see(let text):
+        show("Waiting for “\(Self.short(text))”")
+        do { try await desktop.see(text) { [ears] in ears.quiet } } catch let failure as TaskFailure
+        {
+          isMoving = false
+          return stopped(ears.quiet ? failure.message : "the user started speaking.")
+        }
+        (isMoving, isUnproven, isVisiting) = (false, false, false)
+        continue
+      case .key(let keys):
         if model.reviewsActions, let problem = try await reviewStep(.press(keys), in: picture) {
           return stopped(problem)
         }
         if let problem = try await prepare(keys) { return stopped(problem) }
+        desktop.start(before: rest, visit: .none)
         if let problem = try await perform(.press(keys), in: picture) { return stopped(problem) }
-        pressed = true
+        (isMoving, isUnproven, isVisiting, isSure) = (true, true, false, false)
         continue
+      case .open(let text):
+        let place = Place(text)
+        isMoving = true
+        if let problem = try await go(to: place, then: rest) { return stopped(problem) }
+        isElsewhere = true
+        if case .page = place { isVisiting = true } else { isVisiting = false }
+        continue
+      default: break
       }
-      let control = step.id.flatMap { outline.controls[$0] }
-      if let id = step.id, control == nil { return stopped("there is no control \(id).") }
-      let about = Self.describe(step, control, in: outline.app)
-      if let risk = Risk.step(step, on: control) {
-        let question =
-          step.text == nil ? about.question : "Type a card or ID number in \(outline.app)?"
+
+      var found: FoundControl?
+      if step.name != nil {
+        do { found = try await desktop.find(step) { [ears] in ears.quiet } } catch let failure
+          as TaskFailure
+        {
+          isMoving = false
+          return stopped(ears.quiet ? failure.message : "the user started speaking.")
+        }
+        // Moving the pointer meanwhile is fine, as long as it has stopped now.
+        if try await stepAside() { return stopped("the user used the mouse or keyboard.") }
+      } else if case .number(let id) = step.target {
+        guard let outline = picture.outline else {
+          return stopped("this window has no list of controls. Use the picture.")
+        }
+        guard let control = outline.controls[id] else {
+          return stopped("there is no control \(id).")
+        }
+        guard !isElsewhere, isSure || desktop.isInFront(outline) else {
+          return stopped("the numbers were for the window before this one.")
+        }
+        isSure = true
+        found = FoundControl(control: control, app: outline.app, window: outline.window)
+      }
+      isMoving = false
+      let app = found?.app ?? desktop.focus().app
+      let about = Self.describe(step, found?.control, in: app)
+      if let risk = Risk.step(step, on: found?.control) {
+        let question = step.text == nil ? about.question : "Type a card or ID number in \(app)?"
         guard try await allowed(risk, question) else { return stopped(Self.declined) }
       } else if model.reviewsActions, try await !ask(about.question) {
         return stopped(Self.declined)
       }
       show(about.doing)
+      let isLink = found.map { picture.outline?.page?.isLeft(by: $0.control) ?? false } == true
+      if step.changesView { desktop.start(before: rest, visit: isLink ? .likely : .none) }
       do {
-        try await desktop.operate(step, in: outline) { [ears] in ears.quiet }
+        try await desktop.operate(step, on: found) { [ears] in ears.quiet }
       } catch let failure as TaskFailure {
         return stopped(ears.quiet ? failure.message : "the user started speaking.")
       }
@@ -494,13 +608,15 @@ final class ScreenAgent {
         if case .add = step { typed += text } else { typed = text }
         // Return, or a button without a name, could now send this.
         let isLast = index == plan.count - 1 || plan[index + 1].text == nil
-        if isLast, Risk.returnSends(desktop.focus()) { draft = outline.app }
+        if isLast, Risk.returnSends(desktop.focus()) { draft = app }
       } else if step.changesView {
         typed = ""
-        pressed = true
+        (isMoving, isSure) = (true, false)
+        // A link has worked once its page is there.
+        if isLink { isVisiting = true } else { isUnproven = true }
       }
     }
-    return Outcome("Every line worked.", pressed ? .result : .known)
+    return Outcome("Every line worked.", isMoving ? .result : .known)
   }
 
   // The same step as a question, while it happens, and for the record.

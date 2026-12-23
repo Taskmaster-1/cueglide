@@ -18,7 +18,7 @@ struct ControlHands {
   func carryOut(_ step: ControlStep, on control: Outline.Control?) async throws {
     switch step {
     case .menu(let path): return try await pick(path)
-    case .key, .confirm, .say: throw TaskFailure("that needs another way.")
+    case .key, .open, .see, .read, .confirm, .say: throw TaskFailure("that needs another way.")
     case .fill, .add, .press, .set, .choose: break
     }
     guard let listed = control else { throw TaskFailure("there is no control with that number.") }
@@ -29,7 +29,7 @@ struct ControlHands {
     case .set(_, let on): try await set(control, on)
     case .choose(_, let option): try await choose(option, from: control)
     case .press: try await activate(control)
-    case .key, .menu, .confirm, .say: break
+    case .key, .menu, .open, .see, .read, .confirm, .say: break
     }
   }
 

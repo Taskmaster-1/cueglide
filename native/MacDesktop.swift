@@ -25,8 +25,19 @@ protocol ScreenDesktop: AnyObject {
   func perform(
     _ action: ScreenAction, in picture: ScreenPicture, keepGoing: @escaping () -> Bool
   ) async throws
-  // Works a control from the picture’s list and checks the result.
-  func operate(_ step: ControlStep, in outline: Outline, keepGoing: @escaping () -> Bool)
+  // Call this right before a step that can change the window, with the lines of
+  // the plan that come after it.
+  func start(before rest: ArraySlice<ControlStep>, visit: WindowWatch.Visit)
+  // Waits for a control that isn’t on the picture’s list.
+  func find(_ step: ControlStep, keepGoing: @escaping () -> Bool) async throws -> FoundControl
+  // Waits for a text that the last step brings up.
+  func see(_ text: String, keepGoing: @escaping () -> Bool) async throws
+  // Waits for the page that the last step asked for. False if it didn’t come.
+  func arrives(keepGoing: @escaping () -> Bool) async throws -> Bool
+  // Is the window with this list still the one in front?
+  func isInFront(_ outline: Outline) -> Bool
+  // Works a control and checks the result. A menu item has none.
+  func operate(_ step: ControlStep, on found: FoundControl?, keepGoing: @escaping () -> Bool)
     async throws
   // What the front window says, including the parts out of view.
   func text() -> String
@@ -66,6 +77,9 @@ final class MacDesktop: ScreenDesktop {
   private var watched: (id: CGDirectDisplayID, frame: CGRect, hidden: Set<pid_t>)?
   private var seen: CGImage?
   private var user = UserInput()
+  private lazy var watch = WindowWatch(
+    front: { [unowned self] in window().map { .init(access: $0.access, window: $0.window) } },
+    lastChange: { [screen] in screen.lastChange })
   private static var editors: [String: Bool] = [:]
 
   // MARK: Watching
@@ -178,6 +192,7 @@ final class MacDesktop: ScreenDesktop {
     var picture = ScreenPicture(
       jpeg: Data(), size: CGSize(width: image.width, height: image.height), display: watched.frame)
     picture.outline = outline(in: picture)
+    watch.start(from: picture.outline)
     picture.jpeg = try await jpeg.value
     return picture
   }
@@ -194,7 +209,8 @@ final class MacDesktop: ScreenDesktop {
 
   private func outline(in picture: ScreenPicture) -> Outline? {
     guard let (access, window, app) = window() else { return nil }
-    var (found, complete) = OutlineReader(access: access, bounds: picture.display).read(window)
+    var (found, complete, page) = OutlineReader(access: access, bounds: picture.display)
+      .read(window)
     if Self.isCodeEditor(app) {
       // One of these can be a terminal.
       found.removeAll {
@@ -204,7 +220,7 @@ final class MacDesktop: ScreenDesktop {
     }
     let title = access.attribute(window, kAXTitleAttribute) as? String ?? ""
     return Outline(
-      app: access.name, title: title, window: window, found: found, complete: complete
+      app: access.name, title: title, window: window, page: page, found: found, complete: complete
     ) { picture.pixel($0) }
   }
 
@@ -214,7 +230,12 @@ final class MacDesktop: ScreenDesktop {
   }
 
   func settle(_ pace: ScreenPace, since: TimeInterval) async throws {
+    let pace = watch.hasPage ? pace.onPage : pace
     try await screen.settle(pace, since: since)
+    while pace.loads, watch.isLoading(since: since) {
+      try await Task.sleep(for: .milliseconds(40))
+      try await screen.settle(pace, since: since)
+    }
   }
 
   private var latest: CGImage? { (try? screen.latest()).flatMap { try? Pixels.image($0) } }
@@ -483,14 +504,36 @@ final class MacDesktop: ScreenDesktop {
     }
   }
 
-  func operate(_ step: ControlStep, in outline: Outline, keepGoing: @escaping () -> Bool)
+  func start(before rest: ArraySlice<ControlStep>, visit: WindowWatch.Visit) {
+    watch.start(before: rest, visit: visit)
+  }
+
+  func find(_ step: ControlStep, keepGoing: @escaping () -> Bool) async throws -> FoundControl {
+    try await watch.find(step) { keepGoing() && activity != .input }
+  }
+
+  func see(_ text: String, keepGoing: @escaping () -> Bool) async throws {
+    try await watch.see(text) { keepGoing() && activity != .input }
+  }
+
+  func arrives(keepGoing: @escaping () -> Bool) async throws -> Bool {
+    try await watch.arrives { keepGoing() && activity != .input }
+  }
+
+  func isInFront(_ outline: Outline) -> Bool { watch.isInFront(outline) }
+
+  func operate(_ step: ControlStep, on found: FoundControl?, keepGoing: @escaping () -> Bool)
     async throws
   {
     guard let app = front(), !hiddenApps().contains(app.processIdentifier) else {
       throw TaskFailure("that app is private.")
     }
+    let access = try MacAccess(app)
+    guard let window = found?.window ?? OutlineReader.front(access) else {
+      throw TaskFailure("there is no window to work in.")
+    }
     let hands = ControlHands(
-      access: try MacAccess(app), window: outline.window,
+      access: access, window: window,
       keepGoing: { keepGoing() && self.activity == .none },
       press: { keys in
         guard let chord = Chord(keys, layout: self.layout) else {
@@ -503,11 +546,20 @@ final class MacDesktop: ScreenDesktop {
         try await self.hands.click(.left, at: point)
         return true
       })
-    try await hands.carryOut(step, on: step.id.flatMap { outline.controls[$0] })
+    try await hands.carryOut(step, on: found?.control)
   }
 
   func openApp(_ name: String) async throws {
     guard (1...100).contains(name.count) else { throw TaskFailure("No app has that name.") }
+    // “Wi-Fi settings” is a page of System Settings.
+    if case .settings(let pane, let label)? = Instant.read("open \(name)", in: .init()) {
+      guard let url = URL(string: "x-apple.systempreferences:\(pane)"), NSWorkspace.shared.open(url)
+      else { throw TaskFailure("Couldn’t open \(label) settings.") }
+      try await observe("System Settings didn’t open.", timeout: 3) {
+        front()?.bundleIdentifier == "com.apple.systempreferences" ? () : nil
+      }
+      return
+    }
     _ = try await Applications.command(Request(intent: .open, value: name)) { _ in }
   }
 

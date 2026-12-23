@@ -72,7 +72,33 @@ private final class PretendDesktop: ScreenDesktop {
   var outline: Outline?
   var words = ""
   func text() -> String { words }
-  func operate(_ step: ControlStep, in outline: Outline, keepGoing: @escaping () -> Bool)
+  // What only turns up during a plan: controls, texts and the page it asked for.
+  var later: [Outline.Control] = []
+  var shown: Set<String> = []
+  var hasPage = true
+  var isSameWindow = true
+  func start(before rest: ArraySlice<ControlStep>, visit: WindowWatch.Visit) {
+    if visit == .likely { log.append("link") }
+  }
+  func find(_ step: ControlStep, keepGoing: @escaping () -> Bool) async throws -> FoundControl {
+    waiting()
+    guard let control = later.first(where: { $0.label == step.name }) else {
+      throw TaskFailure("there is no “\(step.name ?? "")”.")
+    }
+    return FoundControl(control: control, app: "Sample", window: control.element)
+  }
+  var waiting: () -> Void = {}
+  func see(_ text: String, keepGoing: @escaping () -> Bool) async throws {
+    waiting()
+    guard keepGoing() else { throw TaskFailure("the user took over.") }
+    guard shown.contains(text) else { throw TaskFailure("“\(text)” didn’t show up.") }
+  }
+  func arrives(keepGoing: @escaping () -> Bool) async throws -> Bool {
+    log.append("arrived")
+    return hasPage
+  }
+  func isInFront(_ outline: Outline) -> Bool { isSameWindow }
+  func operate(_ step: ControlStep, on found: FoundControl?, keepGoing: @escaping () -> Bool)
     async throws
   {
     if let problem = refuse(step) { throw TaskFailure(problem) }
@@ -1327,6 +1353,8 @@ enum ScreenTests {
       ])
     expect(careful.desktop.log == ["fill(1, \"Hi\")", "press(6)"])
 
+    try await plans(form, plan)
+
     let page = form()
     page.desktop.words = "All of the page"
     page.plan({ tool("read", [:]) }, { words("It’s short.") })
@@ -1337,6 +1365,128 @@ enum ScreenTests {
     _ = try await blank.run()
     expect(blank.model.told(1).contains("doesn’t share its text"))
     expect(blank.model.told(2).contains("no list of controls"))
+  }
+
+  // A whole job in one reply: other pages, controls that turn up later, and a
+  // check of the result.
+  private static func plans(_ form: () -> Stage, _ plan: @escaping (String) -> ScreenReply)
+    async throws
+  {
+    func control(_ kind: Outline.Kind, _ label: String) -> Outline.Control {
+      Outline.Control(
+        element: AXUIElementCreateApplication(10092), role: "", kind: kind, label: label)
+    }
+    let mail = form()
+    mail.desktop.later = [control(.field, "Subject"), control(.button, "Send")]
+    mail.desktop.shown = ["Message sent"]
+    mail.answers = ["confirm"]
+    let lines = """
+      open mail.example.com/new
+      fill "Subject" Lunch
+      confirm Send “Lunch” to Sam
+      press "Send"
+      see "Message sent"
+      say Sent.
+      """
+    mail.plan({ plan(lines) })
+    expect(try await mail.run() == "Sent." && mail.desktop.pictures == 1)
+    expect(
+      mail.desktop.log == [
+        "open https://mail.example.com/new", "fill(“Subject”, \"Lunch\")", "press(“Send”)",
+      ], "\(mail.desktop.log)")
+    // A question about a page waits until the user can see it.
+    let early = form()
+    early.answers = ["reply\tno"]
+    early.plan({ plan("open mail.example.com/new\nconfirm Send it") }, { words("Ok.") })
+    _ = try await early.run()
+    expect(early.desktop.log == ["open https://mail.example.com/new", "arrived"])
+    // Moving the pointer while it waits stops nothing. Clicking does.
+    for acted in [false, true] {
+      let busy = form()
+      busy.desktop.later = [control(.button, "Copy link")]
+      busy.desktop.acted = acted
+      busy.desktop.waiting = { busy.desktop.activity = .pointer }
+      busy.plan({ plan("press 6\npress \"Copy link\"") }, { words("Ok.") })
+      _ = try await busy.run()
+      let told = busy.model.told(1).contains("the user used the mouse or keyboard")
+      expect(told == acted && busy.desktop.log.count == (acted ? 2 : 3), "\(busy.desktop.log)")
+    }
+    expect(mail.reviews == ["Send “Lunch” to Sam?"] && mail.model.finished == 1)
+    expect(mail.events.contains("step Opening mail.example.com"))
+    expect(mail.events.contains("step Waiting for “Message sent”"))
+
+    // The name the model gives doesn’t matter for the question. The button’s own does.
+    let sly = form()
+    sly.desktop.later = [control(.button, "Delete")]
+    sly.answers = ["reply\tno"]
+    sly.plan({ plan("press 6\npress \"Delete\"") }, { words("Ok.") })
+    _ = try await sly.run()
+    expect(sly.reviews == ["Click “Delete” in Sample?"] && sly.desktop.log == ["press(6)"])
+
+    // It stops where something doesn’t turn up, with a new picture.
+    let lost = form()
+    lost.plan(
+      { plan("press 6\npress \"Copy link\"") }, { plan("press 6\nsee \"Saved\"\nsay Done.") },
+      { words("Ok.") })
+    _ = try await lost.run()
+    expect(lost.model.told(1).contains("Stopped at line 2 of 2: there is no “Copy link”."))
+    expect(lost.model.told(2).contains("“Saved” didn’t show up.") && lost.desktop.pictures == 3)
+
+    // An address is done once its page is there. Any other step needs a look.
+    let news = form()
+    news.plan({ plan("open https://news.example.com\nsay Here you go.") })
+    expect(try await news.run() == "Here you go." && news.desktop.pictures == 1)
+    let down = form()
+    down.desktop.hasPage = false
+    down.plan({ plan("open https://news.example.com\nsay Here you go.") }, { words("It’s down.") })
+    expect(try await down.run() == "It’s down.")
+    let both = form()
+    both.plan(
+      { plan("press 6\nopen https://news.example.com\nsay Here.") }, { words("Checked.") })
+    expect(try await both.run() == "Checked.")
+    let app = form()
+    app.plan({ plan("open Notes\nsay It’s open.") })
+    expect(try await app.run() == "It’s open." && app.desktop.log == ["open Notes"])
+    let none = form()
+    none.plan({ plan("open Missing\nsay Done.") }, { words("No such app.") })
+    expect(try await none.run() == "No such app.")
+    expect(none.model.told(1).contains("Stopped at line 1 of 2: No exact app match."))
+    // An address that carries something private still asks.
+    let card = form()
+    card.answers = ["reply\tno"]
+    card.plan({ plan("open https://a.example/?n=4242424242424242") }, { words("Ok.") })
+    _ = try await card.run()
+    expect(card.reviews.count == 1 && card.desktop.log.isEmpty)
+
+    // Numbers are for the window in the picture, and nothing else.
+    let away = form()
+    away.plan({ plan("open Notes\nfill 1 Hi") }, { plan("press 6\nfill 1 Hi") }, { words("Ok.") })
+    away.desktop.isSameWindow = false
+    _ = try await away.run()
+    for turn in [1, 2] {
+      expect(away.model.told(turn).contains("the numbers were for the window before this one."))
+    }
+    expect(away.desktop.log == ["open Notes", "press(6)"], "\(away.desktop.log)")
+    let same = form()
+    same.plan({ plan("press 6\nfill 1 Hi\nfill 2 Lima") }, { words("Ok.") })
+    _ = try await same.run()
+    expect(same.desktop.log.count == 3)
+
+    // The text of the page it went to comes back in the same reply.
+    let read = form()
+    read.desktop.words = "Top stories"
+    read.plan({ plan("open https://news.example.com\nread") }, { words("Three stories.") })
+    expect(try await read.run() == "Three stories.")
+    expect(read.model.told(1).contains("<text>\nTop stories\n</text>"))
+    expect(read.model.told(1).contains("<controls") && read.desktop.pictures == 2)
+
+    // Words said while it waits stop it there.
+    let spoken = form()
+    spoken.desktop.waiting = { spoken.inbox.push("say\tactually wait") }
+    spoken.plan({ plan("press 6\nsee \"Saved\"") }, { words("Waiting.") })
+    expect(try await spoken.run() == "Waiting.")
+    let heard = spoken.model.told(1)
+    expect(heard.contains("Stopped at line 2 of 2: the user started speaking."), heard)
   }
 
   private static func questions() {

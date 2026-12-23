@@ -153,11 +153,28 @@ final class FocusedWindow {
     return access.attribute(item, kAXPlaceholderValueAttribute) as? String ?? ""
   }
 
+  // Many pages add the shortcut to a name: “Send (⌘Enter)”, “Play (k)” or “Mute
+  // keyboard shortcut m”.
+  private static let shortcut = try? NSRegularExpression(
+    pattern: #"\s*(?:\((?:[^()]*[⌘⌥⌃⇧][^()]*|[a-z]|esc|enter|space|"#
+      + #"(?:ctrl|cmd|alt|option|shift)\s*\+[^()]*)\)|,?\s*keyboard shortcut .*)$"#,
+    options: .caseInsensitive)
+
+  private static func withoutShortcut(_ label: String) -> String {
+    guard label.contains("(") || label.localizedCaseInsensitiveContains("shortcut") else {
+      return label
+    }
+    let label = Outline.clean(label, 400)
+    let whole = NSRange(label.startIndex..., in: label)
+    return shortcut?.stringByReplacingMatches(in: label, range: whole, withTemplate: "") ?? label
+  }
+
   // Small differences in how a page writes a name: “Sign-in”, “Reviews (1,234)”
   // or “Inbox, 3 unread”.
   static func resembles(_ name: String, _ label: String) -> Bool {
-    if matches(name, label) { return true }
-    let (name, label) = (Risk.words(name), Risk.words(label))
+    let bare = withoutShortcut(label)
+    if matches(name, bare) { return true }
+    let (name, label) = (Risk.words(name), Risk.words(bare))
     let countable: Set = [
       "unread", "new", "item", "items", "result", "results", "message", "messages", "selected",
       "notification", "notifications", "total",

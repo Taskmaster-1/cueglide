@@ -696,7 +696,7 @@ extension Instant {
     "blog", "shop", "store", "cloud", "site", "online", "page", "link", "design",
   ]
 
-  private static func domain(_ text: String) -> (URL, String)? {
+  static func domain(_ text: String) -> (URL, String)? {
     if let port = parts(text, #"local ?host(?: port|:)? ?(\d{2,5})"#)?.first {
       return URL(string: "http://localhost:\(port)").map { ($0, "localhost:\(port)") }
     }

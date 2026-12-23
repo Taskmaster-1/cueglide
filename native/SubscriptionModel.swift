@@ -95,10 +95,10 @@ final class SubscriptionModel: ScreenModel {
       Work only through Cueglide, without files or shell commands. The one other tool you may use
       is a web search. Every reply is a list of steps. A step has an action, and text, x, y and
       dy. Use zero for unused numbers and an empty string for unused text.
-      - controls: work the numbered controls. In text, write one line for each:
+      - controls: carry out a plan. In text, write one of these on each line:
       \(ControlStep.help)
-      - open_url: text is a full https address. open_app: text is the app's name.
-      - read: get all the text of the front window.
+      - open_url: text is a full https address. open_app: text is the app's name. read: get all the
+      text of the front window. In a plan, use its open and read lines instead.
       - confirm: text is the exact step and its effect. Put it right before that one step.
       - click, double_click, move: at x,y in the picture.
       - fill: click an empty field at x,y and type text in it. type: type text at the cursor.

@@ -196,6 +196,7 @@ struct Voice {
           try await InstantTests.run()
           try await OutlineTests.run()
           try await PageTests.run()
+          try await WatchTests.run()
           try await ScreenTests.run()
         } catch {
           fatalError("Computer task checks failed: \(error)")

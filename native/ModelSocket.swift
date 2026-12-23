@@ -215,7 +215,7 @@ final class ModelSocket: ScreenModel {
       "The exact step and its effect, such as: Send “On my way” to Sam in Messages"),
     function(
       "controls",
-      "Work the numbered controls of the front window. One step per line:\n"
+      "Carry out a plan. Write one of these on each line:\n"
         + ControlStep.help, "steps", "The lines, in order"),
     [
       "type": "function", "name": "read", "strict": true,

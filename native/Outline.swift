@@ -41,10 +41,38 @@ struct Outline {
     var state = ""
     // The question that an option answers.
     var group = ""
+    // Where a link goes.
+    var address = ""
+  }
+
+  // The web page in a window. Its address is only compared, never passed on.
+  struct Page: Equatable {
+    let element: AXUIElement
+    var address = ""
+    var isLoaded = true
+
+    // Browsers draw parts of their own window with pages, such as a side panel.
+    var isInternal: Bool {
+      let scheme = address.prefix { $0 != ":" }
+      return ["chrome", "brave", "edge", "vivaldi", "arc", "devtools", "chrome-extension"]
+        .contains(scheme)
+    }
+
+    func isSame(as other: Page?) -> Bool {
+      element == other?.element && address == other?.address
+    }
+
+    // To another page, not to a place on this one.
+    func isLeft(by link: Control) -> Bool {
+      func place(_ address: String) -> Substring { address.prefix { $0 != "#" } }
+      return link.kind == .link && link.address.hasPrefix("http")
+        && place(link.address) != place(address)
+    }
   }
 
   let app: String
   let window: AXUIElement
+  let page: Page?
   private(set) var controls: [Int: Control] = [:]
   private(set) var text = ""
 
@@ -66,11 +94,12 @@ struct Outline {
 
   // `pixel` turns a place on the display into one in the picture.
   init(
-    app: String, title: String = "", window: AXUIElement, found: [Control], complete: Bool = true,
-    pixel: (CGPoint) -> CGPoint?
+    app: String, title: String = "", window: AXUIElement, page: Page? = nil, found: [Control],
+    complete: Bool = true, pixel: (CGPoint) -> CGPoint?
   ) {
     self.app = app
     self.window = window
+    self.page = page
     let shown = found.filter(\.isVisible)
     let away = found.filter { !$0.isVisible }
     // What is in view comes first, then the rest of the form.
@@ -102,6 +131,7 @@ struct Outline {
       controls[index + 1] = control
     }
     if listed.count < found.count || !complete { lines.append("There are more controls.") }
+    if page?.isLoaded == false { lines.append("The page is still loading.") }
     guard !lines.isEmpty else { return }
     text =
       "<controls app=\"\(Self.clean(app))\" window=\"\(Self.clean(title))\">\n"
@@ -120,7 +150,7 @@ struct OutlineReader {
   private static let about = [
     kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
     kAXEnabledAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXTitleUIElementAttribute,
-    kAXPlaceholderValueAttribute, kAXHelpAttribute, "AXProtectedContent",
+    kAXPlaceholderValueAttribute, kAXHelpAttribute, "AXProtectedContent", "AXURL",
   ]
 
   // Everything but the contents, which are read only once a field is known to be public.
@@ -148,6 +178,7 @@ struct OutlineReader {
       subrole == kAXSecureTextFieldSubrole || about["AXProtectedContent"] as? Bool == true
     control.isEnabled = about[kAXEnabledAttribute] as? Bool != false
     control.onWeb = onWeb
+    if kind == .link { control.address = (about["AXURL"] as? URL)?.absoluteString ?? "" }
     var origin = CGPoint.zero
     var size = CGSize.zero
     if access.read(about[kAXPositionAttribute], .cgPoint, into: &origin),
@@ -231,14 +262,47 @@ struct OutlineReader {
     return window
   }
 
-  // In the order the app gives, which is the order for reading.
-  func read(_ window: AXUIElement) -> (found: [Outline.Control], complete: Bool) {
+  // What a page says about itself. Firefox doesn’t say whether it has loaded.
+  private func page(_ item: AXUIElement) -> Outline.Page {
+    let about = access.attributes(item, ["AXURL", "AXLoaded"]) ?? [:]
+    return Outline.Page(
+      element: item, address: (about["AXURL"] as? URL)?.absoluteString ?? "",
+      isLoaded: about["AXLoaded"] as? Bool != false)
+  }
+
+  // Nothing while one page makes way for the next.
+  func page(in window: AXUIElement) -> Outline.Page? {
+    var queue = [window]
+    var next = 0
+    var other: Outline.Page?
+    while next < min(queue.count, 400) {
+      let item = queue[next]
+      next += 1
+      guard let (role, children) = access.branch(item, menu: false) else { continue }
+      if role == "AXWebArea", !children.isEmpty {
+        let page = page(item)
+        guard page.isInternal else { return page }
+        other = other ?? page
+        continue
+      }
+      queue += children
+    }
+    return other
+  }
+
+  // In the order the app gives, which is the order for reading. With a name,
+  // only what could go by that name, and without what it holds.
+  func read(_ window: AXUIElement, named name: String? = nil) -> (
+    found: [Outline.Control], complete: Bool, page: Outline.Page?
+  ) {
     let deadline = ProcessInfo.processInfo.systemUptime + budget
     var isLate: Bool { ProcessInfo.processInfo.systemUptime > deadline }
     var found: [Outline.Control] = []
     var seen: Set<AXUIElement> = []
     var isComplete = true
+    var page: Outline.Page?
     var room = 400
+    let word = name.flatMap { Risk.words($0).max { $0.count < $1.count } } ?? ""
 
     func add(_ item: AXUIElement, in clip: CGRect, onWeb: Bool) {
       guard seen.insert(item).inserted, var control = control(item, onWeb: onWeb) else { return }
@@ -248,6 +312,10 @@ struct OutlineReader {
         !control.frame.isNull
         && clip.contains(CGPoint(x: control.frame.midX, y: control.frame.midY))
       if !control.isVisible, isUnnamed { return }
+      if name != nil {
+        found.append(control)
+        return
+      }
       control.state = state(control)
       if control.kind == .option { control.group = group(of: control) }
       found.append(control)
@@ -257,7 +325,7 @@ struct OutlineReader {
       (window, access.frame(window)?.intersection(bounds) ?? bounds, false)
     ]
     while let (item, clip, onWeb) = stack.popLast() {
-      guard !isLate, room > 0 else { return (found, false) }
+      guard !isLate, room > 0 else { return (found, false, page) }
       guard let (role, children) = access.branch(item, menu: false) else { continue }
       var clip = clip
       if Outline.Kind(role: role, subrole: "") != nil {
@@ -272,16 +340,20 @@ struct OutlineReader {
       // Browsers can list the controls of a page in one go. What is in view comes
       // first, and then the fields, so a long page can’t crowd them out.
       if role == "AXWebArea" {
+        if page?.isInternal != false, !children.isEmpty {
+          let new = self.page(item)
+          if page == nil || !new.isInternal { page = new }
+        }
         var isEmpty = true
         for (kind, inView) in [
           (PageQuery.Kind.controls, true), (.fields, false), (.controls, false),
         ] {
-          let query = PageQuery(kind: kind, isVisible: inView)
+          let query = PageQuery(kind: kind, text: word, isVisible: inView)
           let hits = access.search(item, for: query) ?? []
           isEmpty = isEmpty && hits.isEmpty
           isComplete = isComplete && hits.count < query.limit
           for hit in hits {
-            guard !isLate else { return (found, false) }
+            guard !isLate else { return (found, false, page) }
             add(hit, in: inView ? clip : .null, onWeb: true)
           }
         }
@@ -289,7 +361,7 @@ struct OutlineReader {
       }
       stack += children.reversed().map { ($0, clip, onWeb || role == "AXWebArea") }
     }
-    return (found, isComplete)
+    return (found, isComplete, page)
   }
 }
 
@@ -348,16 +420,40 @@ extension OutlineReader {
   }
 }
 
-// One line of a plan for the listed controls.
+// One line of a plan.
 enum ControlStep: Equatable {
-  case fill(Int, String)
+  // A control by its number on the list, or by its name if it isn’t there yet.
+  enum Target: Equatable, CustomDebugStringConvertible, ExpressibleByIntegerLiteral,
+    ExpressibleByStringLiteral
+  {
+    case number(Int)
+    case name(String)
+
+    init(integerLiteral id: Int) { self = .number(id) }
+    init(stringLiteral name: String) { self = .name(name) }
+
+    var debugDescription: String {
+      switch self {
+      case .number(let id): "\(id)"
+      case .name(let name): "“\(name)”"
+      }
+    }
+  }
+
+  case fill(Target, String)
   // Types at the cursor and keeps what the field already holds.
-  case add(Int, String)
-  case press(Int)
-  case set(Int, Bool)
-  case choose(Int, String)
+  case add(Target, String)
+  case press(Target)
+  case set(Target, Bool)
+  case choose(Target, String)
   case key([String])
   case menu([String])
+  // A web address, or the name of an app.
+  case open(String)
+  // Goes on once the window shows this text.
+  case see(String)
+  // Hands the text of the window to the model.
+  case read
   // Asks the user about the step after it.
   case confirm(String)
   // The answer to give when every step before it is known to have worked.
@@ -369,10 +465,17 @@ enum ControlStep: Equatable {
     check 7 or uncheck 7 - set a checkbox, or check an option.
     choose 9 India - pick from choice 9.
     press 12 - click button, link, tab or menu item 12.
+    press "Copy link" or fill "Subject" Lunch - use its name in quotes for a control that isn’t on \
+    the list yet because an earlier line brings it up. Cueglide waits for it.
     key ENTER or key CMD+S - press keys.
     menu File > Export as PDF - pick from the app’s menu bar.
+    open https://www.bbc.com/news, open Notes or open Wi-Fi settings - go to a page or an app. Use \
+    names after it.
+    see "Message sent" - wait until the window shows this text, which wasn’t there before.
     confirm Send “On my way” to Sam - ask the user, right before the step that does it.
-    say All 12 entries are in. - end with this answer if every line before it worked.
+    say All 12 entries are in. - end with this answer if every line before it worked. After a \
+    press, key or menu line it needs a see line, or you get a picture first.
+    read - end with all the text of the window, for you.
     """
 
   static let most = 80
@@ -387,38 +490,59 @@ enum ControlStep: Equatable {
       guard let step = step(line) else {
         throw TaskFailure("“\(Outline.clean(line))” isn’t a step. The steps are:\n\(help)")
       }
-      if case .say = step, index < lines.count - 1 {
-        throw TaskFailure("Nothing can follow a line that starts with say.")
+      if index < lines.count - 1 {
+        if case .say = step { throw TaskFailure("Nothing can follow a line that starts with say.") }
+        if step == .read { throw TaskFailure("Nothing can follow a read line.") }
       }
       return step
     }
   }
 
+  // A name in quotes and what follows it. The name can hold quotes itself.
+  private static func quoted(_ text: String) -> (name: String, rest: String)? {
+    guard let first = text.first, "\"“".contains(first) else { return nil }
+    let body = text.dropFirst()
+    func end(_ marks: String) -> String.Index? {
+      body.indices.first { at in
+        let next = body.index(after: at)
+        return marks.contains(body[at]) && (next == body.endIndex || body[next] == " ")
+      }
+    }
+    guard let end = (first == "“" ? end("”") : nil) ?? end("\"”") else { return nil }
+    let name = body[..<end].trimmingCharacters(in: .whitespaces)
+    guard (1...200).contains(name.count) else { return nil }
+    return (name, String(body[body.index(after: end)...].dropFirst()))
+  }
+
   private static func step(_ line: String) -> ControlStep? {
     let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
-    guard parts.count == 2 else { return nil }
+    let verb = parts[0].lowercased()
+    guard parts.count == 2 else { return verb == "read" ? .read : nil }
     let rest = parts[1].trimmingCharacters(in: .whitespaces)
-    func target() -> (Int, String)? {
+    func target() -> (Target, String)? {
+      if let (name, text) = quoted(rest) { return (.name(name), text) }
       let digits = rest.prefix { $0.isASCII && $0.isNumber }
       guard let id = Int(digits) else { return nil }
       let text = rest.dropFirst(digits.count)
       guard text.isEmpty || text.first == " " else { return nil }
-      return (id, String(text.dropFirst()))
+      return (.number(id), String(text.dropFirst()))
     }
     func literal(_ text: String) -> String { text.replacingOccurrences(of: "\\n", with: "\n") }
-    switch parts[0].lowercased() {
+    switch verb {
     case "fill", "add":
-      guard let (id, text) = target(), text.count <= 6000 else { return nil }
-      let isFill = parts[0].lowercased() == "fill"
-      guard isFill || !text.isEmpty else { return nil }
-      return isFill ? .fill(id, literal(text)) : .add(id, literal(text))
-    case "press", "check", "uncheck":
-      guard let (id, text) = target(), text.isEmpty else { return nil }
-      return parts[0].lowercased() == "press"
-        ? .press(id) : .set(id, parts[0].lowercased() == "check")
+      guard let (control, text) = target(), text.count <= 6000 else { return nil }
+      guard verb == "fill" || !text.isEmpty else { return nil }
+      return verb == "fill" ? .fill(control, literal(text)) : .add(control, literal(text))
+    case "press", "click", "check", "uncheck":
+      // Without quotes, the rest of the line is the name.
+      let isName = rest.first.map { !$0.isNumber && !"\"“".contains($0) } == true
+      guard let (control, text) = isName ? (.name(rest), "") : target(), text.isEmpty else {
+        return nil
+      }
+      return ["press", "click"].contains(verb) ? .press(control) : .set(control, verb == "check")
     case "choose":
-      guard let (id, text) = target(), !text.isEmpty, text.count <= 200 else { return nil }
-      return .choose(id, text)
+      guard let (control, text) = target(), !text.isEmpty, text.count <= 200 else { return nil }
+      return .choose(control, text)
     case "key":
       let keys = rest.split(separator: "+").map(String.init)
       return (1...5).contains(keys.count) && keys.allSatisfy { $0.count <= 16 } ? .key(keys) : nil
@@ -427,17 +551,46 @@ enum ControlStep: Equatable {
         $0.trimmingCharacters(in: .whitespaces)
       }
       return (2...5).contains(path.count) && path.allSatisfy { !$0.isEmpty } ? .menu(path) : nil
+    case "open": return rest.count <= 2000 ? .open(rest) : nil
+    case "see":
+      let text = quoted(rest).flatMap { $0.rest.isEmpty ? $0.name : nil } ?? rest
+      return text.count <= 200 ? .see(text) : nil
     case "confirm": return rest.isEmpty ? nil : .confirm(String(rest.prefix(600)))
     case "say": return .say(literal(rest))
     default: return nil
     }
   }
 
-  var id: Int? {
+  var target: Target? {
     switch self {
-    case .fill(let id, _), .add(let id, _), .press(let id), .set(let id, _), .choose(let id, _):
-      return id
-    case .key, .menu, .confirm, .say: return nil
+    case .fill(let control, _), .add(let control, _), .press(let control), .set(let control, _),
+      .choose(let control, _):
+      return control
+    case .key, .menu, .open, .see, .read, .confirm, .say: return nil
+    }
+  }
+
+  // The name of a control that has to turn up first.
+  var name: String? {
+    if case .name(let name) = target { return name }
+    return nil
+  }
+
+  // What kind of control this step is for.
+  func suits(_ kind: Outline.Kind) -> Bool {
+    switch self {
+    case .fill, .add: return kind == .field
+    case .set: return [.checkbox, .option, .tab].contains(kind)
+    case .choose: return kind == .choice
+    default: return true
+    }
+  }
+
+  // Works something that holds a value, and only that.
+  var isForField: Bool {
+    switch self {
+    case .fill, .add, .choose: return true
+    default: return false
     }
   }
 
@@ -448,10 +601,18 @@ enum ControlStep: Equatable {
     }
   }
 
+  // These don’t need the window to stop moving first.
+  var waitsItself: Bool {
+    switch self {
+    case .open, .see: return true
+    default: return name != nil
+    }
+  }
+
   // Filling in and picking change a value. These can change the whole window.
   var changesView: Bool {
     switch self {
-    case .press, .key, .menu: return true
+    case .press, .key, .menu, .open: return true
     default: return false
     }
   }

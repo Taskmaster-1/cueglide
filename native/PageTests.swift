@@ -112,7 +112,7 @@ enum PageTests {
     let app = page()
     let reader = OutlineReader(access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
     let window = OutlineReader.front(app)!
-    let (found, isComplete) = reader.read(window)
+    let (found, isComplete, _) = reader.read(window)
     let list = Outline(app: "Sample", window: window, found: found, complete: isComplete) { $0 }
     let lines = list.text.components(separatedBy: "\n")
     expect(

@@ -163,7 +163,7 @@ enum Risk: CaseIterable {
     case .press, .set(_, true): return control.flatMap { name($0.label) }
     case .choose(_, let option): return name(option)
     case .menu(let path): return path.last.flatMap(name)
-    case .set, .key, .confirm, .say: return nil
+    case .set, .key, .open, .see, .read, .confirm, .say: return nil
     }
   }
 
