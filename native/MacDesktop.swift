@@ -271,6 +271,7 @@ final class MacDesktop: ScreenDesktop {
     seen = nil
     AXUIElementSetMessagingTimeout(system, 0)
     await screen.stop()
+    BrowserTabs.askForNextTime()
   }
 
   // MARK: The user

@@ -231,11 +231,21 @@ enum BrowserTabs {
 
   // macOS asks the user once whether Cueglide may do this in a browser.
   enum Consent {
-    // Do without, ask for the next time, or wait for the answer.
+    // Do without, ask once the task is over, or wait for the answer.
     case skip, later, now
   }
 
+  @MainActor private static var unasked: [String: pid_t] = [:]
   @MainActor private static var asked: Set<String> = []
+
+  // In the middle of a task, the question would cover the page.
+  @MainActor
+  static func askForNextTime() {
+    for app in unasked where asked.insert(app.key).inserted {
+      Thread.detachNewThread { Remote((app.key, app.value), front: nil, patience: 0).ask() }
+    }
+    unasked = [:]
+  }
 
   // Nil means that no window fits, so the page has to open the usual way.
   @MainActor
@@ -255,7 +265,7 @@ enum BrowserTabs {
     }
     guard !apps.isEmpty else { return nil }
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    let (match, unasked) = await Task.detached(priority: .userInitiated) {
+    let (match, missing) = await Task.detached(priority: .userInitiated) {
       let remotes = apps.map { Remote($0, front: front, patience: consent == .now ? 3 : 0.5) }
       if consent == .now { for remote in remotes { remote.ask() } }
       let match = open(
@@ -263,9 +273,7 @@ enum BrowserTabs {
       return (match, remotes.filter(\.isUnasked).map(\.id))
     }.value
     if consent == .later {
-      for app in apps where unasked.contains(app.id) && asked.insert(app.id).inserted {
-        Thread.detachNewThread { Remote(app, front: nil, patience: 0).ask() }
-      }
+      for app in apps where missing.contains(app.id) { unasked[app.id] = app.pid }
     }
     guard let match, let pid = apps.first(where: { $0.id == match.id })?.pid,
       let app = NSRunningApplication(processIdentifier: pid)
