@@ -242,40 +242,53 @@ enum Reading {
   static func isQuestion(_ request: String) -> Bool {
     request.hasSuffix("?") || Risk.words(request).first.map(questions.contains) == true
   }
+}
 
-  // What the model hasn't been told yet about the text of a window: all of it
-  // at first, and then the lines that are new or gone.
-  static func news(in text: String, since old: String, limit: Int) -> [String] {
-    func block(_ about: String, _ text: String, limit: Int) -> String {
-      let isLong = text.count > limit
-      let text = isLong ? text.prefix(limit) + "\n(The rest is cut off. Use read for it.)" : text
-      return "<text\(about)>\n\(text)\n</text>"
-    }
-    func lines(_ text: String) -> [Substring] { text.split(whereSeparator: \.isNewline) }
-    let (before, now) = (lines(old), lines(text))
+// What the model has been told about the text of the window in front.
+struct KnownText {
+  // Of a long page, only the start comes by itself.
+  static let most = 4000
+
+  private var text = ""
+  private var isCut = false
+
+  mutating func tell(_ text: String) { (self.text, isCut) = (text, false) }
+  mutating func forget() { tell("") }
+
+  // The whole page at first, and then the lines that are new or gone.
+  mutating func news(in text: String, isAll: Bool) -> [String] {
+    if isAll, isCut { forget() }
+    defer { self.text = text }
+    guard text != self.text else { return ["<text>\n(The same as before.)\n</text>"] }
+
+    let before = self.text.split(whereSeparator: \.isNewline)
+    let now = text.split(whereSeparator: \.isNewline)
     var left: [Substring: Int] = [:]
     for line in before { left[line, default: 0] += 1 }
-    let new = now.filter { line in
-      guard let count = left[line], count > 0 else { return true }
-      left[line] = count - 1
-      return false
-    }
-    let gone = before.filter { line in
+    func take(_ line: Substring) -> Bool {
       guard let count = left[line], count > 0 else { return false }
       left[line] = count - 1
       return true
     }
+    let new = now.filter { !take($0) }
+    let gone = before.filter(take)
+
+    func tell(_ about: String, _ lines: [Substring]) -> String {
+      let text = lines.joined(separator: "\n")
+      let isLong = !isAll && text.count > Self.most
+      if isLong { isCut = true }
+      return "<text\(about)>\n"
+        + (isLong ? text.prefix(Self.most) + "\n(The rest is cut off. Use read for it.)" : text)
+        + "\n</text>"
+    }
     // Another page, or the same lines in another order.
-    guard new.count < now.count, !new.isEmpty || !gone.isEmpty else {
-      return [block("", text, limit: limit)]
+    if new.count * 2 > now.count || gone.count * 2 > before.count || new.isEmpty && gone.isEmpty {
+      isCut = false
+      return [tell("", now)]
     }
-    var news: [String] = []
-    if !new.isEmpty {
-      news.append(block(" that is new", new.joined(separator: "\n"), limit: limit))
-    }
-    // After a move to another page with the same menu, most of it is gone.
-    if !gone.isEmpty, gone.count * 2 <= before.count {
-      news.append(block(" that is gone", gone.joined(separator: "\n"), limit: 400))
+    var news = new.isEmpty ? [] : [tell(" that is new", new)]
+    if !gone.isEmpty {
+      news.append("<text that is gone>\n\(gone.joined(separator: "\n").prefix(400))\n</text>")
     }
     return news
   }

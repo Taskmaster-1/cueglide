@@ -32,8 +32,7 @@ final class ScreenAgent {
   private var early: (plan: PlanFeed, run: Task<Outcome, Error>)?
   // The model is writing.
   private var isWaiting = false
-  // The text of a window that the model has already.
-  private var attached = ""
+  private var known = KnownText()
   // The last request was a question about the world, so “and tomorrow?” is too.
   private var lookedUp = false
   // Results and words the model has not been given yet.
@@ -165,11 +164,8 @@ final class ScreenAgent {
     let isAboutText = request.map(Reading.isAboutText) == true
     guard isAboutText || picture.outline?.page != nil else { return [] }
     let text = desktop.text()
-    guard !text.isEmpty else { return [] }
-    defer { attached = text }
-    guard text != attached else { return ["<text>\n(The same as before.)\n</text>"] }
     let isAll = isAboutText || request.map(Reading.isQuestion) == true
-    return Reading.news(in: text, since: attached, limit: isAll ? .max : 4000)
+    return text.isEmpty ? [] : known.news(in: text, isAll: isAll)
   }
 
   // The service forgot the conversation. Tell it again, with a new picture.
@@ -185,7 +181,7 @@ final class ScreenAgent {
     }
     input.append(Self.message("developer", about))
     if !steps.isEmpty { input.append(Self.message("assistant", summary)) }
-    attached = ""
+    known.forget()
     let request = said.joined(separator: "\n")
     input.append(Self.message("user", request, view(try await look(), for: request)))
     return input
@@ -325,7 +321,7 @@ final class ScreenAgent {
       answer = pause.message
     } catch {
       model.close()
-      attached = ""
+      known.forget()
       await desktop.close()
       picture = nil
       throw error
@@ -548,7 +544,7 @@ final class ScreenAgent {
   private func read(_ pace: ScreenPace? = nil) -> Outcome {
     show("Reading")
     let text = desktop.text()
-    if !text.isEmpty { attached = text }
+    if !text.isEmpty { known.tell(text) }
     return Outcome(
       text.isEmpty
         ? "This window doesn’t share its text. Read the picture, and scroll if there is more."

@@ -1660,10 +1660,13 @@ enum ScreenTests {
       range.map { "Line \($0)" }.joined(separator: "\n")
     }
     let shop = "Shop\nYour cart is empty.\nBlue lamp\nRed lamp"
-    func news(_ text: String, _ old: String, _ limit: Int = 4000) -> [String] {
-      Reading.news(in: text, since: old, limit: limit)
+    func news(_ text: String, _ old: String = "") -> [String] {
+      var known = KnownText()
+      known.tell(old)
+      return known.news(in: text, isAll: false)
     }
-    expect(news(shop, "") == ["<text>\n\(shop)\n</text>"])
+    expect(news(shop) == ["<text>\n\(shop)\n</text>"])
+    expect(news(shop, shop) == ["<text>\n(The same as before.)\n</text>"])
     expect(
       news("Shop\n1 item in your cart\nBlue lamp\nRed lamp", shop) == [
         "<text that is new>\n1 item in your cart\n</text>",
@@ -1675,16 +1678,31 @@ enum ScreenTests {
       news("Shop\nYour cart is empty.\nRed lamp", shop) == [
         "<text that is gone>\nBlue lamp\n</text>"
       ])
-    // Another page keeps the menu at most, and what was on the last one is no news.
-    expect(news("Shop\nPay here", shop) == ["<text that is new>\nPay here\n</text>"])
-    expect(news("Weather", shop) == ["<text>\nWeather\n</text>"])
-    // Sorted another way, the order is the news.
-    let sorted = "Shop\nYour cart is empty.\nRed lamp\nBlue lamp"
-    expect(news(sorted, shop) == ["<text>\n\(sorted)\n</text>"])
-    expect(
-      news(lines(1...9), "", 13) == [
-        "<text>\nLine 1\nLine 2\n(The rest is cut off. Use read for it.)\n</text>"
-      ])
+    // Another page comes whole, also if the menu stays or the order is different.
+    for page in [
+      "Weather", "Shop\nPay here", shop + "\nA\nB\nC\nD\nE",
+      "Shop\nYour cart is empty.\nRed lamp\nBlue lamp",
+    ] { expect(news(page, shop) == ["<text>\n\(page)\n</text>"], page) }
+
+    // Only the start of a long page comes, until a question needs all of it.
+    let long = lines(1...900)
+    var known = KnownText()
+    let start = known.news(in: long, isAll: false)[0]
+    expect(start.hasPrefix("<text>\nLine 1\n") && start.count < 4100, start)
+    expect(start.hasSuffix("\n(The rest is cut off. Use read for it.)\n</text>"), start)
+    let hello = "<text that is new>\nHello\n</text>"
+    expect(known.news(in: "Hello\n" + long, isAll: false) == [hello])
+    expect(known.news(in: long, isAll: true) == ["<text>\n\(long)\n</text>"])
+    expect(known.news(in: long + "\nHello", isAll: true) == [hello])
+    // The same goes for a long part that is new.
+    let longer = lines(1...1700)
+    expect(known.news(in: longer, isAll: false)[0].contains("Use read for it."))
+    expect(known.news(in: longer, isAll: true) == ["<text>\n\(longer)\n</text>"])
+    // A short page is whole, so a question about it needs no more.
+    known.forget()
+    _ = known.news(in: long, isAll: false)
+    expect(known.news(in: shop, isAll: false) == ["<text>\n\(shop)\n</text>"])
+    expect(known.news(in: shop, isAll: true) == ["<text>\n(The same as before.)\n</text>"])
 
     for text in ["Until when is it open?", "what does the blue one cost", "Is it free"] {
       expect(Reading.isQuestion(text), text)
@@ -1706,7 +1724,7 @@ enum ScreenTests {
     }
     stage.plan(
       { plan("press 6") }, { words("It’s in your cart.") }, { words("Pressed.") },
-      { words("1900.") })
+      { words("900.") })
     expect(try await stage.run("add the blue lamp to my cart") == "It’s in your cart.")
     expect(stage.model.told(0).contains("<text>\n\(shop)\n</text>"), stage.model.told(0))
     let told = stage.model.told(1)
@@ -1717,9 +1735,8 @@ enum ScreenTests {
     _ = try await stage.run("press the button")
     expect(stage.model.told(2).contains("Line 400\n") && !stage.model.told(2).contains("Line 900"))
     expect(stage.model.told(2).contains("Use read for it."))
-    stage.desktop.words = lines(1000...1900)
     _ = try await stage.run("What is the last line?")
-    expect(stage.model.told(3).contains("Line 1900\n</text>"))
+    expect(stage.model.told(3).contains("Line 900\n</text>"))
     // Other apps keep theirs until the request is about it.
     let notes = form()
     notes.desktop.words = "Milk"
