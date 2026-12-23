@@ -270,7 +270,7 @@ final class ScreenAgent {
   }
 
   private func allowed(_ risk: Risk, _ question: String) async throws -> Bool {
-    let covered = approval?.covers(risk) == true
+    let covered = approval?.covers(risk, in: desktop.focus()) == true
     if covered { approval = nil }
     if !covered, try await !ask(question) { return false }
     if risk == .send { draft = "" }
@@ -295,10 +295,11 @@ final class ScreenAgent {
     case "confirm":
       let step = String(argument("step").prefix(600))
       guard !step.isEmpty else { return ("Describe the step first.", false) }
+      let place = desktop.focus()
       guard try await ask(step.hasSuffix("?") ? step : step + "?") else {
         return ("Not approved. The user said something else instead.", false)
       }
-      approval = Approval(step)
+      approval = Approval(step, in: place)
       return ("Approved. Take exactly that step now.", false)
     case "open_app", "open_url":
       let app = name == "open_app" ? argument("name") : nil
@@ -343,7 +344,9 @@ final class ScreenAgent {
       if model.reviewsActions, case .drag(let path, []) = action {
         return try await drag(path, in: picture)
       }
-      if model.reviewsActions { try await reviewSubscription(action, in: picture) }
+      if model.reviewsActions, let problem = try await reviewStep(action, in: picture) {
+        return place + problem
+      }
       if let problem = try await attempt(action, first: index == 0, in: picture) {
         return place + problem
       }
@@ -391,7 +394,7 @@ final class ScreenAgent {
             "Cannot safely combine focus and typing. Inspect the picture and use separate steps."
         }
         guard try await ask("Fill “\(Self.short(target.label))” in \(target.app)?\n\(text)") else {
-          throw TaskFailure.cancelled
+          return "Stopped: " + Self.declined
         }
         guard desktop.focus() == before, !desktop.covered(point, in: picture),
           !desktop.shifted(point),
@@ -415,7 +418,7 @@ final class ScreenAgent {
       } else {
         // A button can change views. Never act on the old picture after it.
         let click = ScreenAction.click(.left, point, [])
-        try await reviewSubscription(click, in: picture)
+        if let problem = try await reviewStep(click, in: picture) { return "Stopped: " + problem }
         guard await desktop.target(point, in: picture) == target, ears.quiet else { return refresh }
         if let problem = try await attempt(click, first: true, in: picture) { return problem }
         index += 1
@@ -446,19 +449,23 @@ final class ScreenAgent {
       let label = target.label.isEmpty ? "" : "“\(Self.short(target.label, 24))” "
       return "\(label)(\(Int(point.x)), \(Int(point.y)))"
     }
-    let question = "Drag in \(focus.app) through \(path.count) points?\n"
+    let question =
+      "Drag in \(focus.app) through \(path.count) points?\n"
       + "\(describe(source, start)) → \(describe(destination, end))"
-    guard try await ask(question) else { throw TaskFailure.cancelled }
+    // What they said instead reaches the model with the next picture.
+    guard try await ask(question) else { return "Stopped: " + Self.declined }
     guard await desktop.target(start, in: picture) == source,
       await desktop.target(end, in: picture) == destination,
       desktop.focus() == focus, desktop.dragWindow(path, in: picture) == window,
       desktop.activity == .none, ears.quiet
-    else { throw TaskFailure("The drag target changed. Stopped.") }
+    else { return "Stopped: " + Self.moved }
     show("Dragging")
     return try await perform(.drag(path, []), in: picture)
   }
 
-  private func reviewSubscription(_ action: ScreenAction, in picture: ScreenPicture) async throws {
+  // For people who chose to be asked before every step.
+  private func reviewStep(_ action: ScreenAction, in picture: ScreenPicture) async throws -> String?
+  {
     let focus = desktop.focus()
     let question: String
     switch action {
@@ -471,20 +478,21 @@ final class ScreenAgent {
       let label =
         target.label.isEmpty
         ? "at (\(Int(point.x)), \(Int(point.y)))" : "“\(Self.short(target.label))”"
-      guard try await ask("\(verb) \(label) in \(target.app.isEmpty ? focus.app : target.app)?"),
-        !desktop.shifted(point), await desktop.target(point, in: picture) == target
-      else { throw TaskFailure.cancelled }
+      guard try await ask("\(verb) \(label) in \(target.app.isEmpty ? focus.app : target.app)?")
+      else { return Self.declined }
+      guard !desktop.shifted(point), await desktop.target(point, in: picture) == target else {
+        return Self.moved
+      }
       question = ""
     case .type(let text):
       guard !focus.isSecret else { throw TaskFailure("Cannot type into a password field.") }
       question = "Type in \(focus.app) (\(focus.label))?\n\(text)"
     case .press(let keys): question = "Press \(Self.name(keys)) in \(focus.app)?"
-    case .move, .scroll, .wait: return
-    default: throw TaskFailure("Unsupported subscription action.")
+    case .move, .scroll, .wait, .look: return nil
+    case .drag: return "drag without holding a key, so the user can check the path."
     }
-    if !question.isEmpty, try await !ask(question) { throw TaskFailure.cancelled }
-    let current = desktop.focus()
-    guard current == focus, ears.quiet else { throw TaskFailure("The target changed. Stopped.") }
+    if !question.isEmpty, try await !ask(question) { return Self.declined }
+    return desktop.focus() == focus && ears.quiet ? nil : Self.moved
   }
 
   private static let declined = "the user didn’t approve it."

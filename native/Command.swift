@@ -283,6 +283,7 @@ enum Computer {
   static func run(session: Bool, control: ScreenControl? = nil) async {
     Inbox.shared.read(session: session)
     let control = session ? control ?? ScreenControl() : nil
+    let trusting = control?.trustsDirectCommands == true
     var last: EditReceipt?
     var pointed: ControlReference?
     var answer: String?
@@ -312,7 +313,7 @@ enum Computer {
       do {
         answer = try await handle(
           line, front: front, last: &last, preview: preview, pointed: &pointed,
-          control: control?.available == true ? control : nil)
+          trusting: trusting, control: control?.available == true ? control : nil)
         if let answer { emit("answer", answer) } else { emit("done") }
       } catch let e as TaskFailure {
         emit("error", e.message)
@@ -366,7 +367,8 @@ enum Computer {
   // when the request was carried out here.
   private static func handle(
     _ text: String, front: NSRunningApplication?, last: inout EditReceipt?,
-    preview: PlanningPreview, pointed: inout ControlReference?, control: ScreenControl?
+    preview: PlanningPreview, pointed: inout ControlReference?, trusting: Bool,
+    control: ScreenControl?
   ) async throws -> String? {
     let isRoutine = isRoutine(text)
     let edited = last?.instruction != nil
@@ -375,7 +377,7 @@ enum Computer {
       do {
         last = try await turn(
           text, front: front, last: last, preview: preview, pointed: &pointed,
-          trusting: control?.trustsDirectCommands == true)
+          trusting: trusting)
         return nil
       } catch {
         let failure = error as? TaskFailure

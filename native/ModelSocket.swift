@@ -26,7 +26,7 @@ struct ConversationLost: Error {}
 // picture. Nothing is stored on the server once the connection closes.
 @MainActor
 final class ModelSocket: ScreenModel {
-  let reviewsActions = false
+  let reviewsActions: Bool
   static let model = "gpt-6.1-terra"
   nonisolated static let address = URL(string: "wss://api.openai.com/v1/responses")!
 
@@ -37,8 +37,12 @@ final class ModelSocket: ScreenModel {
   private var task: URLSessionWebSocketTask?
   private var previous: String?
 
-  init(key: String, url: URL = ModelSocket.address, patience: Duration = .seconds(45)) {
+  init(
+    key: String, url: URL = ModelSocket.address, patience: Duration = .seconds(45),
+    carefully: Bool = false
+  ) {
     self.key = key
+    reviewsActions = carefully
     self.url = url
     self.patience = patience
     session = URLSession(configuration: .ephemeral)

@@ -36,15 +36,16 @@ private actor ProviderSession {
 
 @MainActor
 final class SubscriptionModel: ScreenModel {
-  let reviewsActions = true
+  let reviewsActions: Bool
   private let provider: ScreenProvider
   private var session = ProviderSession()
 
-  init(_ provider: ScreenProvider) throws {
+  init(_ provider: ScreenProvider, carefully: Bool = false) throws {
     guard [.chatgpt, .claude].contains(provider) else {
       throw TaskFailure("Choose a subscription provider.")
     }
     self.provider = provider
+    reviewsActions = carefully
   }
 
   func warm() {

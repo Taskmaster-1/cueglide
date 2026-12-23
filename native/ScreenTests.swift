@@ -307,8 +307,20 @@ enum ScreenTests {
 
     expect(Risk.holdsPrivateNumber("4242 4242 4242 4242") && Risk.holdsPrivateNumber("123-45-6789"))
     expect(!Risk.holdsPrivateNumber("Call 415 555 0134 or order 1234567890123456"))
-    expect(Approval("Send “Hi” to Sam").covers(.send) && !Approval("Send it").covers(.delete))
-    expect(!Approval("Send it", seconds: 0).covers(.send))
+    let inbox = ScreenFocus(bundle: "com.apple.Safari", window: "Inbox (3) - Gmail")
+    var later = inbox
+    later.window = "(4) Inbox - Gmail"
+    func approved(_ step: String, _ risk: Risk, _ focus: ScreenFocus) -> Bool {
+      Approval(step, in: inbox).covers(risk, in: focus)
+    }
+    expect(approved("Send “Hi” to Sam", .send, inbox) && !approved("Send it", .delete, inbox))
+    expect(!Approval("Send it", in: inbox, seconds: 0).covers(.send, in: inbox))
+    // A counter in the title is not another window. Another tab or app is.
+    expect(approved("Send it", .send, later))
+    later.window = "Slack - general"
+    expect(!approved("Send it", .send, later))
+    expect(
+      !approved("Send it", .send, ScreenFocus(bundle: "com.apple.mail", window: inbox.window)))
     expect(
       MacDesktop.isHidden("com.1password.1password") && !MacDesktop.isHidden("com.apple.Notes"))
     expect(ModelKey.isValid("sk-proj-" + String(repeating: "a1", count: 20)))
@@ -598,6 +610,23 @@ enum ScreenTests {
     expect(once.reviews == ["Send “Hi” to Sam?", "Click “Send” in Mail?"])
     expect(once.model.told(1).contains("Approved."))
 
+    // Approval in one app doesn’t carry over to another, or to another window.
+    for change in ["app", "window"] {
+      let elsewhere = Stage()
+      elsewhere.desktop.target = send
+      elsewhere.answers = ["confirm", "reply\tno"]
+      elsewhere.plan(
+        { tool("confirm", ["step": "Send “Hi” to Sam in Slack"]) },
+        {
+          if change == "app" { elsewhere.desktop.focused.bundle = "com.apple.mail" }
+          if change == "window" { elsewhere.desktop.focused.window = "Another chat" }
+          return steps(button)
+        }, { words("Ok.") })
+      _ = try await elsewhere.run()
+      expect(elsewhere.reviews.last == "Click “Send” in Mail?", change)
+      expect(elsewhere.reviews.count == 2 && elsewhere.desktop.log.isEmpty, change)
+    }
+
     // Approval to send is not approval to delete.
     let other = Stage()
     other.desktop.target = ScreenTarget(label: "Delete", role: "AXButton", app: "Mail")
@@ -856,11 +885,25 @@ enum ScreenTests {
     expect(ScreenProvider.chatgpt.consent != ScreenProvider.claude.consent)
     let isolated = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: isolated) }
-    let control = ScreenControl(provider: .chatgpt, consent: isolated.appending(path: "allow"))
+    let allow = isolated.appending(path: "allow")
+    let control = ScreenControl(provider: .chatgpt, consent: allow, carefully: false)
+    expect(!control.isOn && control.trustsDirectCommands)
+    do {
+      _ = try await control.agent()
+      expect(false)
+    } catch is TaskFailure {}
+    try await control.agree { text in
+      expect(text.contains("ChatGPT") && text.contains("clicks and types by itself"), text)
+    }
+    expect(control.isOn)
+    // Agreeing to the earlier terms, when every step was reviewed, is not enough.
+    try Data().write(to: allow)
     expect(!control.isOn)
-    do { _ = try await control.agent(); expect(false) } catch is TaskFailure {}
-    try await control.agree { text in expect(text.contains("ChatGPT")) }
-    expect(control.isOn && !control.trustsDirectCommands)
+    let careful = ScreenControl(provider: .chatgpt, consent: allow, carefully: true)
+    expect(!careful.trustsDirectCommands)
+    try await careful.agree { text in expect(text.contains("asks before every click"), text) }
+    expect(try SubscriptionModel(.chatgpt, carefully: true).reviewsActions)
+    expect(try !SubscriptionModel(.chatgpt).reviewsActions)
     let (text, image) = SubscriptionModel.unpack([
       ["role": "user", "content": [["text": "Search"], ["image_url": "first"]]],
       ["output": ["image_url": "current"]],
@@ -873,17 +916,45 @@ enum ScreenTests {
           SubscriptionModel.Plan(steps: [.init(action: name, text: text, x: x, y: 20, dy: 0)])))
     }
     for invalid in [("exec", "", 0), ("type", "a\nb", 0), ("click", "", -1), ("finish", "", 0)] {
-      do { _ = try parse(invalid.0, invalid.1, invalid.2); expect(false) } catch is TaskFailure {}
+      do {
+        _ = try parse(invalid.0, invalid.1, invalid.2)
+        expect(false)
+      } catch is TaskFailure {}
     }
     expect(try parse("finish", "Done").text == "Done")
-    let denied = Stage()
-    denied.model.reviewsActions = true
-    denied.answers = ["reply\tno"]
-    denied.plan({ try parse("type", "Draft") })
-    do { _ = try await denied.run(); expect(false) } catch let stop as TaskFailure {
+    // A correction at a question is a change of plan, not the end of the task.
+    for action in ["type", "click", "keypress"] {
+      let denied = Stage()
+      denied.model.reviewsActions = true
+      denied.answers = ["reply\tno, make it Friday"]
+      denied.plan({ try parse(action, action == "click" ? "" : "A") }, { words("Friday it is.") })
+      expect(try await denied.run() == "Friday it is.", action)
+      expect(denied.desktop.log.isEmpty && denied.reviews.count == 1, action)
+      expect(denied.model.told(1).contains("the user didn’t approve it."), action)
+      expect(denied.model.told(1).hasSuffix("user: no, make it Friday"), action)
+    }
+    let stopped = Stage()
+    stopped.model.reviewsActions = true
+    stopped.answers = ["cancel"]
+    stopped.plan({ try parse("type", "Draft") })
+    do {
+      _ = try await stopped.run()
+      expect(false)
+    } catch let stop as TaskFailure {
       expect(stop.isCancelled)
     }
-    expect(denied.desktop.log.isEmpty && denied.reviews.first?.contains("Draft") == true)
+    // Something else took its place while they decided. Look again.
+    let swapped = Stage()
+    swapped.model.reviewsActions = true
+    swapped.answers = ["confirm"]
+    var reads = 0
+    swapped.desktop.asked = {
+      reads += 1
+      if reads == 2 { swapped.desktop.target.label = "Delete" }
+    }
+    swapped.plan({ try parse("click") }, { words("Ok.") })
+    expect(try await swapped.run() == "Ok.")
+    expect(swapped.desktop.log.isEmpty && swapped.model.told(1).contains("the screen changed"))
     let approved = Stage()
     approved.model.reviewsActions = true
     approved.answers = ["confirm"]
@@ -905,7 +976,10 @@ enum ScreenTests {
       [click, Proposal(action: "finish", text: "OK", x: 0, y: 0, dy: 0)],
       [Proposal(action: "fill", text: "a\u{2028}b", x: 0, y: 0, dy: 0)],
     ] {
-      do { _ = try parse(bad); expect(false) } catch is TaskFailure {}
+      do {
+        _ = try parse(bad)
+        expect(false)
+      } catch is TaskFailure {}
     }
     let field = AXUIElementCreateApplication(10071)
     let other = AXUIElementCreateApplication(10072)
@@ -935,11 +1009,9 @@ enum ScreenTests {
     expect(group.reviews == ["Click “Filter” in Sample?", "Fill “Search” in Sample?\nmuseum"])
 
     let denied = make([fill])
-    denied.answers = ["reply\tno"]
-    do { _ = try await denied.run(); expect(false) } catch let e as TaskFailure {
-      expect(e.isCancelled)
-    }
-    expect(denied.desktop.log.isEmpty)
+    denied.answers = ["reply\tno, theatres"]
+    expect(try await denied.run() == "Checked." && denied.desktop.log.isEmpty)
+    expect(denied.model.told(1).hasSuffix("user: no, theatres"))
 
     for change in ["different field", "secret", "window", "nonempty", "speech"] {
       let s = make([fill])
@@ -974,18 +1046,28 @@ enum ScreenTests {
     func decode(_ path: String, other: Bool = false) throws -> ScreenReply {
       var steps = [Proposal(action: "drag", text: path, x: 20, y: 30, dy: 0)]
       if other { steps.append(Proposal(action: "click", text: "", x: 50, y: 20, dy: 0)) }
-      return try SubscriptionModel.decode(JSONEncoder().encode(SubscriptionModel.Plan(steps: steps)))
+      return try SubscriptionModel.decode(
+        JSONEncoder().encode(SubscriptionModel.Plan(steps: steps)))
     }
     for invalid in [
       "", "20,30", "21,31", "3,4,5", "30,", ",10", "-3,45", "8,3.0", "0,65536", "60,40\n4,5",
       "60,30 bad", "2200,30 20,30", String(repeating: "50,50 ", count: 128),
     ] {
-      do { _ = try decode(invalid); expect(false, invalid) } catch is TaskFailure {}
+      do {
+        _ = try decode(invalid)
+        expect(false, invalid)
+      } catch is TaskFailure {}
     }
-    do { _ = try decode("55,50", other: true); expect(false) } catch is TaskFailure {}
+    do {
+      _ = try decode("55,50", other: true)
+      expect(false)
+    } catch is TaskFailure {}
     let path = [CGPoint(x: 20, y: 30), CGPoint(x: 80, y: 30), CGPoint(x: 20, y: 30)]
     let loop = try decode("80,30 20,30")
-    guard case .computer(_, let actions, _)? = loop.calls.first else { expect(false); return }
+    guard case .computer(_, let actions, _)? = loop.calls.first else {
+      expect(false)
+      return
+    }
     expect(actions == [.drag(path, [])])
     let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
     let window = DragWindow(id: 1, frame: frame)
@@ -1006,13 +1088,12 @@ enum ScreenTests {
     expect(approved.desktop.log == ["drag"] && approved.desktop.pictures == 2)
     expect(approved.reviews.count == 1 && approved.reviews[0].contains("Drag in Sample through 3"))
     let denied = drawing()
-    denied.answers = ["reply\tno"]
-    do { _ = try await denied.run(); expect(false) } catch let e as TaskFailure {
-      expect(e.isCancelled)
-    }
-    expect(denied.desktop.log.isEmpty)
+    denied.answers = ["reply\tno, smaller"]
+    expect(try await denied.run() == "Done" && denied.desktop.log.isEmpty)
+    expect(denied.model.told(1).hasSuffix("user: no, smaller"))
     for issue in [
-      "outside", "private", "secret", "protected target", "risky", "other app", "new window", "changed",
+      "outside", "private", "secret", "protected target", "risky", "other app", "new window",
+      "changed",
     ] {
       let s = drawing()
       switch issue {
@@ -1034,9 +1115,18 @@ enum ScreenTests {
           }
         }
       }
-      do { _ = try await s.run(); expect(false, issue) } catch is TaskFailure {}
+      if ["new window", "changed"].contains(issue) {
+        // It moved while the user decided, so the model looks again.
+        expect(try await s.run() == "Done" && s.reviews.count == 1, issue)
+        expect(s.model.told(1).contains("the screen changed"), issue)
+      } else {
+        do {
+          _ = try await s.run()
+          expect(false, issue)
+        } catch is TaskFailure {}
+        expect(s.reviews.isEmpty, issue)
+      }
       expect(s.desktop.log.isEmpty, issue)
-      expect(s.reviews.count == (["new window", "changed"].contains(issue) ? 1 : 0), issue)
     }
   }
 
@@ -1092,7 +1182,8 @@ enum ScreenTests {
     let agent = ScreenAgent(
       desktop: desktop, model: model, ears: Computer.ears, emit: { emit($0, $1) })
     await Computer.run(
-      session: true, control: ScreenControl(provider: .api, consent: consent, agent: agent))
+      session: true,
+      control: ScreenControl(provider: .api, consent: consent, agent: agent, carefully: false))
   }
 
   // MARK: The connection, against a small server in this process
