@@ -21,7 +21,7 @@ If you ask to fill a named, empty field, one confirmation can cover both focusin
 
 When a screen task opens a web address, Cueglide checks normal windows in running instances of Brave, Chrome and Edge. An exact page takes priority. Otherwise, a window with tabs on the same origin can receive a new tab. Pages like an inbox or dashboard are clues to a signed-in session. A page can have expired, or a different account may be active. Check which account is showing. If there is no match or macOS denies Automation access, ordinary opens go through your default browser.
 
-Tab matching uses local browser automation. It skips private windows and does not read cookies, passwords or history. The matcher returns only browser and window identifiers and whether it reused a tab. Ordinary screen tasks can still share the resulting display with the provider. ChatGPT and Claude ask for approval before a proposed URL opens.
+Tab matching uses local browser automation. It skips private windows and does not read cookies, passwords or history. The matcher returns only browser and window identifiers and whether it reused a tab. Ordinary screen tasks can still share the resulting display with the provider. ChatGPT and Claude ask for approval before a proposed URL opens. After a no, say what to do instead and the task goes on. With any provider, Cueglide asks before it opens someone’s LinkedIn profile, unless your request mentions LinkedIn.
 
 ## Browser drawing
 

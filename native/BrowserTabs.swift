@@ -261,6 +261,13 @@ extension BrowserTabs {
     return nil
   }
 
+  // Any address of a personal page on LinkedIn, also one with a country.
+  static func isProfile(_ url: URL) -> Bool {
+    guard let host = url.host()?.lowercased() else { return false }
+    return (host == "linkedin.com" || host.hasSuffix(".linkedin.com"))
+      && ["/in/", "/pub/"].contains(where: url.path().lowercased().hasPrefix)
+  }
+
   static func validPhoto(_ url: URL) -> Bool {
     url.scheme == "https" && url.host == "media.licdn.com" && url.user == nil && url.password == nil
       && url.port == nil && url.path.hasPrefix("/dms/image/")

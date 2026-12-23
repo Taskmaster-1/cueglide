@@ -894,17 +894,29 @@ enum ScreenTests {
     for allow in [false, true] {
       let page = Stage()
       page.model.reviewsActions = true
-      page.answers = [allow ? "confirm" : "reply\tno"]
+      page.answers = [allow ? "confirm" : "reply\tNo, use the other shop"]
       page.plan({ try parse("open_url", "https://example.org/work") }, { words("Done") })
-      do { _ = try await page.run() } catch let stop as TaskFailure {
-        expect(!allow && stop.isCancelled)
-      }
+      expect(try await page.run() == "Done")
       expect(page.reviews.count == 1 && page.reviews[0].contains("https://example.org/work"))
       expect(page.desktop.log == (allow ? ["open https://example.org/work"] : []))
+      let (text, image) = SubscriptionModel.unpack(page.model.inputs[1])
       if allow {
-        let (text, image) = SubscriptionModel.unpack(page.model.inputs[1])
         expect(text.contains("Opened.") && image != nil)
+      } else {
+        // The model hears the correction. It must not turn up as the next request.
+        expect(text.contains("Not approved.") && text.contains("No, use the other shop"))
+        expect(page.ears.quiet)
       }
+    }
+    // The other person can see a visit to their LinkedIn profile, so it asks,
+    // unless the user wanted to go there.
+    for (request, questions) in [("find out who Alex Lee is", 1), ("open Alex on LinkedIn", 0)] {
+      let visit = Stage()
+      visit.answers = ["confirm"]
+      let profile = ["url": "https://in.linkedin.com/in/alex-lee"]
+      visit.plan({ tool("open_url", profile) }, { words("Done") })
+      _ = try await visit.run(request)
+      expect(visit.reviews.count == questions && visit.desktop.log.count == 1, request)
     }
     let denied = Stage()
     denied.model.reviewsActions = true

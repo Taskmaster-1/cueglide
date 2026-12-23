@@ -310,10 +310,17 @@ final class ScreenAgent {
       if try await stepAside() {
         return ("The user was using the Mac, so this didn’t happen.", true)
       }
-      if model.reviewsActions {
-        guard name == "open_url", let url,
-          try await ask("Open or reuse this page in your browser?\n" + url.absoluteString)
-        else { throw Pause("I stopped before opening the page.") }
+      // The person can see who looked at their LinkedIn profile.
+      let isVisit =
+        url.map(BrowserTabs.isProfile) == true
+        && !said.joined().lowercased().contains("linkedin")
+      if model.reviewsActions || isVisit {
+        guard name == "open_url", let url else { return ("Only web pages can be opened.", false) }
+        var question = "Open or reuse this page in your browser?\n" + url.absoluteString
+        if isVisit { question += "\nThe person may see your visit." }
+        guard try await ask(question) else {
+          return ("Not approved. The user said something else instead.", false)
+        }
       }
       let place = String((app ?? url?.host() ?? "a page").prefix(40))
       show("Opening \(place)")
