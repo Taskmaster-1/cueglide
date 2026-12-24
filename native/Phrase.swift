@@ -96,8 +96,10 @@ struct Phrase {
     let (words, heard) = (Risk.words(first), Risk.words(best))
     if stops.union(["no", "wait", "pause"]).contains(words.joined(separator: " ")) { return first }
     // Nothing at all was only a noise.
-    let isShort = heard.count < 2 && complete.isSuperset(of: heard)
-    if isShort || Instant.known(best, apps: apps) != nil { return best }
+    let isClear =
+      heard.count < 2 && complete.isSuperset(of: heard)
+      || stops.contains(heard.joined(separator: " "))
+    if isClear || Instant.known(best, apps: apps) != nil { return best }
     if Instant.known(first, apps: apps) != nil { return first }
     func distance(_ guess: String) -> Int {
       let change = Risk.words(guess).difference(from: words)

@@ -96,6 +96,7 @@ enum PhraseTests {
       ("Stop", nil, "Stop"), ("Stop.", [""], "Stop."), ("Stop", ["Shop"], "Stop"),
       ("No", [""], "No"), ("Wait.", ["Wade."], "Wait."), ("Yes", [""], ""),
       ("Shop", ["Stop.", "Shop."], "Stop."), ("Conform", ["Confirm.", "Conform."], "Confirm."),
+      ("Never mine", ["Never mind.", "Never mine."], "Never mind."),
       ("Yes", ["Guess"], "Guess"), ("Yes", ["Guess", "Yes."], "Yes."), ("Thank you.", [""], ""),
     ] as [(String, [String]?, String)] {
       let chosen = Phrase.choose(first, second, apps: ["brave", "notes"])
