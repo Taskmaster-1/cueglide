@@ -722,15 +722,23 @@ final class MacDesktop: ScreenDesktop {
     guard front()?.processIdentifier == canvas.owner, top?.id == canvas.id,
       top?.frame == canvas.frame
     else { throw TaskFailure("another window came in the way.") }
-    return try await hands.stroke(path, frame: frame, ready: { await wait(for: canvas.owner) }) {
+    return try await hands.stroke(
+      path, frame: frame, taken: { await waitUntil(canvas.owner, hasTaken: $0) }
+    ) {
       keepGoing() && self.activity == .none
         && NSWorkspace.shared.frontmostApplication?.processIdentifier == canvas.owner
     }
   }
 
   // While an app is busy, all movements of the pen become a single one, and a curve
-  // a straight line. It answers only once it has taken them.
-  private func wait(for app: pid_t) async {
+  // a straight line. The pointer is there once macOS has passed on the last one, and
+  // the app answers once it has time for the next.
+  private func waitUntil(_ app: pid_t, hasTaken point: CGPoint) async {
+    let end = ProcessInfo.processInfo.systemUptime + 0.2
+    while let pointer = CGEvent(source: nil)?.location, activity == .none,
+      hypot(pointer.x - point.x, pointer.y - point.y) > 1.5,
+      ProcessInfo.processInfo.systemUptime < end
+    { try? await Task.sleep(for: .milliseconds(1), tolerance: .zero) }
     guard answersPen != false else { return }
     let didAnswer = await MacAccess.answers(app, within: 2)
     if answersPen == nil { answersPen = didAnswer }

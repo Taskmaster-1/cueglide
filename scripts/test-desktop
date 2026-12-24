@@ -413,9 +413,11 @@ def test_studio():
             check_drawing(state, [cover[0] - paper[0], cover[1] - paper[1], *cover[2:]])
             shot = exchange(fixture, f"compare {home}/Desktop/Shot.png")
             print("Screenshot", shot)
-            # The very edges of the photo, as sharp as the screen, and without the cover.
-            assert [shot["width"], shot["height"]] == [
-                round(side * state["scale"]) for side in photo[2:]], shot
+            # As sharp as the screen, and without the cover. The edges are those of the photo,
+            # but macOS counts one point more on each side for a view in a window.
+            extra = [shot[name] / state["scale"] - side
+                     for name, side in zip(("width", "height"), photo[2:])]
+            assert all(0 <= more <= 2 for more in extra), (shot, photo)
             assert shot["difference"] < 0.02, shot
 
 
@@ -448,9 +450,17 @@ def check_drawing(state, cover):
                 best = min(best, math.hypot(ax + part * dx - x, ay + part * dy - y))
         return best
 
-    near = [distance(left + (x - x0) * wide, top + (y - y0) * high) < 6 for x, y in outline]
+    outline = [(left + (x - x0) * wide, top + (y - y0) * high) for x, y in outline]
+    near = [distance(*point) < 6 for point in outline]
     print(f"{sum(near) / len(near):.0%} of the photo’s outlines are on the paper")
     assert sum(near) > .95 * len(near)
+    # Where a busy app has lost some points, a curve turns into a straight line.
+    head = [[min(math.dist(point, spot) for spot in outline[:60]) < 8 for point in stroke]
+            for stroke in strokes]
+    longest = max(math.dist(*stroke[n:n + 2]) for stroke, on in zip(strokes, head)
+                  for n in range(len(stroke) - 1) if on[n] and on[n + 1])
+    print(f"The longest straight piece around the head has {longest:.0f} points")
+    assert longest < 40
 
 
 if live:

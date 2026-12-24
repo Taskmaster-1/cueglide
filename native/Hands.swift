@@ -304,11 +304,12 @@ final class Hands: @unchecked Sendable {
 
   // One stroke of a pen. A page looks at the pointer once for every frame it
   // draws, so a point that comes sooner would be lost. So would one that comes
-  // before the app is `ready` for it. Lifting the pen takes almost no time.
+  // before the app has `taken` the last one. Lifting the pen takes almost no time.
   // Returns how many points it got to.
   @MainActor
   func stroke(
-    _ path: [CGPoint], frame: Duration, ready: () async -> Void = {}, keepGoing: () -> Bool
+    _ path: [CGPoint], frame: Duration, taken: (CGPoint) async -> Void = { _ in },
+    keepGoing: () -> Bool
   ) async throws -> Int {
     guard let first = path.first, keepGoing() else { return 0 }
     let clock = ContinuousClock()
@@ -320,8 +321,8 @@ final class Hands: @unchecked Sendable {
     var (count, current) = (1, first)
     do {
       for point in path.dropFirst() {
-        await ready()
         try await Task.sleep(until: next, tolerance: .zero, clock: clock)
+        await taken(current)
         guard keepGoing() else { break }
         current = point
         try post(Self.mouse(.left, .drag, at: point), holding: (.left, point))

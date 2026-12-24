@@ -21,7 +21,7 @@ final class Studio: NSObject, Scene {
       add(event)
       // Now and then it is busy, like any app.
       moves += 1
-      if moves % 40 == 0 { Thread.sleep(forTimeInterval: 0.25) }
+      if moves % 15 == 0 { Thread.sleep(forTimeInterval: 0.12) }
     }
     override func mouseUp(with event: NSEvent) { add(event) }
 

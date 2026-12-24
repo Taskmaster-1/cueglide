@@ -416,14 +416,15 @@ enum PictureTests {
     expect(times.last! - times.first! > frame * 9.5, "\(times)")
     // An app that is busy gets the next point when it is back.
     events = []
-    var busy: [Int] = []
+    var asked: [CGPoint] = []
     let done = try await hands().stroke(
       line, frame: .seconds(frame),
-      ready: {
-        busy.append(events.count)
-        if busy.count == 4 { try? await Task.sleep(for: .milliseconds(80)) }
+      taken: { point in
+        expect(events.last?.at == point && events.count == asked.count + 2)
+        asked.append(point)
+        if asked.count == 4 { try? await Task.sleep(for: .milliseconds(80)) }
       }, keepGoing: { true })
-    expect(done == 12 && busy == Array(2...12), "\(busy)")
+    expect(done == 12 && asked == Array(line.dropLast()), "\(asked)")
     expect(events.map(\.at) == [line[0]] + line + [line[11]])
     expect(events[5].time - events[4].time > 0.07, "\(events.map(\.time))")
     // It lets go where it is, and says how far it got.
