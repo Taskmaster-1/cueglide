@@ -220,6 +220,13 @@ enum Applications {
     ).subtracting([""])
   }
 
+  // What people may call any of the apps here, without spaces.
+  static func names() -> Set<String> {
+    catalog().reduce(into: []) { names, app in
+      for name in [app.label.name] + app.label.aliases { names.formUnion(shortNames(name)) }
+    }
+  }
+
   private static func matching(_ value: String, runningOnly: Bool) -> [Target] {
     let normalized = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
     let name = normalized(value)

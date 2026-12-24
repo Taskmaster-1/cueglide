@@ -87,12 +87,26 @@ struct Phrase {
     return isUnfinished(text) ? 1.2 : isBusy ? 0.9 : 0
   }
 
-  // The second recognizer is better, but it can miss a word that stands alone. If
-  // it hears nothing, that was a noise, unless it may have been a “stop”.
-  static func choose(_ first: String, _ second: String?) -> String {
-    guard let second, second.isEmpty else { return second ?? first }
-    let text = Risk.words(first).joined(separator: " ")
-    return stops.contains(text) || ["no", "wait", "pause"].contains(text) ? first : ""
+  // The second recognizer is better when someone pauses, and it has several
+  // guesses. The one that is closest to what the first one heard counts. A short
+  // command can sound like something else to either of them, so whoever heard a
+  // command is right, and a “stop” counts in any case.
+  static func choose(_ first: String, _ second: [String]?, apps: Set<String> = []) -> String {
+    guard let second, let best = second.first else { return first }
+    let (words, heard) = (Risk.words(first), Risk.words(best))
+    if stops.union(["no", "wait", "pause"]).contains(words.joined(separator: " ")) { return first }
+    // Nothing at all was only a noise.
+    let isShort = heard.count < 2 && complete.isSuperset(of: heard)
+    if isShort || Instant.known(best, apps: apps) != nil { return best }
+    if Instant.known(first, apps: apps) != nil { return first }
+    func distance(_ guess: String) -> Int {
+      let change = Risk.words(guess).difference(from: words)
+      return max(change.insertions.count, change.removals.count)
+    }
+    let closest = second.min { distance($0) < distance($1) }!
+    // “Open Slack” rather than “Open sec”.
+    guard distance(closest) > 0, heard.count <= 6 else { return closest }
+    return second.first { Instant.known($0, apps: apps)?.isOpening == true } ?? closest
   }
 
   static func isUnfinished(_ text: String) -> Bool {
@@ -145,6 +159,9 @@ final class SecondEar: Sendable {
   private static let format = AVAudioFormat(
     commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
   private let locale: Locale
+  // What the apps here are called. Looking that up takes a moment.
+  private let names = Task { @MainActor in Applications.names() }
+  var apps: Set<String> { get async { await names.value } }
 
   // Nil if macOS has no English model yet. Nothing is downloaded for this.
   init?() async {
@@ -173,9 +190,9 @@ final class SecondEar: Sendable {
   // The first use loads the model, so that happens before anyone speaks.
   func warm() async { _ = try? await transcribe([Float](repeating: 0, count: 8000)) }
 
-  // Nil if it isn’t there in time. Then the first recognizer’s words count.
-  func words(in sound: [Float], limit: Duration = .milliseconds(400)) async -> String? {
-    let (answers, answer) = AsyncStream<String?>.makeStream()
+  // Its guesses, the best one first. Nil if it isn’t there in time.
+  func words(in sound: [Float], limit: Duration = .milliseconds(400)) async -> [String]? {
+    let (answers, answer) = AsyncStream<[String]?>.makeStream()
     let work = Task { answer.yield(try? await transcribe(sound)) }
     let clock = Task {
       try? await Task.sleep(for: limit)
@@ -189,9 +206,10 @@ final class SecondEar: Sendable {
     return nil
   }
 
-  private func transcribe(_ sound: [Float]) async throws -> String {
+  private func transcribe(_ sound: [Float]) async throws -> [String] {
     let transcriber = SpeechTranscriber(
-      locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
+      locale: locale, transcriptionOptions: [], reportingOptions: [.alternativeTranscriptions],
+      attributeOptions: [])
     let analyzer = SpeechAnalyzer(
       modules: [transcriber],
       options: .init(priority: .userInitiated, modelRetention: .processLifetime))
@@ -208,8 +226,8 @@ final class SecondEar: Sendable {
     let (input, feed) = AsyncStream<AnalyzerInput>.makeStream()
     feed.yield(AnalyzerInput(buffer: buffer))
     feed.finish()
-    async let text = transcriber.results.reduce(into: "") {
-      if $1.isFinal { $0 += String($1.text.characters) }
+    async let parts = transcriber.results.reduce(into: [[String]]()) {
+      if $1.isFinal { $0.append(([$1.text] + $1.alternatives).map { String($0.characters) }) }
     }
     do {
       guard let end = try await analyzer.analyzeSequence(input) else { throw StreamError.input }
@@ -218,6 +236,22 @@ final class SecondEar: Sendable {
       await analyzer.cancelAndFinishNow()
       throw error
     }
-    return try await text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return Self.guesses(try await parts)
+  }
+
+  // It hears a sentence in parts and has several guesses for each. After the best
+  // one for all of them come those that differ in one part.
+  static func guesses(_ parts: [[String]]) -> [String] {
+    let best = parts.map { $0[0] }
+    let ranks = 0..<(parts.map(\.count).max() ?? 1)
+    let all = ranks.flatMap { rank in
+      parts.indices.filter { parts[$0].count > rank }.map { at in
+        best[..<at] + [parts[at][rank]] + best[(at + 1)...]
+      }
+    }
+    var known: Set<String> = []
+    return ([best[...]] + all).map {
+      $0.joined().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }.filter { known.insert($0).inserted }
   }
 }

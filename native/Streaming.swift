@@ -139,7 +139,8 @@ final class EnglishStream {
     let wasOpen = phrase.start != nil
     if phrase.isPausing {
       let draft = phrase.draft
-      let words = draft.isEmpty ? "" : Phrase.choose(draft, await second?.words(in: sound))
+      let guesses = draft.isEmpty ? nil : await second?.words(in: sound)
+      let words = Phrase.choose(draft, guesses, apps: await second?.apps ?? [])
       tell(phrase.understand(words, at: now, isBusy: activity.isBusy.load(ordering: .relaxed)))
     }
     tell(phrase.wait(until: now))

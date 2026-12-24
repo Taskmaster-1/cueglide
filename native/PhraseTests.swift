@@ -81,13 +81,30 @@ enum PhraseTests {
     precondition(phrase.wait(until: 99) == [])
     precondition(phrase.finish() == [.final("Find me a cat")] && phrase.finish() == [])
 
-    // The second recognizer has the last word, but “stop” counts in any case.
+    // Two recognizers, and what counts. The second one can have several guesses.
     for (first, second, words) in [
-      ("Open brief", "Open Brave", "Open Brave"), ("Stop", nil, "Stop"), ("Stop.", "", "Stop."),
-      ("No", "", "No"), ("Yes", "", ""), ("Thank you.", "", ""), ("Stop", "Shop", "Shop"),
-    ] as [(String, String?, String)] {
-      precondition(Phrase.choose(first, second) == words, first)
+      ("Open brief", ["Open Brave", "Open brief"], "Open Brave"),
+      ("Open Brave.", ["Open brief."], "Open Brave."),
+      ("Undo.", ["And do.", "Undo"], "Undo."), ("Undo.", ["Condo."], "Undo."),
+      ("Save.", ["Safe."], "Save."), ("On do", ["Undo.", "On do."], "Undo."),
+      ("I like tea", ["I like tee.", "I like tea."], "I like tea."),
+      ("I like T", ["I like tee.", "I like tea."], "I like tee."),
+      ("play lo-fi beats now", ["Play Lo 5 beads.", "Play lo-fi beads."], "Play lo-fi beads."),
+      ("Open sack", ["Open sec.", "Open Notes."], "Open Notes."),
+      ("Open sec", ["Open sec.", "Open Notes."], "Open sec."),
+      ("Great", ["Great.", "Quit."], "Great."), ("Grate", ["Great.", "Quit."], "Great."),
+      ("Stop", nil, "Stop"), ("Stop.", [""], "Stop."), ("Stop", ["Shop"], "Stop"),
+      ("No", [""], "No"), ("Wait.", ["Wade."], "Wait."), ("Yes", [""], ""),
+      ("Shop", ["Stop.", "Shop."], "Stop."), ("Conform", ["Confirm.", "Conform."], "Confirm."),
+      ("Yes", ["Guess"], "Guess"), ("Yes", ["Guess", "Yes."], "Yes."), ("Thank you.", [""], ""),
+    ] as [(String, [String]?, String)] {
+      let chosen = Phrase.choose(first, second, apps: ["brave", "notes"])
+      precondition(chosen == words, "\(first): \(chosen)")
     }
+    precondition(
+      SecondEar.guesses([["Open", "Open"], [" sec.", " sec.", " Slack."], [" Now"]])
+        == ["Open sec. Now", "Open Slack. Now"])
+    precondition(SecondEar.guesses([]) == [""])
 
     for text in [
       "Open", "Find me", "Search for", "Inference",

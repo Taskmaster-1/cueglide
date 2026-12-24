@@ -109,7 +109,22 @@ extension Instant {
     return plan.steps.isEmpty || known == plan.steps.count ? nil : plan
   }
 
-  private var isOpening: Bool {
+  // What these words do if they are one clear command, whatever app it is for.
+  // The names of the apps are as in Applications.names.
+  static func known(_ phrase: String, apps: Set<String>) -> Instant? {
+    for bundle in ["com.google.Chrome", "com.apple.finder"] {
+      let setting = Setting(
+        focus: { ScreenFocus(bundle: bundle) },
+        installed: { name in
+          let words = Risk.words(name).filter { !["the", "my", "app", "application"].contains($0) }
+          return apps.contains(words.joined())
+        })
+      if let step = read(phrase, in: setting) ?? usual(phrase, in: setting) { return step }
+    }
+    return nil
+  }
+
+  var isOpening: Bool {
     switch self {
     case .page, .folder: true
     case .usual(let phrase): [.open, .activate].contains(Request.direct(phrase)?.intent)
