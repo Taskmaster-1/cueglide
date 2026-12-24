@@ -259,6 +259,10 @@ enum LocalModel {
 struct TaskFailure: Error {
   var message: String
   private(set) var isCancelled = false
+  // The step itself was carried out. Only its effect can’t be seen.
+  var isUnseen = false
+  // There is nothing left to do, and looking at the screen won’t change that.
+  var isOutcome = false
   init(_ message: String) { self.message = message }
 
   static var cancelled: Self {
@@ -281,14 +285,19 @@ enum Computer {
   }
 
   static func run(session: Bool, control: ScreenControl? = nil) async {
+    // A rehearsal brings its own control, and leaves the user’s apps alone.
+    PageAccess.shared.isInSession = session && control == nil
+    defer { PageAccess.shared.close() }
     Inbox.shared.read(session: session)
     let control = session ? control ?? ScreenControl() : nil
+    let trusting = control?.trustsDirectCommands == true
     var last: EditReceipt?
     var pointed: ControlReference?
     var answer: String?
     repeat {
       guard var line = session ? await ears.opening(after: answer ?? "") : "" else { return }
       var front = NSWorkspace.shared.frontmostApplication
+      PageAccess.shared.open(front)
       let screen = control?.isOn == true
       if screen {
         // The panel can now pass on whatever is said, at any time.
@@ -312,7 +321,7 @@ enum Computer {
       do {
         answer = try await handle(
           line, front: front, last: &last, preview: preview, pointed: &pointed,
-          control: control?.available == true ? control : nil)
+          trusting: trusting, control: control?.available == true ? control : nil)
         if let answer { emit("answer", answer) } else { emit("done") }
       } catch let e as TaskFailure {
         emit("error", e.message)
@@ -362,27 +371,111 @@ enum Computer {
     }
   }
 
+  // The steps that need no model, one after the other. Returns what is left to
+  // do, and the steps taken so far even when one of them fails.
+  private static func begin(
+    _ plan: Instant.Plan, done: inout [String], preview: PlanningPreview, trusting: Bool,
+    show: (String) -> Void
+  ) async throws -> String {
+    for (index, step) in plan.steps.enumerated() {
+      if index > 0 {
+        emit("advance")
+        try await ears.next()
+      }
+      show(step.label)
+      if case .usual(let phrase) = step {
+        var pointed: ControlReference?
+        _ = try await turn(
+          phrase, front: NSWorkspace.shared.frontmostApplication, last: nil, preview: preview,
+          pointed: &pointed, trusting: trusting)
+      } else {
+        try await Instant.act(step, review, !trusting)
+      }
+      done.append(step.label)
+    }
+    return plan.rest
+  }
+
+  // Names are looked up at most once for each request.
+  private static func setting() -> Instant.Setting {
+    var names: [String: Bool] = [:]
+    var focus: ScreenFocus?
+    return Instant.Setting(
+      focus: {
+        if focus == nil { focus = MacDesktop().focus() }
+        return focus!
+      },
+      installed: { name in
+        let known = names[name] ?? Applications.recognizes(name)
+        names[name] = known
+        return known
+      })
+  }
+
   // Returns closing words from the model that can see the screen, or nothing
   // when the request was carried out here.
   private static func handle(
-    _ text: String, front: NSRunningApplication?, last: inout EditReceipt?,
-    preview: PlanningPreview, pointed: inout ControlReference?, control: ScreenControl?
+    _ request: String, front: NSRunningApplication?, last: inout EditReceipt?,
+    preview: PlanningPreview, pointed: inout ControlReference?, trusting: Bool,
+    control: ScreenControl?
   ) async throws -> String? {
-    let isRoutine = isRoutine(text)
+    let isRoutine = isRoutine(request)
     let edited = last?.instruction != nil
+    var (text, front) = (request, front)
     var note: String?
-    if control == nil || isRoutine || isExact(text, pointed: pointed != nil, edited: edited) {
+    var since: TimeInterval?
+    // “Find a photo of …” would otherwise start as a search in the browser.
+    let artist = isRoutine ? nil : control?.drawingProvider(for: request)
+    if !isRoutine, artist == nil, let plan = Instant.plan(request, in: setting()) {
+      last = nil
+      pointed = nil
+      // Showing a step also opens the microphone. That is for longer tasks.
+      let isLong = control?.isOn == true && !plan.rest.isEmpty
+      var done: [String] = []
+      do {
+        text = try await begin(
+          plan, done: &done, preview: preview, trusting: trusting,
+          show: { label in
+            since = ProcessInfo.processInfo.systemUptime
+            if isLong { emit("step", label) }
+          })
+        // Without a model, a list of results is as far as it goes.
+        guard !text.isEmpty, control != nil || text != plan.started else { return nil }
+        front = NSWorkspace.shared.frontmostApplication
+        note = "Steps already taken for this request: \(done.joined(separator: "; ")). Do the rest."
+      } catch {
+        let failure = error as? TaskFailure
+        if control == nil || failure?.isCancelled == true { throw error }
+        let steps = done.isEmpty ? "" : " after these steps: " + done.joined(separator: "; ")
+        note =
+          "A quicker attempt at this stopped\(steps). \(failure?.message ?? "It didn’t work.") Check "
+          + "the picture before repeating anything."
+        text = ""
+      }
+    }
+    if !text.isEmpty, artist == nil,
+      control == nil || isRoutine || isExact(text, pointed: pointed != nil, edited: edited)
+    {
+      if note != nil {
+        emit("advance")
+        try await ears.next()
+      }
       do {
         last = try await turn(
           text, front: front, last: last, preview: preview, pointed: &pointed,
-          trusting: control?.trustsDirectCommands == true)
+          trusting: trusting)
         return nil
       } catch {
         let failure = error as? TaskFailure
         if control == nil || isRoutine || failure?.isCancelled == true { throw error }
+        if let failure, failure.isOutcome {
+          guard control?.isOn == true else { throw failure }
+          return failure.message
+        }
         note =
-          "A quicker attempt at this stopped: \(failure?.message ?? "it didn’t work.") Some of it "
-          + "may have happened, so check the picture before repeating anything."
+          "\(note.map { $0 + " " } ?? "")A quicker attempt at this stopped: "
+          + "\(failure?.message ?? "it didn’t work.") Some of it may have happened, so check the "
+          + "picture before repeating anything."
       }
     }
     guard let control else { return nil }
@@ -392,18 +485,27 @@ enum Computer {
       try await control.agree(review)
       emit("screen")
     }
-    emit("step", "Looking at your screen")
     defer { control.finishRequest() }
-    var words = [text]
-    if let provider = control.drawingProvider, BrowserDrawing.matches(text) {
-      switch try await BrowserDrawing.run(text, provider: provider, ears: ears) {
+    var words = [request]
+    if let artist {
+      emit("step", "Getting ready to draw")
+      switch try await BrowserDrawing.run(request, provider: artist, ears: ears) {
       case .answer(let answer): return answer
-      case .elsewhere(let said, let about):
-        words = said
-        note = [note, about].compactMap { $0 }.joined(separator: " ")
+      case .elsewhere(let said, let about): (words, note) = (said, about)
       }
     }
-    return try await control.agent().run(words.joined(separator: "\n"), note: note)
+    let isLookup = note == nil && words.count == 1 && Lookup.fits(request)
+    emit("step", isLookup ? "Looking it up" : "Looking at your screen")
+    return try await control.agent().run(
+      words.joined(separator: "\n"), note: note, since: since)
+  }
+
+  // A browser takes a moment to open up its page.
+  private static func surface(_ app: NSRunningApplication, waits: Bool = true) async throws
+    -> FocusedWindow
+  {
+    if waits { try await PageAccess.shared.ready(app) }
+    return try FocusedWindow(access: MacAccess(app))
   }
 
   private static func turn(
@@ -425,7 +527,7 @@ enum Computer {
     pointed = nil
     if let action = ControlReference.action(text) {
       guard let previousControl, let front else { throw TaskFailure("Point to a control first.") }
-      let surface = try FocusedWindow(access: MacAccess(front))
+      let surface = try await surface(front)
       try await previousControl.follow(action, in: surface, review: review)
       return nil
     }
@@ -433,7 +535,7 @@ enum Computer {
       guard let front, let bundle = front.bundleIdentifier else {
         throw TaskFailure("No active app.")
       }
-      let surface = try FocusedWindow(access: MacAccess(front))
+      let surface = try await surface(front)
       if let plan = try await WorkflowStore.local.handle(
         workflow, bundle: bundle, appName: surface.access.name, review: review,
         verify: surface.checkFocus)
@@ -452,7 +554,7 @@ enum Computer {
         try await advance()
       }
       guard let front else { throw TaskFailure("No active app. Try again.") }
-      let surface = try FocusedWindow(access: MacAccess(front))
+      let surface = try await surface(front)
       try await surface.pursue(goal, advance: advance, review: review)
       return surface.receipt
     }
@@ -467,7 +569,9 @@ enum Computer {
       plan = try await ComputerTask.parse(text)
     }
     var context: FocusedWindow?
-    try await plan.execute(advance: advance, review: review) { request, ask in
+    // The user named this one control and can see it. That it took the click is enough.
+    let isNamed = plan.steps.count == 1 && !plan.steps[0].inferred
+    let action: (Request, Review) async throws -> Void = { request, ask in
       let review: Review = { question in
         if !trusting || needsReview(request, question) { try await ask(question) }
       }
@@ -477,7 +581,14 @@ enum Computer {
         context = nil
       default:
         guard let front else { throw TaskFailure("No active app. Try again.") }
-        let surface = try context ?? FocusedWindow(access: MacAccess(front))
+        // Turning the wheel works without knowing what is on the page.
+        let isScroll = [.scrollDown, .scrollUp].contains(request.intent)
+        let surface: FocusedWindow
+        if let context {
+          surface = context
+        } else {
+          surface = try await Self.surface(front, waits: !(isScroll && isNamed))
+        }
         context = surface
         if request.intent == .goal {
           try await surface.pursueLive(
@@ -488,9 +599,13 @@ enum Computer {
         if !repeated && plan.steps.count == 1 && request.intent == .rewrite {
           surface.previous = last
         }
+        if isNamed { surface.patience = 0.5 }
         try await surface.perform(request, review: review)
       }
     }
+    do {
+      try await plan.execute(advance: advance, review: review, action: action)
+    } catch let failure as TaskFailure where failure.isUnseen && isNamed {}
     if plan.steps.last?.intent == .locate { pointed = context?.pointed }
     return context?.receipt
   }

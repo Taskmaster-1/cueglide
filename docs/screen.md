@@ -13,15 +13,31 @@ With screen control on, Cueglide can do things that need eyes. It watches the di
 | “Where do I change the page size?” | Moves the pointer there and explains. |
 | “Stop” | Ends the task at once and lets go of the mouse and keyboard. |
 
-Simple commands like “Open Notes” still start on your Mac. A task that needs more context, or a direct command that fails, can use the screen agent. In subscription mode Cueglide can plan up to four steps from one picture. It checks visible targets before acting and looks again when the view changes. Check the target before you approve a click, keystroke or text insertion. Moving the pointer, scrolling and waiting can happen without a prompt.
+Simple commands like “Open Notes” or “Search YouTube for lofi beats” still run on your Mac, without a model. A question about the world, such as “Who won the match last night?”, is answered from a web search, without a picture of your screen. Everything else goes to the screen agent.
 
-If you ask to fill a named, empty field, one confirmation can cover both focusing it and entering the displayed text. Cueglide checks the actual Accessibility control again after focus moves. If the field, app or window changes, the rest of that plan stops. Other clicks retain their own reviews. Keyboard shortcuts and actions identified as risky require separate steps.
+## How it works a window
+
+With each picture the model gets a numbered list of the controls in the front window. It answers with a plan, one step on each line, and Cueglide carries it out through macOS Accessibility:
+
+```
+open https://mail.google.com/mail/?view=cm&fs=1&to=ana@example.com&su=Lunch&body=Lunch%20is%20off.
+confirm Send “Lunch is off.” to ana@example.com
+press "Send"
+see "Message sent"
+say Sent.
+```
+
+So a whole form, or a job over several pages, can take one reply. The first lines start while the model is still writing the rest. Cueglide waits for each control to turn up and for a page to load, checks the text it filled in, and stops at the first line that doesn’t work. Then the model gets a new picture. Where an app doesn’t describe its controls, the model points at places in the picture instead.
+
+If you say something new, Cueglide stops the plan and drops the reply that is being written. Claude Code can’t be interrupted, so there it waits for the reply and ignores it.
+
+Chrome, Brave, Edge and other Chromium browsers, and apps built on Electron, describe their pages only on request. Cueglide asks for that when you start speaking and takes it back when it closes, up to a minute after the last task. The browser may use a little more memory meanwhile.
 
 ## Browser tabs
 
-When a screen task opens a web address, Cueglide checks normal windows in running instances of Brave, Chrome and Edge. An exact page takes priority. Otherwise, a window with tabs on the same origin can receive a new tab. Pages like an inbox or dashboard are clues to a signed-in session. A page can have expired, or a different account may be active. Check which account is showing. If there is no match or macOS denies Automation access, ordinary opens go through your default browser.
+When a screen task opens a web address, Cueglide checks normal windows in running instances of Brave, Chrome and Edge. If the page itself is open, that tab comes to the front as you left it. If the task goes on to work on the page, it gets a new tab in the same window instead, and yours stays as it is. Otherwise the new tab goes to a window with other tabs of that site. Pages like an inbox or dashboard are clues to a signed-in session. A page can have expired, or a different account may be active. Check which account is showing. If there is no match or macOS denies Automation access, pages open in your default browser. Quick commands such as “Open Gmail” look in your default browser only.
 
-Tab matching uses local browser automation. It skips private windows and does not read cookies, passwords or history. The matcher returns only browser and window identifiers and whether it reused a tab. Ordinary screen tasks can still share the resulting display with the provider. ChatGPT and Claude ask for approval before a proposed URL opens. After a no, say what to do instead and the task goes on. With any provider, Cueglide asks before it opens someone’s LinkedIn profile, unless your request mentions LinkedIn.
+Cueglide asks the browser itself, which takes a few hundredths of a second. After the first task that opens a page, macOS asks you whether Cueglide may control that browser. Your answer counts from then on. Tab matching skips private windows and does not read cookies, passwords or history. The addresses and titles of your tabs stay on your Mac. Ordinary screen tasks can still share the resulting display with the provider. A page opens without a question, unless you chose to approve every step. Cueglide always asks before it opens someone’s LinkedIn profile, unless your request mentions LinkedIn. The person may see your visit.
 
 ## Browser drawing
 
@@ -45,9 +61,9 @@ target/Cueglide.app/Contents/MacOS/cueglide-helper --draw chatgpt 'Draw mountain
 
 With **ChatGPT via Codex** or **Claude Code via MCP**, open a blank canvas, select the pencil and say **“Make a sketch of the Mona Lisa on this blank canvas.”** For a single drag, try **“Drag the slider to halfway.”**
 
-Each review shows the app, number of points and the start and end of one drag. Cueglide keeps the left mouse button down along the path, releases it and looks at the result before planning another stroke. A detailed sketch can take many confirmations. Say **“stop”** to interrupt. The drawing app can keep partial strokes.
+Cueglide keeps the left mouse button down along the path, releases it and looks at the result before planning another stroke. Say **“stop”** to interrupt. The drawing app can keep partial strokes. It asks before it drops something on the Trash or a similar target. If you chose to approve every step, each review shows the app, the number of points and the start and end of one drag, so a detailed sketch takes many confirmations.
 
-Keep the drawing area clear, including the space between the start and end points. Move the floating logo aside before starting. Cueglide checks that the whole path fits inside one unobstructed foreground window and rechecks the window and targets after approval. Cross-window drops are unsupported. Each gesture is limited to 128 points and 4,096 pixels of travel in the screen image.
+Keep the drawing area clear, including the space between the start and end points. Move the floating logo aside before starting. When it asks about a drag, Cueglide also checks that the whole path fits inside one unobstructed window. Each gesture is limited to 128 points and 4,096 pixels of travel in the screen image.
 
 ## Choose a provider
 
@@ -61,7 +77,7 @@ Right-click the Cueglide logo, click the gear next to **Apps**, choose a provide
 | Claude Code via MCP | Connects to a tool in the official, interactive Claude Code client. Follow the steps below. |
 | OpenAI API key | Uses the Responses API with `gpt-6.1-terra`. OpenAI bills API usage separately. |
 
-**ChatGPT** requires a recent Codex CLI in `~/.local/bin`, Homebrew, the standalone installation or Codex.app. Check `codex login status`. The installed client chooses the available model. It runs an ephemeral read-only thread. Codex and Claude Code are subject to plan limits and workspace policies. Neither requires pasting a subscription token into Cueglide.
+**ChatGPT** requires a recent Codex CLI in `~/.local/bin`, Homebrew, the standalone installation or Codex.app. Check `codex login status`. Cueglide uses `gpt-6.1-terra` with ChatGPT’s Fast speed when your account offers them. Fast replies sooner and [uses more of your plan](https://learn.chatgpt.com/docs/agent-configuration/speed). To avoid that, turn on **Save plan usage with slower ChatGPT replies** under **Screen control**. Otherwise the installed client’s own settings choose the model. It runs ephemeral read-only threads. Codex and Claude Code are subject to plan limits and workspace policies. Neither requires pasting a subscription token into Cueglide.
 
 **Claude Code** works through [MCP](https://code.claude.com/docs/en/mcp). Sign in directly in the unmodified Claude Code client. The launcher checks for Claude account sign-in with `claude auth status`. Check your workspace’s usage and billing limits before continuing.
 
@@ -77,7 +93,11 @@ During a task, your selected provider can receive the following information.
 
 - what you said, as text
 - pictures of the display with your active window, after each group of steps
+- the names and states of the controls in the front window, and what its shorter text fields hold, including parts that are out of view
+- the text of a web page, or of an app that is built like one, including parts that are out of view. In other apps, the text of the front window when your request is about it or the model asks for it
+- what you have selected, when your request could be about it
 - the name of the app in front, the local time and where your pointer is
+- for a question about the world, your question, the local time, your time zone and your Mac’s region setting. The model can also search the web while it works on your screen. It is told to keep private details out of a search.
 - short notes about steps that didn’t work
 
 Audio stays on your Mac. Cueglide asks for permission separately for each provider. API and ChatGPT approvals persist until you switch modes. Claude Code connects through a local, same-user socket.
@@ -88,7 +108,9 @@ Password managers are left out of every picture and are never clicked. Anything 
 
 ## What it asks first
 
-In API mode, the model is told to ask before it sends, posts, buys, deletes, installs, runs a command or changes sharing and security settings. Cueglide also checks by itself, whatever the model says. It reads the button under the pointer and the field in use, and asks you before:
+With every provider, Cueglide clicks and types by itself, and asks before steps that are hard to undo. To approve each click and text entry, turn on **Ask me before every click and text entry** under **Screen control**.
+
+The model is told to ask before it sends, posts, buys, deletes, installs, runs a command or changes sharing and security settings. Cueglide also checks by itself, whatever the model says. It reads the name of the button and the field in use, and asks you before:
 
 - buttons such as Send, Pay, Delete, Install or Allow, and dropping something on the Trash
 - Return in a chat, a terminal, or a code editor that might have its terminal selected
@@ -96,7 +118,7 @@ In API mode, the model is told to ask before it sends, posts, buys, deletes, ins
 
 It never types into a password field. You sign in and solve CAPTCHAs yourself.
 
-Say **“confirm”** or click **Confirm**. In API mode, a model-requested approval can cover a subsequent action in the same risk category for up to one minute. Saying anything else changes the plan. If the button changed while you were deciding, Cueglide looks again.
+Say **“confirm”** or click **Confirm**. An approval covers one step of the kind it described, in the same window. Saying anything else changes the plan. If the button changed while you were deciding, Cueglide looks again.
 
 These checks can miss something. A web page can also try to trick the model with text of its own. Stay close, and don’t use screen control for things you couldn’t undo.
 
@@ -109,7 +131,7 @@ These checks can miss something. A web page can also try to trick the model with
 
 ## How it is tested
 
-`scripts/check` runs these rules against a pretend desktop, a scripted model and a local server, and rehearses a whole session between the panel and the helper. It also tests the local Claude MCP interface. No provider account is used.
+`scripts/check` runs these rules against a pretend desktop, a scripted model and a local server, and rehearses a whole session between the panel and the helper. It also tests the local Claude MCP interface and a stand-in for Codex. No provider account is used.
 
 To test a real subscription after `scripts/check`, run `target/debug/cueglide-helper --test-subscription chatgpt`. For Claude Code, launch `target/debug/cueglide-helper --claude`, ask it to call `cueglide_listen`, then run `target/debug/cueglide-helper --test-subscription claude` from another terminal. Both probes consume plan usage, use a generated image and check a proposed action and a follow-up. They never capture the display or post input.
 

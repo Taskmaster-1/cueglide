@@ -43,6 +43,14 @@ struct ScreenFocus: Equatable {
     bundle == other.bundle && role == other.role && label == other.label
       && defaultButton == other.defaultButton
   }
+
+  // A title can gain or lose a counter, as in “(3) Inbox”, and stay the same window.
+  func isSameWindow(as other: Self) -> Bool {
+    func title(_ focus: Self) -> [String] {
+      Risk.words(focus.window).filter { !$0.allSatisfy(\.isNumber) }
+    }
+    return bundle == other.bundle && title(self) == title(other)
+  }
 }
 
 // Steps that are hard to take back or that reach other people. The model is told
@@ -143,6 +151,22 @@ enum Risk: CaseIterable {
     }
   }
 
+  // A listed control is known to be a button, so even a long name counts.
+  static func step(_ step: ControlStep, on control: Outline.Control?) -> Risk? {
+    func name(_ text: String) -> Risk? {
+      // A long link is a headline.
+      let isLink = control?.kind == .link
+      return label(text) ?? (isLink ? nil : label(words(text).prefix(6).joined(separator: " ")))
+    }
+    switch step {
+    case .fill(_, let text), .add(_, let text): return holdsPrivateNumber(text) ? .pay : nil
+    case .press, .set(_, true): return control.flatMap { name($0.label) }
+    case .choose(_, let option): return name(option)
+    case .menu(let path): return path.last.flatMap(name)
+    case .set, .key, .open, .see, .read, .confirm, .say: return nil
+    }
+  }
+
   private static let terminals = [
     "com.apple.terminal", "com.googlecode.iterm2", "dev.warp", "com.mitchellh.ghostty",
     "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper",
@@ -169,6 +193,7 @@ enum Risk: CaseIterable {
 
   static func isTerminal(_ bundle: String) -> Bool { matches(bundle, terminals) }
   static func isCodeEditor(_ bundle: String) -> Bool { matches(bundle, codeEditors) }
+  static func isBrowser(_ bundle: String) -> Bool { matches(bundle, browsers) }
 
   // Web apps where Return starts a new line or moves to the next cell.
   private static let documents = [
@@ -238,17 +263,21 @@ enum Risk: CaseIterable {
   }
 }
 
-// One spoken or clicked “confirm”. It covers the step that was described, once.
+// One spoken or clicked “confirm”. It covers the step that was described, once,
+// in the window that was in front when the user agreed to it.
 struct Approval {
   private let words: [String]
+  private let place: ScreenFocus
   private let expires: TimeInterval
 
-  init(_ step: String, seconds: TimeInterval = 60) {
+  init(_ step: String, in place: ScreenFocus, seconds: TimeInterval = 60) {
     words = Risk.words(step)
+    self.place = place
     expires = ProcessInfo.processInfo.systemUptime + seconds
   }
 
-  func covers(_ risk: Risk) -> Bool {
+  func covers(_ risk: Risk, in focus: ScreenFocus) -> Bool {
     ProcessInfo.processInfo.systemUptime < expires && risk.isCovered(by: words)
+      && place.isSameWindow(as: focus)
   }
 }

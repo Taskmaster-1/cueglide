@@ -17,6 +17,7 @@ final class Inbox: @unchecked Sendable {
       while let line = readLine() { push(line) }
       if session {
         Hands.shared.stop()
+        PageAccess.shared.close()
         _exit(0)
       }
       end()
@@ -129,9 +130,21 @@ final class Ears {
     return words.isEmpty && now >= pausedUntil
   }
 
+  // Something new was said and nobody has taken it yet.
+  var hasWords: Bool {
+    drain()
+    return !words.isEmpty
+  }
+
+  // Waits out a sentence in progress. True if it was only a noise.
+  func isClear() async throws -> Bool {
+    while !quiet, words.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    return words.isEmpty
+  }
+
   // Wait out a sentence in progress, then hand over what was said.
   func listen() async throws -> [String] {
-    while !quiet, words.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    _ = try await isClear()
     defer { words = [] }
     return words
   }

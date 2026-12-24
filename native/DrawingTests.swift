@@ -410,13 +410,15 @@ enum DrawingTests {
       try claude.send(["steps": [["action": action, "text": "", "x": 0, "y": 0, "dy": 0]]])
     }
     ClaudeBridge.leave(AgentPipe(steps.fileHandleForReading, results.fileHandleForWriting))
-    let drawing = ProviderSession(drawing: true)
+    let drawing = ProviderSession(.drawing)
     try plan("skip")
-    _ = try await drawing.turn(.claude, text: "Whose photo is it?", image: nil)
+    _ = try await drawing.turn(
+      .claude, text: "Whose photo is it?", image: nil, stopper: Stopper())
     expect(ClaudeBridge.take() == nil)
     await drawing.handOver()
     try plan("wait")
-    _ = try await ProviderSession().turn(.claude, text: "Here is the screen.", image: nil)
+    _ = try await ProviderSession().turn(
+      .claude, text: "Here is the screen.", image: nil, stopper: Stopper())
     for text in ["Whose photo is it?", "Here is the screen."] {
       let content = try claude.read()["content"] as? [AgentJSON]
       expect(content?.first?["text"] as? String == text, text)

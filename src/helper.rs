@@ -7,8 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-// It takes a millisecond or two. A test on a busy machine can wait longer.
-const RELEASE: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 100 });
+// It takes a few milliseconds. Tests use a debug build, and can be on a busy
+// machine, so that one waits longer before it kills the helper.
+const RELEASE: Duration = Duration::from_millis(if cfg!(debug_assertions) { 10_000 } else { 100 });
 
 #[derive(Deserialize, Debug)]
 pub struct Application {

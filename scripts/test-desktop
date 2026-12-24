@@ -15,9 +15,12 @@ import threading
 import time
 
 os.chdir(Path(__file__).resolve().parents[1])
-if sys.argv[1:] != ["--screen"]:
+live = sys.argv[1:] == ["--screen"]
+if not live:
     # An empty key keeps every other test on this Mac.
     os.environ["OPENAI_API_KEY"] = ""
+# Most tests check the questions too. Your own setting stays out of it.
+os.environ["CUEGLIDE_ASK"] = "0" if live else "1"
 binary = Path(os.environ.get("CUEGLIDE_TEST_HELPER", "target/Cueglide.app/Contents/MacOS/cueglide-helper"))
 root = Path("target/desktop-tests")
 root.mkdir(parents=True, exist_ok=True)
@@ -231,7 +234,7 @@ def test_screen():
     if choice.exists() and choice.read_text() != "api":
         raise RuntimeError("Select OpenAI API key first. For subscriptions use --test-subscription.")
     consent = config / "Screen control allowed"
-    agreed = consent.exists()
+    agreed = consent.read_bytes() if consent.exists() else None
     with window() as (name, fixture), subprocess.Popen(
             [binary, "--session"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
         events = queue.Queue()
@@ -280,11 +283,13 @@ def test_screen():
             print("Passed", state)
         finally:
             helper.stdin.close()
-            if not agreed:
+            if agreed is None:
                 consent.unlink(missing_ok=True)
+            else:
+                consent.write_bytes(agreed)
 
 
-if sys.argv[1:] == ["--screen"]:
+if live:
     test_screen()
 elif sys.argv[1:] == ["--phrasing"]:
     test_phrasing()

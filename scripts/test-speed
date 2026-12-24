@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Time whole plans on a local page that nobody sees, in Safari's and Chromium's engines.
+
+Uses no model, account or network, so this is what Cueglide adds to the model's reply.
+Run scripts/check first. The terminal needs the Accessibility permission. Chromium is the
+one from scripts/test-browser, and is left out without it."""
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from statistics import median
+import json
+import os
+import queue
+import re
+import subprocess
+import tempfile
+import threading
+import time
+
+os.chdir(Path(__file__).resolve().parents[1])
+binary = os.environ.get("CUEGLIDE_TEST_HELPER", "target/debug/cueglide-helper")
+entries = [f"Taxi to client {i}, {i * 7} euros" for i in range(1, 30)]
+message = ["sam@example.com", "Lunch on Friday?", "Shall we say one o’clock at the usual place?"]
+# What to do, what the page must get, and how long the page itself takes.
+tasks = {
+    "Fill in 29 entries and save": (
+        [f'fill "Entry {i}" {text}' for i, text in enumerate(entries, 1)]
+        + ['press "Save entries"', 'see "29 entries saved"'], entries, 0),
+    "Write and send a message": (
+        ['press "New message"', f'fill "To" {message[0]}', f'fill "Subject" {message[1]}',
+         f'fill "Message body" {message[2]}', 'press "Send"', 'see "Message sent"'], message, .58),
+    "Copy a link from a menu": (
+        ['press "Share"', 'press "Copy link"', 'see "Link copied"'], ["copied"], .27),
+    "Follow a link to a slow page, fill it in": (
+        ['press "Report"', 'fill "Street" Main St 5', 'press "Save report"', 'see "Report saved"'],
+        ["Main St 5"], 1),
+}
+report = b"""<!doctype html><title>Report</title><h1>Report</h1>""" + b" " * 2000
+rest = b"""<label>Street <input></label><button>Save report</button><p></p><script>
+document.querySelector("button").onclick = () => {
+  fetch("/sent", {method: "POST", body: JSON.stringify([document.querySelector("input").value])});
+  document.querySelector("p").textContent = "Report saved";
+};
+new EventSource("/moves").onmessage = (event) => (location = event.data);
+</script>"""
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def start(self, kind):
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.end_headers()
+
+    def do_GET(self):
+        try:
+            if self.path == "/moves":
+                self.start("text/event-stream")
+                # A page that has gone leaves its request behind.
+                self.server.page = me = object()
+                while self.server.page is me and not self.server.move:
+                    time.sleep(.02)
+                if self.server.page is me:
+                    self.wfile.write(f"data: {self.server.move}\n\n".encode())
+                    self.server.move = None
+            elif self.path == "/report":
+                time.sleep(.6)
+                self.start("text/html")
+                self.wfile.write(report)
+                self.wfile.flush()
+                time.sleep(.4)
+                self.wfile.write(rest)
+            else:
+                self.start("text/html")
+                self.wfile.write(Path("tests/speed/page.html").read_bytes())
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_POST(self):
+        self.server.sent.put(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.start("text/plain")
+
+
+def measure(engine, browser, runs=3):
+    """The median time of each task, in seconds."""
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    site.daemon_threads = True
+    site.page, site.move, site.sent = None, None, queue.Queue()
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    root = f"http://127.0.0.1:{site.server_port}/"
+    with tempfile.TemporaryDirectory() as profile:
+        command = [browser, root] if engine == "Safari" else [
+            browser, "--headless=new", f"--user-data-dir={profile}", "--no-first-run",
+            "--use-mock-keychain", "--disable-background-networking", "--disable-component-update",
+            "--disable-sync", "--disable-extensions", "--mute-audio", "--disable-features=MediaRouter",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", root]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as page:
+            agent = subprocess.Popen([binary, "--test-speed", str(page.pid)], text=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            limit = threading.Timer(90, agent.kill)
+            limit.start()
+
+            def ask(line):
+                print(line, file=agent.stdin, flush=True)
+                reply = agent.stdout.readline()
+                if not reply.startswith("{"):
+                    raise RuntimeError(f"{engine}: {reply.strip() or 'no answer'} ({line[:60]})")
+                return json.loads(reply)
+
+            try:
+                times, address = {name: [] for name in tasks}, root
+                for run in range(runs):
+                    for name, (steps, expected, _) in tasks.items():
+                        controls = ask(address)["controls"]
+                        # The model goes by the numbers in this list where it can.
+                        for number, label in re.findall(r"(?m)^(\d+) field “([^”]+)”", controls):
+                            steps = [s.replace(f'"{label}"', number, 1) for s in steps]
+                        result = ask("\\n".join(steps + ["say Done."]))
+                        got = site.sent.get(timeout=2) if not result["problem"] else None
+                        assert (result["answer"], got) == ("Done.", expected), (engine, name, result, got)
+                        times[name].append(result["seconds"])
+                        address = site.move = f"{root}?{run}-{len(name)}"
+                return {name: median(all_) for name, all_ in times.items()}
+            finally:
+                limit.cancel()
+                agent.kill()
+                page.stdin.close()
+                page.terminate()
+
+
+browsers = {"Safari": Path("target/speed-page")}
+subprocess.run(["xcrun", "swiftc", "-parse-as-library", "tests/speed/Page.swift", "-o",
+                browsers["Safari"]], check=True)
+found = sorted(Path.home().glob("Library/Caches/ms-playwright/chromium-*/*/*/Contents/MacOS/*"))
+if found:
+    browsers["Chromium"] = found[-1]
+with ThreadPoolExecutor() as pool:
+    results = dict(zip(browsers, pool.map(lambda item: measure(*item), browsers.items())))
+print(f"{'':42}{'the page itself':>16}" + "".join(f"{name:>12}" for name in results))
+for name, (_, _, own) in tasks.items():
+    print(f"{name:42}{own:14.2f} s" + "".join(f"{r[name]:10.2f} s" for r in results.values()))

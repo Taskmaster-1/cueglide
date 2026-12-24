@@ -167,15 +167,35 @@ struct Voice {
       return
     }
     #if COMPUTER_TESTS
-      if mode == "--test-subscription", args.count == 3,
-        let provider = ScreenProvider(rawValue: args[2]) {
-        do { try await ScreenTests.probe(provider) }
-        catch let failure as TaskFailure { print(failure.message); exit(1) }
-        catch { print("Provider test failed."); exit(1) }
+      if mode == "--test-subscription", args.count >= 3,
+        let provider = ScreenProvider(rawValue: args[2])
+      {
+        do {
+          if args.last == "drawing" {
+            try await ScreenTests.draw(provider)
+          } else if args.count > 3 {
+            try await ScreenTests.ask(provider, args[3])
+          } else {
+            try await ScreenTests.probe(provider)
+          }
+        } catch let failure as TaskFailure {
+          print(failure.message)
+          exit(1)
+        } catch {
+          print("Provider test failed.")
+          exit(1)
+        }
         return
       }
       if mode == "--session-rehearsal" {
         await ScreenTests.rehearse()
+        return
+      }
+      if mode == "--test-speed", args.count == 3, let pid = pid_t(args[2]) {
+        do { try await SpeedTests.run(pid) } catch {
+          print((error as? TaskFailure)?.message ?? "\(error)")
+          exit(1)
+        }
         return
       }
     #endif
@@ -183,8 +203,14 @@ struct Voice {
       await Applications.run()
       return
     }
-    if mode == "--providers" { ScreenProvider.settings(); return }
-    if mode == "--claude-mcp" { ClaudeBridge.serve(); return }
+    if mode == "--providers" {
+      ScreenProvider.settings()
+      return
+    }
+    if mode == "--claude-mcp" {
+      ClaudeBridge.serve()
+      return
+    }
     if mode == "--claude" { exit(ClaudeBridge.launch()) }
     if mode == "--key" { exit(ModelKey.ask() ? 0 : 1) }
     if mode == "--forget-key" {
@@ -200,6 +226,10 @@ struct Voice {
       #if COMPUTER_TESTS
         do {
           try await ComputerTests.run()
+          try await InstantTests.run()
+          try await OutlineTests.run()
+          try await PageTests.run()
+          try await WatchTests.run()
           try await ScreenTests.run()
         } catch {
           fatalError("Computer task checks failed: \(error)")

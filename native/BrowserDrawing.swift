@@ -154,14 +154,29 @@ final class BrowserDrawing {
 
   // A tab screenshot is transient. The provider sees only a candidate crop or
   // the actual paper. Keep the chosen reference in the same model conversation.
-  private final class Planner {
-    let session = ProviderSession(drawing: true)
-    let provider: ScreenProvider
+  final class Planner {
+    let session = ProviderSession(.drawing)
+    private let provider: ScreenProvider
+    // The model saw it earlier in the conversation, which can get lost.
+    private var photo: Data?
     init(_ provider: ScreenProvider) { self.provider = provider }
 
     func plan(_ text: String, image: Data?) async throws -> [Step] {
+      let steps: [Step]
+      do { steps = try await turn(text, image) } catch is ConversationLost {
+        if let photo {
+          _ = try await turn(
+            "The accepted reference photograph. Reply with one photo action.", photo)
+        }
+        steps = try await turn(text, image)
+      }
+      if steps.count == 1, steps[0].action == "photo" { photo = image }
+      return steps
+    }
+
+    private func turn(_ text: String, _ image: Data?) async throws -> [Step] {
       let url = image.map { "data:image/jpeg;base64," + $0.base64EncodedString() }
-      let data = try await session.turn(provider, text: text, image: url)
+      let data = try await session.turn(provider, text: text, image: url, stopper: Stopper())
       guard let plan = try? JSONDecoder().decode(SubscriptionModel.Plan.self, from: data),
         (1...4).contains(plan.steps.count), plan.steps.allSatisfy({ $0.text.utf8.count <= 1500 })
       else { throw TaskFailure("The planner returned an invalid drawing step.") }

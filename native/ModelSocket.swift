@@ -14,19 +14,42 @@ struct ScreenReply {
 protocol ScreenModel: AnyObject {
   var reviewsActions: Bool { get }
   func warm()
-  // Takes only what is new since the last turn.
-  func respond(_ input: [[String: Any]]) async throws -> ScreenReply
+  // Takes only what is new since the last turn. While a reply that starts with
+  // a plan is being written, `drafting` gets all of its complete lines so far.
+  func respond(_ input: [[String: Any]], drafting: @escaping @MainActor (String) -> Void)
+    async throws -> ScreenReply
+  // A question about the world, without a picture. Nil if it needs the screen
+  // after all, or if this model can't look things up.
+  func answer(_ question: String, about: String) async throws -> String?
+  // The user said something new. If the model can stop the reply it is writing,
+  // `respond` and `answer` then throw `Interrupted`.
+  func interrupt()
+  // The request is done and needs no further reply.
+  func finish()
   func close()
+}
+
+extension ScreenModel {
+  func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+    try await respond(input) { _ in }
+  }
+  func answer(_ question: String, about: String) async throws -> String? { nil }
+  func finish() {}
 }
 
 // The service holds a conversation only for as long as its connection lives.
 struct ConversationLost: Error {}
 
+struct Interrupted: Error {
+  // The conversation goes on, and it holds what the model was told last.
+  let isRemembered: Bool
+}
+
 // OpenAI's Responses API over one WebSocket. Later turns send just the new
 // picture. Nothing is stored on the server once the connection closes.
 @MainActor
 final class ModelSocket: ScreenModel {
-  let reviewsActions = false
+  let reviewsActions: Bool
   static let model = "gpt-6.1-terra"
   nonisolated static let address = URL(string: "wss://api.openai.com/v1/responses")!
 
@@ -36,25 +59,65 @@ final class ModelSocket: ScreenModel {
   private let session: URLSession
   private var task: URLSessionWebSocketTask?
   private var previous: String?
+  // Questions about the world have a conversation of their own, which can
+  // search the web and never sees a picture.
+  private let web: ModelSocket?
+  private var asked: [[String: Any]] = []
+  private var stop: (() -> Void)?
 
-  init(key: String, url: URL = ModelSocket.address, patience: Duration = .seconds(45)) {
+  init(
+    key: String, url: URL = ModelSocket.address, patience: Duration = .seconds(45),
+    carefully: Bool = false, isWeb: Bool = false
+  ) {
     self.key = key
+    reviewsActions = carefully
     self.url = url
     self.patience = patience
     session = URLSession(configuration: .ephemeral)
+    web = isWeb ? nil : ModelSocket(key: key, url: url, patience: patience, isWeb: true)
   }
 
-  func warm() { _ = connect() }
+  func warm() {
+    _ = connect()
+    web?.warm()
+  }
 
   func close() {
+    drop()
+    web?.close()
+    asked = []
+  }
+
+  private func drop() {
     task?.cancel(with: .goingAway, reason: nil)
     task = nil
     previous = nil
   }
 
+  func interrupt() {
+    stop?()
+    web?.interrupt()
+  }
+
+  func answer(_ question: String, about: String) async throws -> String? {
+    guard let web else { return nil }
+    func message(_ role: String, _ text: String) -> [String: Any] {
+      ["type": "message", "role": role, "content": text]
+    }
+    let input = [message("developer", about), message("user", question)]
+    var reply: ScreenReply
+    // After a lost connection, tell it again what was asked before.
+    do { reply = try await web.respond(input) } catch is ConversationLost {
+      reply = try await web.respond(asked + input)
+    }
+    guard let answer = Lookup.answer(in: reply.text) else { return nil }
+    asked = (asked + [message("user", question), message("assistant", answer)]).suffix(6).map { $0 }
+    return answer
+  }
+
   private func connect() -> URLSessionWebSocketTask {
     if let task, task.state == .running, task.closeCode == .invalid { return task }
-    close()
+    drop()
     var request = URLRequest(url: url)
     request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     let task = session.webSocketTask(with: request)
@@ -64,13 +127,24 @@ final class ModelSocket: ScreenModel {
     return task
   }
 
-  func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+  func respond(_ input: [[String: Any]], drafting: @escaping @MainActor (String) -> Void)
+    async throws -> ScreenReply
+  {
     let continuing = previous != nil
     let reused = task != nil
     let task = connect()
     if continuing, previous == nil { throw ConversationLost() }
     let body = try JSONSerialization.data(
-      withJSONObject: Self.request(input, previous: previous), options: .withoutEscapingSlashes)
+      withJSONObject: Self.request(input, previous: previous, isWeb: web == nil),
+      // The service can reuse what it knows of a request that starts the same way.
+      options: [.withoutEscapingSlashes, .sortedKeys])
+    // This ends the conversation too. Waiting for the rest would take longer.
+    var stopped = false
+    stop = {
+      stopped = true
+      task.cancel(with: .goingAway, reason: nil)
+    }
+    defer { stop = nil }
     // Covers a stalled connection, a stalled upload and a stalled reply alike.
     var late = false
     func timer() -> Task<Void, Error> {
@@ -83,6 +157,7 @@ final class ModelSocket: ScreenModel {
     var watch = timer()
     defer { watch.cancel() }
     var items: [[String: Any]] = []
+    var draft: ReplyDraft?
     do {
       try await task.send(.string(String(decoding: body, as: UTF8.self)))
       while true {
@@ -99,6 +174,13 @@ final class ModelSocket: ScreenModel {
         }
         let response = event["response"] as? [String: Any]
         switch event["type"] as? String {
+        case "response.output_item.added":
+          let item = event["item"] as? [String: Any]
+          let isFirst = !items.contains { ($0["type"] as? String)?.hasSuffix("_call") == true }
+          let isPlan = isFirst && item?["name"] as? String == "controls"
+          draft = isPlan ? ReplyDraft(isCall: true) : nil
+        case "response.function_call_arguments.delta":
+          if let lines = draft?.add(event["delta"] as? String ?? "") { drafting(lines) }
         case "response.output_item.done":
           if let item = event["item"] as? [String: Any] { items.append(item) }
         case "response.completed":
@@ -107,7 +189,7 @@ final class ModelSocket: ScreenModel {
           return Self.reply(output.isEmpty ? items : output)
         case "response.incomplete":
           // Half a plan is not safe to run.
-          close()
+          drop()
           throw Pause("The model stopped partway. Try a smaller request.")
         case "response.failed": throw failure(response?["error"] as? [String: Any])
         case "error": throw failure(event["error"] as? [String: Any] ?? event)
@@ -118,7 +200,8 @@ final class ModelSocket: ScreenModel {
       throw error
     } catch {
       let status = (task.response as? HTTPURLResponse)?.statusCode
-      close()
+      drop()
+      if stopped { throw Interrupted(isRemembered: false) }
       if late { throw Pause("The model took too long. Say “continue” to try again.") }
       if let status, status != 101 { throw Self.refusal(status) }
       // An idle connection can drop without notice. That is worth one new try.
@@ -128,7 +211,7 @@ final class ModelSocket: ScreenModel {
   }
 
   private func failure(_ error: [String: Any]?) -> Error {
-    close()
+    drop()
     switch error?["code"] as? String {
     case "previous_response_not_found", "websocket_connection_limit_reached", "server_error":
       return ConversationLost()
@@ -169,6 +252,18 @@ final class ModelSocket: ScreenModel {
       "confirm", "Ask the user to approve one step, right before taking it.", "step",
       "The exact step and its effect, such as: Send “On my way” to Sam in Messages"),
     function(
+      "controls",
+      "Carry out a plan. Write one of these on each line:\n"
+        + ControlStep.help, "steps", "The lines, in order"),
+    [
+      "type": "function", "name": "read", "strict": true,
+      "description": "Get all the text of the front window, including what is out of view.",
+      "parameters": [
+        "type": "object", "additionalProperties": false, "required": [String](),
+        "properties": [String: Any](),
+      ] as [String: Any],
+    ],
+    function(
       "open_app", "Open or switch to an app on this Mac. Quicker than Spotlight.", "name",
       "The app’s name, such as Safari"),
     function(
@@ -176,14 +271,32 @@ final class ModelSocket: ScreenModel {
       "A full http or https address"),
   ]
 
-  static func request(_ input: [[String: Any]], previous: String?) -> [String: Any] {
+  static func request(_ input: [[String: Any]], previous: String?, isWeb: Bool = false)
+    -> [String: Any]
+  {
     var body: [String: Any] = [
       "type": "response.create", "model": model, "store": false, "input": input,
-      "instructions": ScreenAgent.instructions, "tools": tools, "parallel_tool_calls": false,
-      "reasoning": ["effort": "low"], "max_output_tokens": 8000,
+      "instructions": isWeb ? Lookup.instructions : ScreenAgent.instructions,
+      "tools": isWeb ? [["type": "web_search"]] : tools, "parallel_tool_calls": false,
+      "reasoning": ["effort": "low"], "max_output_tokens": isWeb ? 4000 : 8000,
     ]
     if let previous { body["previous_response_id"] = previous }
     return body
+  }
+
+  // The service lists the pages an answer came from. Any the text doesn't link
+  // to already go at its end.
+  private static func words(_ part: [String: Any]) -> String? {
+    guard var text = part["text"] as? String else { return part["refusal"] as? String }
+    var sites: Set<String> = []
+    for note in part["annotations"] as? [[String: Any]] ?? [] where sites.count < 2 {
+      guard note["type"] as? String == "url_citation", let address = note["url"] as? String,
+        let site = URL(string: address)?.host(), !text.contains(address),
+        sites.insert(site).inserted
+      else { continue }
+      text += " [\(site)](\(address))"
+    }
+    return text
   }
 
   static func reply(_ output: [[String: Any]]) -> ScreenReply {
@@ -205,8 +318,7 @@ final class ModelSocket: ScreenModel {
         reply.calls.append(.tool(id: id, name: name, arguments: values ?? [:]))
       case "message":
         // Later messages replace earlier remarks. The last one is the answer.
-        reply.text = (item["content"] as? [[String: Any]] ?? [])
-          .compactMap { $0["text"] as? String ?? $0["refusal"] as? String }.joined()
+        reply.text = (item["content"] as? [[String: Any]] ?? []).compactMap(words).joined()
       default: continue
       }
     }

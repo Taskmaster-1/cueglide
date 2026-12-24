@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import JavaScriptCore
 import Network
 
 // No screen capture, input events, permission prompts, keychain access or
@@ -33,7 +32,9 @@ private final class PretendDesktop: ScreenDesktop {
   var at: (CGPoint) -> ScreenTarget? = { _ in nil }
 
   func settled() { activity = .none }
+  var tooBusy = false
   func rest() async throws -> Bool {
+    if tooBusy { throw Pause("You’re busy.") }
     log.append("rest")
     activity = .none
     return acted
@@ -42,9 +43,9 @@ private final class PretendDesktop: ScreenDesktop {
     pictures += 1
     return ScreenPicture(
       jpeg: Data("picture \(pictures)".utf8), size: CGSize(width: 1000, height: 600),
-      display: CGRect(x: 0, y: 0, width: 2000, height: 1200))
+      display: CGRect(x: 0, y: 0, width: 2000, height: 1200), outline: outline)
   }
-  func settle(_ pace: ScreenPace) async throws {}
+  func settle(_ pace: ScreenPace, since: TimeInterval) async throws {}
   func shifted(_ pixel: CGPoint) -> Bool {
     shifts -= 1
     return shifts >= 0
@@ -68,11 +69,60 @@ private final class PretendDesktop: ScreenDesktop {
     default: log.append("\(action)".components(separatedBy: "(")[0])
     }
   }
+  // What each listed control does when it is worked. Nothing means it is fine.
+  var refuse: (ControlStep) -> String? = { _ in nil }
+  var outline: Outline?
+  var words = ""
+  func text() -> String { words }
+  var selected = ""
+  func selection() -> String { selected }
+  // What only turns up during a plan: controls, texts and the page it asked for.
+  var later: [Outline.Control] = []
+  var shown: Set<String> = []
+  var hasPage = true
+  var isSameWindow = true
+  // The page to open is in a tab already.
+  var isOpen = false
+  var reuses: [Bool] = []
+  func start(before rest: ArraySlice<ControlStep>, visit: WindowWatch.Visit) {
+    if visit == .likely { log.append("link") }
+  }
+  func find(_ step: ControlStep, keepGoing: @escaping () -> Bool) async throws -> FoundControl {
+    waiting()
+    guard let control = later.first(where: { $0.label == step.name }) else {
+      throw TaskFailure("there is no “\(step.name ?? "")”.")
+    }
+    return FoundControl(control: control, app: "Sample", window: control.element)
+  }
+  var waiting: () -> Void = {}
+  func see(_ text: String, keepGoing: @escaping () -> Bool) async throws {
+    waiting()
+    guard keepGoing() else { throw TaskFailure("the user took over.") }
+    guard shown.contains(text) else { throw TaskFailure("“\(text)” didn’t show up.") }
+  }
+  func arrives(keepGoing: @escaping () -> Bool) async throws -> Bool {
+    log.append("arrived")
+    return hasPage
+  }
+  func isInFront(_ outline: Outline) -> Bool { isSameWindow }
+  func operate(_ step: ControlStep, on found: FoundControl?, keepGoing: @escaping () -> Bool)
+    async throws
+  {
+    if pace > .zero { try await Task.sleep(for: pace) }
+    if let problem = refuse(step) { throw TaskFailure(problem) }
+    if pace > .zero { try await Task.sleep(for: pace) }
+    guard keepGoing() else { throw TaskFailure("the user took over.") }
+    log.append("\(step)")
+  }
   func openApp(_ name: String) async throws {
     guard name != "Missing" else { throw TaskFailure("No exact app match.") }
     log.append("open \(name)")
   }
-  func openPage(_ url: URL?) async throws { log.append("open \(url?.absoluteString ?? "nothing")") }
+  func openPage(_ url: URL?, reusing: Bool) async throws -> Bool {
+    log.append("open \(url?.absoluteString ?? "nothing")")
+    reuses.append(reusing)
+    return reusing && isOpen
+  }
   func close() async { closed += 1 }
 }
 
@@ -82,10 +132,38 @@ private final class PretendModel: ScreenModel {
   var turns: [() throws -> ScreenReply] = []
   var inputs: [[[String: Any]]] = []
   var closed = 0
+  var finished = 0
+  // Questions about the world. One that isn't expected needs the screen.
+  var lookups: [() throws -> String?] = []
+  var questions: [String] = []
+  func answer(_ question: String, about: String) async throws -> String? {
+    guard !lookups.isEmpty else { return nil }
+    questions.append(question)
+    return try lookups.removeFirst()()
+  }
+  func finish() { finished += 1 }
   func warm() {}
   func close() { closed += 1 }
-  func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+  // Turns that go on until the user says something, and whether the
+  // conversation survives that.
+  var endless: [Int: Bool] = [:]
+  private var stopped = false
+  func interrupt() { stopped = true }
+  // What it has written so far, a moment apart, before a turn is complete.
+  var drafts: [Int: [() -> String?]] = [:]
+  func respond(_ input: [[String: Any]], drafting: @escaping @MainActor (String) -> Void)
+    async throws -> ScreenReply
+  {
     inputs.append(input)
+    stopped = false
+    for draft in drafts[inputs.count - 1] ?? [] {
+      if let text = draft() { drafting(text) }
+      try await Task.sleep(for: .milliseconds(40))
+    }
+    if let isRemembered = endless[inputs.count - 1] {
+      while !stopped { try await Task.sleep(for: .milliseconds(2)) }
+      throw Interrupted(isRemembered: isRemembered)
+    }
     return try turns.removeFirst()()
   }
 
@@ -146,6 +224,32 @@ enum ScreenTests {
   // Explicit opt-in only. No display capture, microphone, or desktop actions.
   static func probe(_ provider: ScreenProvider) async throws {
     let model = try SubscriptionModel(provider)
+    // The app also tries once more when the provider starts over.
+    func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
+      do { return try await model.respond(input) } catch is ConversationLost {
+        return try await model.respond(input)
+      }
+    }
+    if ProcessInfo.processInfo.environment["CUEGLIDE_TEST_CASE"] == "interrupted" {
+      Task {
+        try? await Task.sleep(for: .milliseconds(150))
+        model.interrupt()
+      }
+      do {
+        _ = try await respond([["role": "user", "content": "Take your time."]])
+        throw TaskFailure("The reply was not interrupted.")
+      } catch let stop as Interrupted where stop.isRemembered {}
+    }
+    if ProcessInfo.processInfo.environment["CUEGLIDE_TEST_CASE"] == "drafts" {
+      var drafts: [(String, TimeInterval)] = []
+      let reply = try await model.respond([["role": "user", "content": "Write a plan."]]) {
+        drafts.append(($0, ProcessInfo.processInfo.systemUptime))
+      }
+      let end = ProcessInfo.processInfo.systemUptime
+      guard drafts.map(\.0) == ["key A", "key A\nkey B"], end - drafts[0].1 > 0.15,
+        case .tool(_, "controls", _)? = reply.calls.first
+      else { throw TaskFailure("The lines came too late: \(drafts)") }
+    }
     let image = NSImage(size: NSSize(width: 400, height: 150), flipped: false) { rect in
       NSColor.white.setFill()
       rect.fill()
@@ -160,7 +264,7 @@ enum ScreenTests {
       throw TaskFailure("Couldn’t render the test card.")
     }
     let url = "data:image/jpeg;base64," + (try Pixels.jpeg(bitmap)).base64EncodedString()
-    let first = try await model.respond([
+    let first = try await respond([
       [
         "role": "user",
         "content": [
@@ -176,7 +280,7 @@ enum ScreenTests {
     guard case .computer(_, let actions, _)? = first.calls.first,
       actions == [.type("LIME 472")]
     else { throw TaskFailure("Unexpected response to card.") }
-    let second = try await model.respond([
+    let second = try await respond([
       [
         "role": "user",
         "content": [
@@ -187,10 +291,34 @@ enum ScreenTests {
         ],
       ]
     ])
-    guard second.calls.isEmpty, second.text == "LIME 472" else {
+    if case .tool(_, "controls", let arguments)? = second.calls.first {
+      guard arguments["steps"] as? String == "say LIME 472" else {
+        throw TaskFailure("Unexpected list of steps.")
+      }
+      model.finish()
+      try await Task.sleep(for: .milliseconds(200))
+    } else if !second.calls.isEmpty || second.text != "LIME 472" {
       throw TaskFailure("Unexpected follow-up.")
     }
     print("Passed synthetic image, action and follow-up for " + provider.title)
+  }
+
+  // Explicit opt-in only. Asks one question about the world.
+  static func ask(_ provider: ScreenProvider, _ question: String) async throws {
+    let model = try SubscriptionModel(provider)
+    let answer = try await model.answer(question, about: Lookup.about)
+    print(answer ?? "Needs the screen.")
+  }
+
+  // The conversation of a web drawing, with no browser. The photo it accepts
+  // has to come again if that conversation gets lost.
+  static func draw(_ provider: ScreenProvider) async throws {
+    let planner = BrowserDrawing.Planner(provider)
+    let photo = Data("photo".utf8)
+    for text in ["Review this photo.", "Draw it."] {
+      let steps = try await planner.plan(text, image: text == "Draw it." ? nil : photo)
+      print(steps.map(\.action).joined(separator: " "))
+    }
   }
 
   static func run() async throws {
@@ -205,10 +333,16 @@ enum ScreenTests {
     try await safety()
     try await recovery()
     try await listening()
+    try await interruptions()
+    try await readings()
+    try await controls()
+    questions()
+    try await lookups()
     routing()
     try await subscriptions()
     try await batches()
     try await strokes()
+    TabTests.check()
     try await browserDrawing()
     try await DrawingTests.check()
     try await connection()
@@ -310,8 +444,20 @@ enum ScreenTests {
 
     expect(Risk.holdsPrivateNumber("4242 4242 4242 4242") && Risk.holdsPrivateNumber("123-45-6789"))
     expect(!Risk.holdsPrivateNumber("Call 415 555 0134 or order 1234567890123456"))
-    expect(Approval("Send “Hi” to Sam").covers(.send) && !Approval("Send it").covers(.delete))
-    expect(!Approval("Send it", seconds: 0).covers(.send))
+    let inbox = ScreenFocus(bundle: "com.apple.Safari", window: "Inbox (3) - Gmail")
+    var later = inbox
+    later.window = "(4) Inbox - Gmail"
+    func approved(_ step: String, _ risk: Risk, _ focus: ScreenFocus) -> Bool {
+      Approval(step, in: inbox).covers(risk, in: focus)
+    }
+    expect(approved("Send “Hi” to Sam", .send, inbox) && !approved("Send it", .delete, inbox))
+    expect(!Approval("Send it", in: inbox, seconds: 0).covers(.send, in: inbox))
+    // A counter in the title is not another window. Another tab or app is.
+    expect(approved("Send it", .send, later))
+    later.window = "Slack - general"
+    expect(!approved("Send it", .send, later))
+    expect(
+      !approved("Send it", .send, ScreenFocus(bundle: "com.apple.mail", window: inbox.window)))
     expect(
       MacDesktop.isHidden("com.1password.1password") && !MacDesktop.isHidden("com.apple.Notes"))
     expect(ModelKey.isValid("sk-proj-" + String(repeating: "a1", count: 20)))
@@ -337,10 +483,23 @@ enum ScreenTests {
     expect(!pace.isOver(start: 10, changed: 10.4, now: 10.45))
     expect(pace.isOver(start: 10, changed: 10.4, now: 10.51))
     expect(pace.isOver(start: 10, changed: 10.99, now: 11))
+    let click = ScreenAction.click(.left, .zero, [])
+    for (last, next, wanted) in [
+      (.move(.zero), click, nil), (.type("Ana"), click, .known),
+      (.type("Ana"), .press(["ENTER"]), .known), (.type("An"), .press(["DOWN"]), .between),
+      (.press(["TAB"]), .type("x"), .known), (.press(["SHIFT", "TAB"]), .type("x"), .known),
+      (.press(["ENTER"]), click, .between), (.press(["CMD", "TAB"]), click, .between),
+      (.press(["CMD+N"]), .type("x"), .between), (click, .type("x"), .between),
+      (click, click, .between), (.scroll(.zero, 0, 300, []), click, .between),
+    ] as [(ScreenAction, ScreenAction, ScreenPace?)] {
+      let pace = ScreenPace.between(last, next)
+      expect(pace?.react == wanted?.react, "\(last), \(next)")
+    }
 
     let screen = CGSize(width: 1470, height: 956)
     expect(!LiveScreen.matters([CGRect(x: 5, y: 5, width: 2, height: 20)], in: screen))
     expect(LiveScreen.matters([CGRect(x: 0, y: 0, width: 300, height: 200)], in: screen))
+    motion(in: screen)
 
     func drawn(_ text: String) -> CGImage {
       let context = CGContext(
@@ -603,6 +762,23 @@ enum ScreenTests {
     expect(once.reviews == ["Send “Hi” to Sam?", "Click “Send” in Mail?"])
     expect(once.model.told(1).contains("Approved."))
 
+    // Approval in one app doesn’t carry over to another, or to another window.
+    for change in ["app", "window"] {
+      let elsewhere = Stage()
+      elsewhere.desktop.target = send
+      elsewhere.answers = ["confirm", "reply\tno"]
+      elsewhere.plan(
+        { tool("confirm", ["step": "Send “Hi” to Sam in Slack"]) },
+        {
+          if change == "app" { elsewhere.desktop.focused.bundle = "com.apple.mail" }
+          if change == "window" { elsewhere.desktop.focused.window = "Another chat" }
+          return steps(button)
+        }, { words("Ok.") })
+      _ = try await elsewhere.run()
+      expect(elsewhere.reviews.last == "Click “Send” in Mail?", change)
+      expect(elsewhere.reviews.count == 2 && elsewhere.desktop.log.isEmpty, change)
+    }
+
     // Approval to send is not approval to delete.
     let other = Stage()
     other.desktop.target = ScreenTarget(label: "Delete", role: "AXButton", app: "Mail")
@@ -861,20 +1037,40 @@ enum ScreenTests {
     expect(ScreenProvider.chatgpt.consent != ScreenProvider.claude.consent)
     let isolated = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: isolated) }
-    let control = ScreenControl(provider: .chatgpt, consent: isolated.appending(path: "allow"))
-    expect(!control.isOn)
+    let allow = isolated.appending(path: "allow")
+    let control = ScreenControl(provider: .chatgpt, consent: allow, carefully: false)
+    expect(!control.isOn && control.trustsDirectCommands)
     do {
       _ = try await control.agent()
       expect(false)
     } catch is TaskFailure {}
-    try await control.agree { text in expect(text.contains("ChatGPT")) }
-    expect(control.isOn && !control.trustsDirectCommands)
+    try await control.agree { text in
+      expect(text.contains("ChatGPT") && text.contains("clicks and types by itself"), text)
+    }
+    expect(control.isOn)
+    // Agreeing to the earlier terms, when every step was reviewed, is not enough.
+    try Data().write(to: allow)
+    expect(!control.isOn)
+    let careful = ScreenControl(provider: .chatgpt, consent: allow, carefully: true)
+    expect(!careful.trustsDirectCommands)
+    try await careful.agree { text in expect(text.contains("asks before every click"), text) }
+    expect(try SubscriptionModel(.chatgpt, carefully: true).reviewsActions)
+    expect(try !SubscriptionModel(.chatgpt).reviewsActions)
     let (text, image) = SubscriptionModel.unpack([
       ["role": "user", "content": [["text": "Search"], ["image_url": "first"]]],
       ["output": ["image_url": "current"]],
       ["role": "user", "content": [["text": "Actually stop"]]],
     ])
     expect(text.contains("Search") && text.hasSuffix("Actually stop") && image == "current")
+    // Results come back as text, and the screen never looks like the user speaking.
+    let (result, shown) = SubscriptionModel.unpack([
+      ["type": "function_call_output", "output": "Approved."],
+      [
+        "type": "function_call_output",
+        "output": [["text": "Opened."], ["text": "<controls>x"], ["image_url": "new"]],
+      ],
+    ])
+    expect(result == "result: Approved.\nresult: Opened.\n<controls>x" && shown == "new", result)
     func parse(_ name: String, _ text: String = "", _ x: Int = 10) throws -> ScreenReply {
       try SubscriptionModel.decode(
         JSONEncoder().encode(
@@ -887,49 +1083,51 @@ enum ScreenTests {
       } catch is TaskFailure {}
     }
     expect(try parse("finish", "Done").text == "Done")
-    for bad in [
-      "file:///a", "http://example.org", "https://user:pass@example.org/", "javascript:alert(1)",
+    expect(try parse("finish", String(repeating: "long ", count: 800)).text.count > 3000)
+    for (action, name, key) in [
+      ("controls", "controls", "steps"), ("open_url", "open_url", "url"),
+      ("open_app", "open_app", "name"), ("confirm", "confirm", "step"),
     ] {
-      expect((try? parse("open_url", bad)) == nil)
-    }
-    for allow in [false, true] {
-      let page = Stage()
-      page.model.reviewsActions = true
-      page.answers = [allow ? "confirm" : "reply\tNo, use the other shop"]
-      page.plan({ try parse("open_url", "https://example.org/work") }, { words("Done") })
-      expect(try await page.run() == "Done")
-      expect(page.reviews.count == 1 && page.reviews[0].contains("https://example.org/work"))
-      expect(page.desktop.log == (allow ? ["open https://example.org/work"] : []))
-      let (text, image) = SubscriptionModel.unpack(page.model.inputs[1])
-      if allow {
-        expect(text.contains("Opened.") && image != nil)
-      } else {
-        // The model hears the correction. It must not turn up as the next request.
-        expect(text.contains("Not approved.") && text.contains("No, use the other shop"))
-        expect(page.ears.quiet)
+      guard case .tool(_, name, let arguments)? = try parse(action, "a\nb").calls.first else {
+        return expect(false, action)
       }
+      expect(arguments[key] as? String == "a\nb", action)
     }
-    // The other person can see a visit to their LinkedIn profile, so it asks,
-    // unless the user wanted to go there.
-    for (request, questions) in [("find out who Alex Lee is", 1), ("open Alex on LinkedIn", 0)] {
-      let visit = Stage()
-      visit.answers = ["confirm"]
-      let profile = ["url": "https://in.linkedin.com/in/alex-lee"]
-      visit.plan({ tool("open_url", profile) }, { words("Done") })
-      _ = try await visit.run(request)
-      expect(visit.reviews.count == questions && visit.desktop.log.count == 1, request)
+    guard case .tool(_, "read", _)? = try parse("read").calls.first else { return expect(false) }
+    expect((try? parse("controls")) == nil && (try? parse("confirm")) == nil)
+    // A correction at a question is a change of plan, not the end of the task.
+    for action in ["type", "click", "keypress"] {
+      let denied = Stage()
+      denied.model.reviewsActions = true
+      denied.answers = ["reply\tno, make it Friday"]
+      denied.plan({ try parse(action, action == "click" ? "" : "A") }, { words("Friday it is.") })
+      expect(try await denied.run() == "Friday it is.", action)
+      expect(denied.desktop.log.isEmpty && denied.reviews.count == 1, action)
+      expect(denied.model.told(1).contains("the user didn’t approve it."), action)
+      expect(denied.model.told(1).hasSuffix("user: no, make it Friday"), action)
     }
-    let denied = Stage()
-    denied.model.reviewsActions = true
-    denied.answers = ["reply\tno"]
-    denied.plan({ try parse("type", "Draft") })
+    let stopped = Stage()
+    stopped.model.reviewsActions = true
+    stopped.answers = ["cancel"]
+    stopped.plan({ try parse("type", "Draft") })
     do {
-      _ = try await denied.run()
+      _ = try await stopped.run()
       expect(false)
     } catch let stop as TaskFailure {
       expect(stop.isCancelled)
     }
-    expect(denied.desktop.log.isEmpty && denied.reviews.first?.contains("Draft") == true)
+    // Something else took its place while they decided. Look again.
+    let swapped = Stage()
+    swapped.model.reviewsActions = true
+    swapped.answers = ["confirm"]
+    var reads = 0
+    swapped.desktop.asked = {
+      reads += 1
+      if reads == 2 { swapped.desktop.target.label = "Delete" }
+    }
+    swapped.plan({ try parse("click") }, { words("Ok.") })
+    expect(try await swapped.run() == "Ok.")
+    expect(swapped.desktop.log.isEmpty && swapped.model.told(1).contains("the screen changed"))
     let approved = Stage()
     approved.model.reviewsActions = true
     approved.answers = ["confirm"]
@@ -950,11 +1148,28 @@ enum ScreenTests {
       [click, Proposal(action: "keypress", text: "ENTER", x: 0, y: 0, dy: 0)],
       [click, Proposal(action: "finish", text: "OK", x: 0, y: 0, dy: 0)],
       [Proposal(action: "fill", text: "a\u{2028}b", x: 0, y: 0, dy: 0)],
+      [click, Proposal(action: "confirm", text: "Send it", x: 0, y: 0, dy: 0)],
+      [
+        Proposal(action: "confirm", text: "Send it", x: 0, y: 0, dy: 0),
+        Proposal(action: "finish", text: "Sent", x: 0, y: 0, dy: 0),
+      ],
     ] {
       do {
         _ = try parse(bad)
         expect(false)
       } catch is TaskFailure {}
+    }
+    // A question and its step share a reply. A “no” stops both.
+    for answer in ["confirm", "reply\tno, wait"] {
+      let s = Stage()
+      s.desktop.target = ScreenTarget(label: "Send", role: "AXButton", app: "Sample")
+      s.answers = [answer]
+      s.plan(
+        { try parse([Proposal(action: "confirm", text: "Send “Hi”", x: 0, y: 0, dy: 0), click]) },
+        { words("Ok.") })
+      _ = try await s.run()
+      expect(s.reviews == ["Send “Hi”?"] && s.model.inputs.count == 2, answer)
+      expect(s.desktop.log == (answer == "confirm" ? ["click 10,20"] : []), answer)
     }
     let field = AXUIElementCreateApplication(10071)
     let other = AXUIElementCreateApplication(10072)
@@ -984,14 +1199,9 @@ enum ScreenTests {
     expect(group.reviews == ["Click “Filter” in Sample?", "Fill “Search” in Sample?\nmuseum"])
 
     let denied = make([fill])
-    denied.answers = ["reply\tno"]
-    do {
-      _ = try await denied.run()
-      expect(false)
-    } catch let e as TaskFailure {
-      expect(e.isCancelled)
-    }
-    expect(denied.desktop.log.isEmpty)
+    denied.answers = ["reply\tno, theatres"]
+    expect(try await denied.run() == "Checked." && denied.desktop.log.isEmpty)
+    expect(denied.model.told(1).hasSuffix("user: no, theatres"))
 
     for change in ["different field", "secret", "window", "nonempty", "speech"] {
       let s = make([fill])
@@ -1068,14 +1278,9 @@ enum ScreenTests {
     expect(approved.desktop.log == ["drag"] && approved.desktop.pictures == 2)
     expect(approved.reviews.count == 1 && approved.reviews[0].contains("Drag in Sample through 3"))
     let denied = drawing()
-    denied.answers = ["reply\tno"]
-    do {
-      _ = try await denied.run()
-      expect(false)
-    } catch let e as TaskFailure {
-      expect(e.isCancelled)
-    }
-    expect(denied.desktop.log.isEmpty)
+    denied.answers = ["reply\tno, smaller"]
+    expect(try await denied.run() == "Done" && denied.desktop.log.isEmpty)
+    expect(denied.model.told(1).hasSuffix("user: no, smaller"))
     for issue in [
       "outside", "private", "secret", "protected target", "risky", "other app", "new window",
       "changed",
@@ -1100,56 +1305,815 @@ enum ScreenTests {
           }
         }
       }
-      do {
-        _ = try await s.run()
-        expect(false, issue)
-      } catch is TaskFailure {}
+      if ["new window", "changed"].contains(issue) {
+        // It moved while the user decided, so the model looks again.
+        expect(try await s.run() == "Done" && s.reviews.count == 1, issue)
+        expect(s.model.told(1).contains("the screen changed"), issue)
+      } else {
+        do {
+          _ = try await s.run()
+          expect(false, issue)
+        } catch is TaskFailure {}
+        expect(s.reviews.isEmpty, issue)
+      }
       expect(s.desktop.log.isEmpty, issue)
-      expect(s.reviews.count == (["new window", "changed"].contains(issue) ? 1 : 0), issue)
     }
+  }
+
+  private static func controls() async throws {
+    let names: [(Outline.Kind, String)] = [
+      (.field, "Email"), (.field, "City"), (.checkbox, "Keep a copy"), (.choice, "Country"),
+      (.button, "Send"), (.button, "Next"),
+    ]
+    func form() -> Stage {
+      let s = Stage()
+      s.desktop.outline = Outline(
+        app: "Sample", title: "Form", window: AXUIElementCreateApplication(10090),
+        found: names.map { kind, label in
+          Outline.Control(
+            element: AXUIElementCreateApplication(10091), role: "", kind: kind, label: label)
+        }
+      ) { $0 }
+      return s
+    }
+    func plan(_ lines: String) -> ScreenReply { tool("controls", ["steps": lines]) }
+
+    // A whole form and the answer take one reply and one picture.
+    let whole = form()
+    whole.plan({ plan("fill 1 ana@example.com\nfill 2 Lima\ncheck 3\nchoose 4 Peru\nsay All in.") })
+    expect(try await whole.run() == "All in.")
+    expect(
+      whole.desktop.log == [
+        "fill(1, \"ana@example.com\")", "fill(2, \"Lima\")", "set(3, true)", "choose(4, \"Peru\")",
+      ])
+    expect(whole.desktop.pictures == 1 && whole.model.inputs.count == 1 && whole.reviews.isEmpty)
+    expect(whole.model.finished == 1 && whole.events.contains("step Filling in “Email”"))
+    expect(
+      whole.model.told(0).contains("<controls app=\"Sample\" window=\"Form\">\n1 field “Email”"))
+    // The model still owes the service that result. It goes first next time.
+    whole.plan({ words("Lima.") })
+    expect(try await whole.run("which city") == "Lima.")
+    expect(whole.model.told(1).hasPrefix("function_call_output: Every line worked, and the user"))
+
+    // After a click, only a new picture can tell whether it worked.
+    let next = form()
+    next.plan({ plan("fill 1 ana@example.com\npress 6\nsay Done.") }, { words("Next page.") })
+    expect(try await next.run() == "Next page." && next.desktop.pictures == 2)
+    expect(
+      next.model.told(1).contains("Check the picture, then finish.") && next.model.finished == 0)
+    expect(next.model.told(1).contains("<controls"))
+
+    // The question and the step it is about come in one reply.
+    let send = form()
+    send.answers = ["confirm"]
+    send.plan({ plan("fill 1 Hi\nconfirm Send “Hi” to Sam.\npress 5") }, { words("Sent.") })
+    expect(try await send.run() == "Sent." && send.reviews == ["Send “Hi” to Sam?"])
+    expect(send.desktop.log == ["fill(1, \"Hi\")", "press(5)"])
+    // Without it, Cueglide asks by itself. A correction there changes the plan.
+    let asked = form()
+    asked.answers = ["reply\tno, call him"]
+    asked.plan({ plan("press 5\nfill 1 Hi") }, { words("Calling.") })
+    expect(try await asked.run() == "Calling." && asked.reviews == ["Click “Send” in Sample?"])
+    expect(
+      asked.desktop.log.isEmpty && asked.model.told(1).contains("Stopped at line 1 of 2: the user"))
+    expect(asked.model.told(1).hasSuffix("user: no, call him"))
+    let card = form()
+    card.answers = ["reply\tno"]
+    card.plan({ plan("fill 1 4242 4242 4242 4242") }, { words("Ok.") })
+    _ = try await card.run()
+    expect(card.reviews == ["Type a card or ID number in Sample?"] && card.desktop.log.isEmpty)
+
+    // It stops at the first thing that goes wrong and says what was done.
+    let stuck = form()
+    stuck.desktop.refuse = { $0 == .fill(2, "Lima") ? "it’s disabled." : nil }
+    stuck.plan(
+      { plan("fill 1 a\nfill 2 Lima\ncheck 3") }, { plan("press 40") }, { plan("jump 3") },
+      {
+        words("Ok.")
+      })
+    _ = try await stuck.run()
+    let told = stuck.model.told(1)
+    expect(
+      told.contains("Stopped at line 2 of 3: it’s disabled. The lines before it worked."), told)
+    expect(stuck.desktop.log == ["fill(1, \"a\")"])
+    expect(stuck.model.told(2).contains("there is no control 40."))
+    expect(stuck.model.told(3).contains("“jump 3” isn’t a step."))
+
+    // Speaking stops it between two steps, and the words change the plan.
+    let spoken = form()
+    spoken.desktop.pace = .milliseconds(30)
+    spoken.desktop.refuse = { step in
+      if step == .fill(2, "Lima") { spoken.inbox.push("say\tactually Quito") }
+      return nil
+    }
+    spoken.plan({ plan("fill 1 a\nfill 2 Lima\nsay Done.") }, { words("Quito it is.") })
+    expect(try await spoken.run() == "Quito it is." && spoken.desktop.log == ["fill(1, \"a\")"])
+    expect(spoken.model.told(1).contains("the user started speaking"))
+    expect(spoken.model.told(1).hasSuffix("user: actually Quito"))
+
+    // Return in a chat still asks, and shows what would go out.
+    let chat = form()
+    chat.desktop.focused = ScreenFocus(
+      app: "Slack", bundle: "com.tinyspeck.slackmacgap", role: "AXTextArea")
+    chat.answers = ["confirm"]
+    chat.plan({ plan("fill 1 On my way\nkey ENTER") }, { words("Sent.") })
+    _ = try await chat.run()
+    expect(chat.reviews == ["Send this in Slack?\nOn my way"], "\(chat.reviews)")
+    expect(chat.desktop.log == ["fill(1, \"On my way\")", "press ENTER"])
+
+    // Asked before every step, if that is what the user chose.
+    let careful = form()
+    careful.model.reviewsActions = true
+    careful.answers = ["confirm", "confirm", "reply\tno"]
+    careful.plan({ plan("fill 1 Hi\npress 6\nmenu File > Save") }, { words("Ok.") })
+    _ = try await careful.run()
+    expect(
+      careful.reviews == [
+        "Fill in “Email” in Sample?\nHi", "Click “Next” in Sample?",
+        "Choose “File → Save” in Sample?",
+      ])
+    expect(careful.desktop.log == ["fill(1, \"Hi\")", "press(6)"])
+
+    try await plans(form, plan)
+    try await drafts(form, plan)
+    try await news(form, plan)
+
+    let page = form()
+    page.desktop.words = "All of the page"
+    page.plan({ tool("read", [:]) }, { words("It’s short.") })
+    _ = try await page.run()
+    expect(page.model.told(1) == "function_call_output: <text>\nAll of the page\n</text>")
+    let blank = Stage()
+    blank.plan({ tool("read", [:]) }, { plan("press 1") }, { words("Ok.") })
+    _ = try await blank.run()
+    expect(blank.model.told(1).contains("doesn’t share its text"))
+    expect(blank.model.told(2).contains("no list of controls"))
+  }
+
+  // A whole job in one reply: other pages, controls that turn up later, and a
+  // check of the result.
+  private static func plans(_ form: () -> Stage, _ plan: @escaping (String) -> ScreenReply)
+    async throws
+  {
+    func control(_ kind: Outline.Kind, _ label: String) -> Outline.Control {
+      Outline.Control(
+        element: AXUIElementCreateApplication(10092), role: "", kind: kind, label: label)
+    }
+    let mail = form()
+    mail.desktop.later = [control(.field, "Subject"), control(.button, "Send")]
+    mail.desktop.shown = ["Message sent"]
+    mail.answers = ["confirm"]
+    let lines = """
+      open mail.example.com/new
+      fill "Subject" Lunch
+      confirm Send “Lunch” to Sam
+      press "Send"
+      see "Message sent"
+      say Sent.
+      """
+    mail.plan({ plan(lines) })
+    expect(try await mail.run() == "Sent." && mail.desktop.pictures == 1)
+    expect(
+      mail.desktop.log == [
+        "open https://mail.example.com/new", "fill(“Subject”, \"Lunch\")", "press(“Send”)",
+      ], "\(mail.desktop.log)")
+    // A question about a page waits until the user can see it.
+    let early = form()
+    early.answers = ["reply\tno"]
+    early.plan({ plan("open mail.example.com/new\nconfirm Send it") }, { words("Ok.") })
+    _ = try await early.run()
+    expect(early.desktop.log == ["open https://mail.example.com/new", "arrived"])
+    // Moving the pointer while it waits stops nothing. Clicking does.
+    for acted in [false, true] {
+      let busy = form()
+      busy.desktop.later = [control(.button, "Copy link")]
+      busy.desktop.acted = acted
+      busy.desktop.waiting = { busy.desktop.activity = .pointer }
+      busy.plan({ plan("press 6\npress \"Copy link\"") }, { words("Ok.") })
+      _ = try await busy.run()
+      let told = busy.model.told(1).contains("the user used the mouse or keyboard")
+      expect(told == acted && busy.desktop.log.count == (acted ? 2 : 3), "\(busy.desktop.log)")
+    }
+    expect(mail.reviews == ["Send “Lunch” to Sam?"] && mail.model.finished == 1)
+    expect(mail.events.contains("step Opening mail.example.com"))
+    expect(mail.events.contains("step Waiting for “Message sent”"))
+
+    // The name the model gives doesn’t matter for the question. The button’s own does.
+    let sly = form()
+    sly.desktop.later = [control(.button, "Delete")]
+    sly.answers = ["reply\tno"]
+    sly.plan({ plan("press 6\npress \"Delete\"") }, { words("Ok.") })
+    _ = try await sly.run()
+    expect(sly.reviews == ["Click “Delete” in Sample?"] && sly.desktop.log == ["press(6)"])
+
+    // It stops where something doesn’t turn up, with a new picture.
+    let lost = form()
+    lost.plan(
+      { plan("press 6\npress \"Copy link\"") }, { plan("press 6\nsee \"Saved\"\nsay Done.") },
+      { words("Ok.") })
+    _ = try await lost.run()
+    expect(lost.model.told(1).contains("Stopped at line 2 of 2: there is no “Copy link”."))
+    expect(lost.model.told(2).contains("“Saved” didn’t show up.") && lost.desktop.pictures == 3)
+
+    // An address is done once its page is there. Any other step needs a look.
+    let news = form()
+    news.plan({ plan("open https://news.example.com\nsay Here you go.") })
+    expect(try await news.run() == "Here you go." && news.desktop.pictures == 1)
+    let down = form()
+    down.desktop.hasPage = false
+    down.plan({ plan("open https://news.example.com\nsay Here you go.") }, { words("It’s down.") })
+    expect(try await down.run() == "It’s down.")
+    let both = form()
+    both.plan(
+      { plan("press 6\nopen https://news.example.com\nsay Here.") }, { words("Checked.") })
+    expect(try await both.run() == "Checked.")
+    let app = form()
+    app.plan({ plan("open Notes\nsay It’s open.") })
+    expect(try await app.run() == "It’s open." && app.desktop.log == ["open Notes"])
+    let none = form()
+    none.plan({ plan("open Missing\nsay Done.") }, { words("No such app.") })
+    expect(try await none.run() == "No such app.")
+    expect(none.model.told(1).contains("Stopped at line 1 of 2: No exact app match."))
+    // An address that carries something private still asks.
+    let card = form()
+    card.answers = ["reply\tno"]
+    card.plan({ plan("open https://a.example/?n=4242424242424242") }, { words("Ok.") })
+    _ = try await card.run()
+    expect(card.reviews.count == 1 && card.desktop.log.isEmpty)
+
+    // Someone who wants a question before every step gets one for a page too.
+    // The words of a “no” are for this task, and not the next request.
+    for allow in [true, false] {
+      let page = form()
+      page.model.reviewsActions = true
+      page.answers = [allow ? "confirm" : "reply\tno, use the other shop"]
+      page.plan({ tool("open_url", ["url": "https://a.example/work"]) }, { words("Done.") })
+      expect(try await page.run() == "Done." && page.ears.quiet)
+      expect(page.reviews == ["Open this page?\nhttps://a.example/work"])
+      expect(page.desktop.log == (allow ? ["open https://a.example/work"] : []))
+      expect(page.model.told(1).contains(allow ? "Opened." : "the user didn’t approve it."))
+      expect(allow || page.model.told(1).hasSuffix("user: no, use the other shop"))
+    }
+    // The other person can see a visit to their LinkedIn profile, so it asks,
+    // unless the user wanted to go there.
+    for (request, questions) in [("find out who Alex Lee is", 1), ("open Alex on LinkedIn", 0)] {
+      let visit = form()
+      visit.answers = ["confirm"]
+      visit.plan({ plan("open https://in.linkedin.com/in/alex-lee\nsay Here.") })
+      expect(try await visit.run(request) == "Here.")
+      expect(visit.desktop.log.first == "open https://in.linkedin.com/in/alex-lee", request)
+      expect(visit.reviews.count == questions, request)
+      expect(visit.reviews.allSatisfy { $0.contains("may see your visit") })
+    }
+
+    // A tab the user had open comes back as they left it, and the model knows.
+    // A plan can go on working there, so it gets a tab of its own.
+    let old = form()
+    old.desktop.isOpen = true
+    let feed = "https://a.example/feed"
+    old.plan({ tool("open_url", ["url": feed]) }, { plan("open \(feed)\nsay Here.") })
+    expect(try await old.run() == "Here." && old.model.inputs.count == 2)
+    expect(old.model.told(1).contains("open in a tab already"), old.model.told(1))
+    expect(old.desktop.reuses == [true, false])
+
+    // Numbers are for the window in the picture, and nothing else.
+    let away = form()
+    away.plan({ plan("open Notes\nfill 1 Hi") }, { plan("press 6\nfill 1 Hi") }, { words("Ok.") })
+    away.desktop.isSameWindow = false
+    _ = try await away.run()
+    for turn in [1, 2] {
+      expect(away.model.told(turn).contains("the numbers were for the window before this one."))
+    }
+    expect(away.desktop.log == ["open Notes", "press(6)"], "\(away.desktop.log)")
+    let same = form()
+    same.plan({ plan("press 6\nfill 1 Hi\nfill 2 Lima") }, { words("Ok.") })
+    _ = try await same.run()
+    expect(same.desktop.log.count == 3)
+
+    // The text of the page it went to comes back in the same reply.
+    let read = form()
+    read.desktop.words = "Top stories"
+    read.plan({ plan("open https://news.example.com\nread") }, { words("Three stories.") })
+    expect(try await read.run() == "Three stories.")
+    expect(read.model.told(1).contains("<text>\nTop stories\n</text>"))
+    expect(read.model.told(1).contains("<controls") && read.desktop.pictures == 2)
+
+    // Words said while it waits stop it there.
+    let spoken = form()
+    spoken.desktop.waiting = { spoken.inbox.push("say\tactually wait") }
+    spoken.plan({ plan("press 6\nsee \"Saved\"") }, { words("Waiting.") })
+    expect(try await spoken.run() == "Waiting.")
+    let heard = spoken.model.told(1)
+    expect(heard.contains("Stopped at line 2 of 2: the user started speaking."), heard)
+  }
+
+  // A request about what is written there comes with the words.
+  private static func readings() async throws {
+    for text in [
+      "summarize this page", "Summarise this", "what does this article say about inflation",
+      "translate this to Spanish", "Explain this error", "give me the key points of this email",
+      "reply to this email and say I’m in", "is there a phone number on this page",
+      "what’s this about", "who wrote this article", "read this to me",
+      "how many comments mention the price", "What is the refund policy on this site",
+      "find the deadline in this document", "Can you proofread my email", "what does it say",
+    ] { expect(Reading.isAboutText(text), text) }
+    for text in [
+      "click the blue button", "close this window", "fill in this form with my details",
+      "open the second link on this page", "mark this email as read", "send it", "play this song",
+      "make this bold", "Say hi to Sam in this chat", "move this file to the trash", "scroll down",
+      "draw a cat here", "turn on dark mode",
+    ] { expect(!Reading.isAboutText(text), text) }
+
+    let stage = Stage()
+    stage.desktop.words = "Prices rose by 3%."
+    stage.plan(
+      { words("Prices went up.") }, { words("By 3%.") }, { words("Clicked.") }, { words("Hola.") })
+    _ = try await stage.run("summarize this page")
+    expect(stage.model.told(0).contains("<text>\nPrices rose by 3%.\n</text>"), stage.model.told(0))
+    // The same words don’t go twice, and other requests go without them.
+    _ = try await stage.run("how much does this page say they rose")
+    expect(stage.model.told(1).contains("<text>\n(The same as before.)\n</text>"))
+    _ = try await stage.run("click the button")
+    expect(!stage.model.told(2).contains("text"), stage.model.told(2))
+    // A conversation that starts over needs them again.
+    let lost = Stage()
+    lost.desktop.words = "Prices rose by 3%."
+    lost.plan({ words("Up.") }, { throw ConversationLost() }, { words("3%.") }, { words("Yes.") })
+    for _ in 1...3 { _ = try await lost.run("summarize this page") }
+    expect(lost.model.told(2).contains("<text>\nPrices"), lost.model.told(2))
+    expect(lost.model.told(3).contains("(The same as before.)"), lost.model.told(3))
+    // What the user selected is what they mean.
+    stage.desktop.selected = "Hello."
+    _ = try await stage.run("translate this to Spanish")
+    let told = stage.model.told(3)
+    expect(told.contains("<text selected by the user>\nHello.\n</text>"), told)
+    expect(!told.contains("Prices rose"), told)
+    let (text, _) = SubscriptionModel.unpack(stage.model.inputs[3])
+    expect(text.contains("\n<text selected") && !text.contains("user: <text"), text)
+  }
+
+  // Every picture of a web page brings its text, and later what has changed there.
+  private static func news(_ form: () -> Stage, _ plan: @escaping (String) -> ScreenReply)
+    async throws
+  {
+    func lines(_ range: ClosedRange<Int>) -> String {
+      range.map { "Line \($0)" }.joined(separator: "\n")
+    }
+    let shop = "Shop\nYour cart is empty.\nBlue lamp\nRed lamp"
+    func news(_ text: String, _ old: String = "") -> [String] {
+      var known = KnownText()
+      known.tell(old)
+      return known.news(in: text, isAll: false)
+    }
+    expect(news(shop) == ["<text>\n\(shop)\n</text>"])
+    expect(news(shop, shop) == ["<text>\n(The same as before.)\n</text>"])
+    expect(
+      news("Shop\n1 item in your cart\nBlue lamp\nRed lamp", shop) == [
+        "<text that is new>\n1 item in your cart\n</text>",
+        "<text that is gone>\nYour cart is empty.\n</text>",
+      ])
+    // Once more is new as well.
+    expect(news(shop + "\nBlue lamp", shop) == ["<text that is new>\nBlue lamp\n</text>"])
+    expect(
+      news("Shop\nYour cart is empty.\nRed lamp", shop) == [
+        "<text that is gone>\nBlue lamp\n</text>"
+      ])
+    // Another page comes whole, also if the menu stays or the order is different.
+    for page in [
+      "Weather", "Shop\nPay here", shop + "\nA\nB\nC\nD\nE",
+      "Shop\nYour cart is empty.\nRed lamp\nBlue lamp",
+    ] { expect(news(page, shop) == ["<text>\n\(page)\n</text>"], page) }
+
+    // Only the start of a long page comes, until a question needs all of it.
+    let long = lines(1...900)
+    var known = KnownText()
+    let start = known.news(in: long, isAll: false)[0]
+    expect(start.hasPrefix("<text>\nLine 1\n") && start.count < 4100, start)
+    expect(start.hasSuffix("\n(The rest is cut off. Use read for it.)\n</text>"), start)
+    let hello = "<text that is new>\nHello\n</text>"
+    expect(known.news(in: "Hello\n" + long, isAll: false) == [hello])
+    expect(known.news(in: long, isAll: true) == ["<text>\n\(long)\n</text>"])
+    expect(known.news(in: long + "\nHello", isAll: true) == [hello])
+    // The same goes for a long part that is new.
+    let longer = lines(1...1700)
+    expect(known.news(in: longer, isAll: false)[0].contains("Use read for it."))
+    expect(known.news(in: longer, isAll: true) == ["<text>\n\(longer)\n</text>"])
+    // A short page is whole, so a question about it needs no more.
+    known.forget()
+    _ = known.news(in: long, isAll: false)
+    expect(known.news(in: shop, isAll: false) == ["<text>\n\(shop)\n</text>"])
+    expect(known.news(in: shop, isAll: true) == ["<text>\n(The same as before.)\n</text>"])
+
+    for text in ["Until when is it open?", "what does the blue one cost", "Is it free"] {
+      expect(Reading.isQuestion(text), text)
+    }
+    for text in ["add the blue lamp to my cart", "Sort them by price."] {
+      expect(!Reading.isQuestion(text), text)
+    }
+
+    let stage = form()
+    let page = stage.desktop.outline!
+    stage.desktop.outline = Outline(
+      app: page.app, window: page.window, page: Outline.Page(element: page.window),
+      found: page.controls.sorted { $0.key < $1.key }.map(\.value)
+    ) { $0 }
+    stage.desktop.words = shop
+    stage.desktop.refuse = { _ in
+      stage.desktop.words = "Shop\n1 item in your cart\nBlue lamp\nRed lamp"
+      return nil
+    }
+    stage.plan(
+      { plan("press 6") }, { words("It’s in your cart.") }, { words("Pressed.") },
+      { words("900.") })
+    expect(try await stage.run("add the blue lamp to my cart") == "It’s in your cart.")
+    expect(stage.model.told(0).contains("<text>\n\(shop)\n</text>"), stage.model.told(0))
+    let told = stage.model.told(1)
+    expect(told.contains("<text that is new>\n1 item in your cart\n</text>"), told)
+    expect(told.contains("<text that is gone>\nYour cart is empty.\n</text>"), told)
+    // A long page is cut, unless the user asks something about it.
+    stage.desktop.words = lines(1...900)
+    _ = try await stage.run("press the button")
+    expect(stage.model.told(2).contains("Line 400\n") && !stage.model.told(2).contains("Line 900"))
+    expect(stage.model.told(2).contains("Use read for it."))
+    _ = try await stage.run("What is the last line?")
+    expect(stage.model.told(3).contains("Line 900\n</text>"))
+    // Other apps keep theirs until the request is about it.
+    let notes = form()
+    notes.desktop.words = "Milk"
+    notes.plan({ words("Done.") }, { plan("read") }, { words("Milk.") }, { words("One thing.") })
+    _ = try await notes.run("press the button")
+    expect(!notes.model.told(0).contains("Milk"))
+    // What the model asked for itself doesn’t come twice.
+    _ = try await notes.run("press the button")
+    expect(notes.model.told(2).contains("<text>\nMilk\n</text>"), notes.model.told(2))
+    _ = try await notes.run("summarize this")
+    expect(notes.model.told(3).contains("(The same as before.)"), notes.model.told(3))
+  }
+
+  // The first lines of a plan run while the model is still writing the rest.
+  private static func drafts(_ form: () -> Stage, _ plan: @escaping (String) -> ScreenReply)
+    async throws
+  {
+    // A reply comes in small parts. Only complete lines of a plan count.
+    let text = "fill 1 “Ana” \\ é\nfill 2 say \\n hi\npress \"Send\"\nsay Done."
+    let step: [String: Any] = ["action": "controls", "dy": 0, "text": text, "x": 0, "y": 0]
+    for (reply, isCall) in [(["steps": [step]], false), (["steps": text], true)]
+      as [([String: Any], Bool)]
+    {
+      let json = try JSONSerialization.data(withJSONObject: reply, options: .sortedKeys)
+      for size in [1, 7, 5000] {
+        var draft = ReplyDraft(isCall: isCall)
+        var letters = Array(String(decoding: json, as: UTF8.self))
+        var seen: [String] = []
+        while !letters.isEmpty {
+          if let lines = draft.add(String(letters.prefix(size))) { seen.append(lines) }
+          letters.removeFirst(min(size, letters.count))
+        }
+        let whole = text.components(separatedBy: "\nsay")[0]
+        expect(seen.last == whole && (size > 1 || seen.count == 3), "\(seen)")
+      }
+    }
+    for json in [
+      #"{"steps":[{"action":"finish","dy":0,"text":"fill 1 a\nfill 2 b\n"}]}"#,
+      #"{"steps":[{"action":"confirm","dy":0,"text":"a"},{"action":"controls","text":"key A\nkey B"}]}"#,
+      #"{"steps":[{"text":"\"action\":\"controls\",\"text\":\"key A\nkey B\nkey C"}]}"#,
+      "Checking.\nfill 1 a\n",
+    ] {
+      var draft = ReplyDraft()
+      expect(draft.add(json) == nil, json)
+    }
+
+    // Fields are filled in at once. A click waits for the line after it.
+    let form1 = form()
+    var logs: [Int] = []
+    let note: () -> String? = {
+      logs.append(form1.desktop.log.count)
+      return nil
+    }
+    form1.desktop.shown = ["Saved"]
+    let lines = "fill 1 Ana\nfill 2 Lima\npress 6\nsee \"Saved\"\nsay All in."
+    form1.model.drafts[0] = [
+      { "fill 1 Ana" }, note, { "fill 1 Ana\nfill 2 Lima\npress 6" }, note,
+      { "fill 1 Ana\nfill 2 Lima\npress 6\nsee \"Saved\"" }, note,
+    ]
+    form1.plan({ plan(lines) })
+    expect(try await form1.run() == "All in." && logs == [1, 2, 3], "\(logs)")
+    expect(form1.desktop.log.count == 3 && form1.desktop.pictures == 1)
+    // A page starts to load at once. The question waits for the whole reply.
+    let page = form()
+    page.answers = ["confirm"]
+    page.model.drafts[0] = [
+      { "open https://a.example.com" },
+      {
+        expect(page.desktop.log == ["open https://a.example.com"], "\(page.desktop.log)")
+        return "open https://a.example.com\nconfirm Book it"
+      },
+      {
+        expect(page.reviews.isEmpty)
+        return nil
+      },
+    ]
+    page.plan({ plan("open https://a.example.com\nconfirm Book it\nkey A") }, { words("Booked.") })
+    expect(try await page.run() == "Booked." && page.reviews == ["Book it?"])
+    expect(page.desktop.log.last == "press A", "\(page.desktop.log)")
+    // A text that was not looked for before the click proves nothing.
+    let late = form()
+    late.desktop.shown = ["Saved"]
+    late.model.drafts[0] = [
+      { "press 6\nfill \"Email\" Ana" }, { nil },
+      { "press 6\nfill \"Email\" Ana\nsee \"Saved\"" },
+    ]
+    late.plan({ plan("press 6\nfill \"Email\" Ana\nsee \"Saved\"\nsay Ok.") }, { words("Yes.") })
+    late.desktop.later = [
+      Outline.Control(
+        element: AXUIElementCreateApplication(10092), role: "", kind: .field, label: "Email")
+    ]
+    _ = try await late.run()
+    let checked = late.model.told(1)
+    expect(checked.contains("Every line worked. Check the picture, then finish."), checked)
+
+    // A line that can’t be read stops the plan there.
+    let wrong = form()
+    wrong.model.drafts[0] = [{ "fill 1 Ana\nfly 2" }, { nil }]
+    wrong.plan({ plan("fill 1 Ana\nfly 2\nfill 2 Lima") }, { words("Ok.") })
+    _ = try await wrong.run()
+    let told = wrong.model.told(1)
+    expect(wrong.desktop.log == ["fill(1, \"Ana\")"] && told.contains("“fly 2” isn’t a step"), told)
+    expect(told.contains("Stopped at line 2") && told.contains("The lines before it worked."), told)
+
+    // New words stop the plan and the reply. A noise only holds them up.
+    for isNoise in [true, false] {
+      let said = form()
+      said.model.drafts[0] = [
+        { "fill 1 Ana" },
+        {
+          said.inbox.push("hold")
+          return "fill 1 Ana\nfill 2 Lima"
+        },
+        {
+          expect(said.desktop.log.count == 1, "\(said.desktop.log)")
+          said.inbox.push(isNoise ? "resume" : "say\tno, Eva")
+          return nil
+        },
+      ]
+      if !isNoise { said.model.endless[0] = true }
+      said.plan({ isNoise ? plan("fill 1 Ana\nfill 2 Lima\nsay Done.") : words("Eva it is.") })
+      expect(try await said.run() == (isNoise ? "Done." : "Eva it is."))
+      expect(said.desktop.log.count == (isNoise ? 2 : 1), "\(said.desktop.log)")
+      guard !isNoise else { continue }
+      let told = said.model.told(1)
+      expect(told.contains("this was done: filled in “Email” with “Ana”."), told)
+      expect(told.contains("user: no, Eva") && !told.contains("Stopped"), told)
+    }
+
+    // Two messages in one reply never mix. The model hears how far the first
+    // one got, and nothing of the second one runs on a screen it hasn’t seen.
+    let second = "open https://a.example.com\nfill 2 Lima\nkey A"
+    for end in [plan(second), steps(button), words("Done.")] {
+      let twice = form()
+      twice.model.drafts[0] = [{ "fill 1 Ana" }, { nil }]
+      if !end.calls.isEmpty { twice.model.drafts[0]?.append { second } }
+      twice.plan({ end }, { words("Ok.") })
+      expect(try await twice.run() == "Ok.")
+      expect(twice.desktop.log == ["fill(1, \"Ana\")"], "\(twice.desktop.log)")
+      let told = twice.model.told(1)
+      expect(told.contains("Stopped at line 2: Your reply had two messages"), told)
+      expect(told.contains("The lines before it worked."), told)
+    }
+    // The same plan once more only goes on.
+    let again = form()
+    again.model.drafts[0] = [{ "fill 1 Ana\nfill 2 Lima" }, { "fill 1 Ana" }, { nil }]
+    again.plan({ plan("fill 1 Ana\nfill 2 Lima\nsay All in.") })
+    expect(try await again.run() == "All in." && again.desktop.log.count == 2)
+
+    // A question that still waits for the reply goes away with it.
+    for isLost in [false, true] {
+      let open = form()
+      open.model.drafts[0] = [{ "fill 1 Ana\npress 5\nkey A" }, { nil }]
+      if isLost {
+        open.plan({ throw ConversationLost() }, { words("Ok.") })
+      } else {
+        open.model.drafts[0]?.append {
+          open.inbox.push("say\tno, Eva")
+          return nil
+        }
+        open.model.endless[0] = true
+        open.plan({ words("Ok.") })
+      }
+      let task = Task { try await open.run() }
+      let limit = Task {
+        try await Task.sleep(for: .seconds(3))
+        fatalError("Screen test: the question kept the reply waiting. Lost: \(isLost)")
+      }
+      expect(try await task.value == "Ok." && open.reviews.isEmpty, "\(open.reviews)")
+      limit.cancel()
+      expect(open.desktop.log == ["fill(1, \"Ana\")"], "\(open.desktop.log)")
+    }
+    // A pause during such a plan is over once the user goes on.
+    let paused = form()
+    paused.model.drafts[0] = [{ "fill 1 Ana" }, { nil }]
+    paused.desktop.refuse = { _ in
+      paused.desktop.tooBusy = true
+      paused.desktop.activity = .input
+      return nil
+    }
+    paused.plan({ plan("fill 1 Ana\nfill 2 Lima\nsay Done.") }, { words("All in.") })
+    expect(try await paused.run() == "You’re busy.")
+    paused.desktop.tooBusy = false
+    paused.desktop.refuse = { _ in nil }
+    expect(try await paused.run("continue") == "All in.")
+
+    // If the connection breaks, nothing goes on, and the model hears what ran.
+    let broken = form()
+    broken.model.drafts[0] = [{ "fill 1 Ana" }, { nil }]
+    broken.plan({ throw ConversationLost() }, { words("Ok.") })
+    _ = try await broken.run()
+    expect(broken.model.told(1).contains("Steps so far: filled in “Email”"), broken.model.told(1))
+    let failed = form()
+    failed.desktop.pace = .milliseconds(120)
+    failed.model.drafts[0] = [{ "fill 1 Ana" }, { "fill 1 Ana\nfill 2 Lima" }]
+    failed.plan({ throw TaskFailure("No.") })
+    do {
+      _ = try await failed.run()
+      expect(false)
+    } catch let failure as TaskFailure { expect(failure.message == "No.") }
+    let count = failed.desktop.log.count
+    try await Task.sleep(for: .milliseconds(180))
+    expect(count == 1 && failed.desktop.log.count == 1 && failed.desktop.closed == 1)
+  }
+
+  // New words end the wait for a reply to the old ones.
+  private static func interruptions() async throws {
+    for isRemembered in [true, false] {
+      let stage = Stage()
+      stage.plan({ words("The blue one is open.") })
+      stage.model.endless[0] = isRemembered
+      let task = Task { try await stage.run("open the red one") }
+      try await Task.sleep(for: .milliseconds(60))
+      // Speech that turns out to be nothing doesn’t.
+      stage.inbox.push("hold")
+      stage.inbox.push("resume")
+      try await Task.sleep(for: .milliseconds(60))
+      expect(stage.model.inputs.count == 1)
+      stage.inbox.push("say\tno, the blue one")
+      expect(try await task.value == "The blue one is open.")
+      let told = stage.model.told(1)
+      expect(stage.model.inputs.count == 2 && told.contains("no, the blue one"), told)
+      expect(told.contains("open the red one") == !isRemembered, told)
+      expect(told.components(separatedBy: "no, the blue one").count == 2, told)
+    }
+  }
+
+  // A video that was playing before a step doesn’t hold it up.
+  private static func motion(in screen: CGSize) {
+    let video = CGRect(x: 100, y: 100, width: 700, height: 400)
+    let menu = CGRect(x: 1200, y: 60, width: 250, height: 300)
+    let dot = CGRect(x: 1200, y: 60, width: 20, height: 20)
+    func play(_ from: Double, _ to: Double, in motion: inout ScreenMotion) {
+      for time in stride(from: from, to: to, by: 0.04) { motion.add([video], in: screen, at: time) }
+    }
+    var playing = ScreenMotion()
+    play(5, 11, in: &playing)
+    expect(playing.lastChange(since: 10) == 0)
+    playing.add([video, menu], in: screen, at: 11)
+    playing.add([video, dot], in: screen, at: 11.04)
+    expect(playing.lastChange(since: 10) == 11)
+    // One that only starts, or had stopped, is news.
+    var starting = ScreenMotion()
+    play(9.8, 11, in: &starting)
+    expect(starting.lastChange(since: 10) > 10.9)
+    var stopped = ScreenMotion()
+    play(5, 9.8, in: &stopped)
+    expect(stopped.lastChange(since: 10) == 0)
+    play(10.2, 10.5, in: &stopped)
+    expect(stopped.lastChange(since: 10) > 10.4)
+    // Without details, the whole display counts.
+    var whole = ScreenMotion()
+    play(5, 10, in: &whole)
+    whole.add([], in: screen, at: 10.1)
+    expect(whole.lastChange(since: 10) == 10.1)
+    // Areas outside or at the edge of the display are harmless.
+    whole.add(
+      [
+        CGRect(x: -50, y: -50, width: 5000, height: 5000),
+        CGRect(x: 9000, y: 0, width: 9, height: 9),
+      ],
+      in: screen, at: 10.2)
+    expect(whole.lastChange(since: 10) == 10.2)
+  }
+
+  private static func questions() {
+    for text in [
+      "What’s the weather in Goa tomorrow?", "Who won last night?", "When do the Lakers play next?",
+      "What is the capital of Peru?", "How much is 50 dollars in rupees?", "Will it rain?",
+      "What time is it in Tokyo?", "Define serendipity.", "Translate good morning to Japanese.",
+      "Tell me about the Taj Mahal.", "Can you tell me who invented the telephone?",
+      "Tell me the capital of Peru.", "What’s 15% of 240?", "When is Diwali?", "What’s a quasar?",
+      "How do you say hello in Hindi?", "Is Costco open on Sunday?", "Can dogs eat grapes?",
+      "What’s India’s GDP?", "Hey, what’s the news today?",
+      "Who won the Formula 1 championship this year?", "What’s on in Goa this weekend?",
+    ] { expect(Lookup.fits(text), text) }
+    for text in [
+      "What does this say?", "Who sent the last email?", "What’s the total in column C?",
+      "What’s playing?", "Is Slack open?", "What’s the price?", "What’s the phone number?",
+      "What’s the weather in Goa and send it to Sam?", "How do I export as PDF?", "Click Save",
+      "What’s on my calendar?", "Which one is cheapest?", "Is there a faster way?", "Who is this?",
+      "What’s the rating?", "How many reviews?", "What about Paris?", "And tomorrow?",
+      "How old is he?",
+      "How to merge cells?", "Is dark mode on?", "Tell me what changed", "Translate this to Hindi",
+      "Send Sam the weather", "Find the cheapest flight to Goa", "",
+      "Who won this game?", "How many meetings are there this week?", "Which year is this?",
+    ] { expect(!Lookup.fits(text), text) }
+    // Right after an answer, short words go on from it.
+    let answer = "It will be sunny in Goa."
+    for text in ["And tomorrow?", "What about Paris?", "How old is he?", "How hot is it there?"] {
+      expect(Lookup.fits(text, after: answer), text)
+    }
+    for text in ["And send it to Sam", "Open it", "What does it say?", "Goa", "Make it shorter"] {
+      expect(!Lookup.fits(text, after: answer), text)
+    }
+    expect(Lookup.fits("Goa", after: "Which city do you mean?"))
+    expect(!Lookup.fits("Click the first link", after: "Which city do you mean?"))
+    expect(Lookup.answer(in: " SCREEN.\n") == nil && Lookup.answer(in: "") == nil)
+    expect(Lookup.answer(in: "Screen time is up.\n") == "Screen time is up.")
+    expect(Lookup.about.contains("Local time: "))
+  }
+
+  private static func lookups() async throws {
+    let s = Stage()
+    s.model.lookups = [{ "Sunny, 31 degrees. [imd.gov.in](https://mausam.imd.gov.in)" }]
+    let sunny = "Sunny, 31 degrees. [imd.gov.in](https://mausam.imd.gov.in)"
+    expect(try await s.run("What’s the weather in Goa tomorrow?") == sunny)
+    // Nobody looked at the screen for that.
+    expect(s.desktop.pictures == 0 && s.model.inputs.isEmpty)
+    expect(s.events == ["step Looking it up"])
+    s.model.lookups = [{ "Rain." }]
+    expect(try await s.run("And on Friday?") == "Rain." && s.model.questions.count == 2)
+    // A request about the screen comes with what was said before it.
+    s.plan({ words("Done.") })
+    _ = try await s.run("Put that in the note")
+    let told = s.model.told(0)
+    expect(
+      told.hasPrefix("user: What’s the weather in Goa tomorrow?\nassistant: Sunny, 31 degrees."),
+      told)
+    expect(told.contains("assistant: Rain.\ndeveloper: App in front") && told.hasSuffix("the note"))
+    expect(s.desktop.pictures == 1)
+    // “And on Friday” is now about the note.
+    s.model.lookups = [{ "Rain." }]
+    s.plan({ words("Ok.") })
+    expect(try await s.run("And on Friday?") == "Ok." && s.model.questions.count == 2)
+
+    // The model asks for the screen, fails, or the user adds something.
+    for reason in ["needs the screen", "fails", "loses the connection", "more words"] {
+      let s = Stage()
+      s.model.lookups = [
+        {
+          switch reason {
+          case "fails": throw TaskFailure("Limit reached.")
+          case "loses the connection": throw ConversationLost()
+          case "more words": s.inbox.push("say\tactually in this window")
+          default: return nil
+          }
+          return "Lima."
+        }
+      ]
+      s.plan({ words("From the screen.") })
+      expect(try await s.run("What is the capital of Peru?") == "From the screen.", reason)
+      expect(s.desktop.pictures == 1 && s.model.questions.count == 1, reason)
+      expect(s.events.prefix(1) == ["step Looking it up"], reason)
+      expect(s.events.contains("step Looking at your screen"), reason)
+      let isMore = reason == "more words"
+      expect(s.model.told(0).hasSuffix(isMore ? "\nactually in this window" : "of Peru?"), reason)
+      expect(!s.model.told(0).contains("Lima."), reason)
+    }
+    let slow = Stage()
+    slow.model.lookups = [{ throw Pause("The model took too long.") }]
+    expect(try await slow.run("Who won last night?") == "The model took too long.")
+    expect(slow.model.closed == 1 && slow.desktop.pictures == 0)
+
+    // What was already done says that this is about the screen.
+    let begun = Stage()
+    begun.model.lookups = [{ "Lima." }]
+    begun.plan({ words("Ok.") })
+    _ = try await begun.agent.run("What is the capital of Peru?", note: "Opened Maps.")
+    expect(begun.model.questions.isEmpty && begun.model.told(0).contains("Sample. Opened Maps."))
+
+    // An address must not carry a sign-in or a card number to a site.
+    let leak = Stage()
+    leak.answers = ["reply\tno"]
+    leak.plan(
+      { tool("open_url", ["url": "https://sam:pass@example.com/"]) },
+      { tool("open_url", ["url": "https://example.com/?q=4242%204242%204242%204242"]) },
+      { words("Ok.") })
+    _ = try await leak.run()
+    expect(leak.desktop.log.isEmpty && leak.model.told(1).contains("sign-in name"))
+    expect(leak.reviews == ["Send a card or ID number to example.com?"])
   }
 
   private static func browserDrawing() async throws {
     let request = "Find a photo of Alex Lee who works at Acme and draw a sketch with a pen"
     expect(BrowserDrawing.tool(request) == "Ink pen")
     expect(BrowserDrawing.tool("draw a tree with a pencil") == "Pencil")
-    // Execute the actual automation script against mock application objects.
-    let js = JSContext()!
-    js.evaluateScript(BrowserTabs.script)
-    js.evaluateScript(
-      """
-      const windows = {};
-      function Application(id) {
-        return {running:()=>true, frontmost:()=>id==='first', windows:()=>windows[id],
-          activate:()=>{}, Tab:o=>({url:()=>o.url,name:()=>''})};
-      }
-      function fixture(urls, mode='normal', title='') {
-        const tabs=urls.map(u=>({url:()=>u,name:()=>title}));
-        tabs.url=()=>tabs.map(t=>t.url());
-        return {tabs,mode:()=>mode,id:()=>7};
-      }
-      const a='https://www.linkedin.com/in/alex-lee', b='https://www.linkedin.com/feed/';
-      windows.first=[fixture([a],'incognito'),fixture([a+'.evil']),fixture([a],'normal','Sign in')];
-      windows.second=[fixture([b,a+'/?trk=abc'])];
-      """)
-    expect(js.evaluateScript("run([a,'profile','first','second'])")?.toString() == "second/7:reuse")
-    expect(js.evaluateScript("windows.second[0].activeTabIndex === 2")?.toBool() == true)
-    expect(
-      js.evaluateScript("run([a+'-2','profile','first','second'])")?.toString() == "second/7:new")
-    expect(js.evaluateScript("windows.second[0].tabs.length === 3")?.toBool() == true)
-    expect(
-      js.evaluateScript("run(['https://linkedin.com.evil.com/','page','first'])")?.toString() == "")
-    expect(js.evaluateScript("run([a+'?id=2','page','second'])")?.toString() == "second/7:new")
-    js.evaluateScript("windows.other=[fixture([a],'incognito'),fixture(['https://example.org/'])]")
-    expect(js.evaluateScript("run([a,'page','other'])")?.toString() == "")
-    expect(js.evaluateScript("run([a,'profile','other'])")?.toString() == "other/7:new")
-    expect(js.evaluateScript("windows.other[1].tabs.length === 2")?.toBool() == true)
-    js.evaluateScript("windows.third=[fixture([b])]")
-    expect(
-      js.evaluateScript("run([a,'profile','second','third','skip=second/7'])")?.toString()
-        == "third/7:new")
-    expect(js.evaluateScript("run([a,'profile','second','skip=second/7'])")?.toString() == "")
-    expect(js.exception == nil)
     expect(
       BrowserTabs.validPhoto(
         URL(string: "https://media.licdn.com/dms/image/id/profile-displayphoto-shrink_400_400/0")!))
@@ -1268,9 +2232,14 @@ enum ScreenTests {
     let desktop = PretendDesktop()
     desktop.pace = .milliseconds(120)
     let model = PretendModel()
+    // Pages are only written down, never opened.
+    var opened: [String] = []
+    Instant.act = { step, _, _ in opened.append(step.label) }
     func answer() -> ScreenReply {
       let heard = model.told(model.inputs.count - 1)
       switch true {
+      case heard.contains("Steps already taken for this request: Opening YouTube. Do the rest."):
+        return words("\(opened.count) pages open.")
       case heard.hasSuffix("make it Friday"):
         desktop.target = ScreenTarget(label: "Send", role: "AXButton", app: "Calendar")
         return steps(button)
@@ -1283,13 +2252,15 @@ enum ScreenTests {
       }
     }
     model.turns = Array(repeating: answer, count: 20)
+    model.lookups = [{ "Spain won 2–1. [bbc.com](https://www.bbc.com/sport)" }]
     // The panel's test starts without this file and removes it afterwards.
     let consent = FileManager.default.temporaryDirectory
       .appending(path: "cueglide-rehearsal-\(getppid())")
     let agent = ScreenAgent(
       desktop: desktop, model: model, ears: Computer.ears, emit: { emit($0, $1) })
     await Computer.run(
-      session: true, control: ScreenControl(provider: .api, consent: consent, agent: agent))
+      session: true,
+      control: ScreenControl(provider: .api, consent: consent, agent: agent, carefully: false))
   }
 
   // MARK: The connection, against a small server in this process
@@ -1388,7 +2359,8 @@ enum ScreenTests {
     }
     expect(actions == [.click(.left, CGPoint(x: 3, y: 4), []), .wait] && first.text == "On it.")
     let second = try await socket.respond([["type": "computer_call_output", "call_id": "c1"]])
-    expect(second.text == "Done." && second.calls.isEmpty && plain.connections == 1)
+    // One connection for the screen, and one for questions about the world.
+    expect(second.text == "Done." && second.calls.isEmpty && plain.connections == 2)
     let (one, two) = (plain.seen[0], plain.seen[1])
     expect(one["type"] as? String == "response.create" && one["previous_response_id"] == nil)
     expect(one["model"] as? String == "gpt-6.1-terra" && one["store"] as? Bool == false)
@@ -1402,8 +2374,70 @@ enum ScreenTests {
       _ = try await socket.respond([])
       expect(false)
     } catch is ConversationLost {}
-    expect(try await socket.respond([]).text == "Done." && plain.connections == 2)
+    expect(try await socket.respond([]).text == "Done." && plain.connections == 3)
     expect(plain.seen.last?["previous_response_id"] == nil)
+
+    // The lines of a plan come before the end of the reply.
+    let writing = try Server { turn, _ in
+      let item: [String: Any] = [
+        "type": "function_call", "call_id": "p1", "name": "controls",
+        "arguments": #"{"steps":"key A\nkey B\nsay Hi."}"#,
+      ]
+      let parts = [#"{"steps":"key "#, #"A\nkey B\"#, #"nsay Hi."}"#]
+      return [["type": "response.output_item.added", "item": item]]
+        + parts.map { ["type": "response.function_call_arguments.delta", "delta": $0] }
+        + [["type": "response.output_item.done", "item": item], completed("p1", [item])]
+    }
+    let drafting = ModelSocket(key: "test-key", url: await writing.start())
+    var drafts: [String] = []
+    let planned = try await drafting.respond([]) { drafts.append($0) }
+    expect(drafts == ["key A", "key A\nkey B"] && planned.calls.count == 1, "\(drafts)")
+
+    // New words end a reply that is still being written.
+    let endless = try Server { turn, _ in
+      turn == 1 ? [["type": "response.created"]] : [completed("n\(turn)", [message("Done.")])]
+    }
+    let stopping = ModelSocket(key: "test-key", url: await endless.start())
+    let start = ProcessInfo.processInfo.systemUptime
+    Task {
+      try? await Task.sleep(for: .milliseconds(100))
+      stopping.interrupt()
+    }
+    do {
+      _ = try await stopping.respond([])
+      expect(false)
+    } catch let stop as Interrupted { expect(!stop.isRemembered) }
+    expect(ProcessInfo.processInfo.systemUptime - start < 1)
+    stopping.interrupt()
+    expect(try await stopping.respond([]).text == "Done." && endless.connections == 2)
+    expect(endless.seen.last?["previous_response_id"] == nil)
+
+    // A question about the world can search, sees no picture and names its sources.
+    let cited: [String: Any] = [
+      "type": "message", "role": "assistant",
+      "content": [
+        [
+          "type": "output_text", "text": "Spain won ([fifa.com](https://fifa.com/a)).",
+          "annotations": [
+            ["type": "url_citation", "url": "https://fifa.com/a", "title": "Final"],
+            ["type": "url_citation", "url": "https://www.bbc.com/b", "title": "Report"],
+          ],
+        ] as [String: Any]
+      ],
+    ]
+    let search = try Server { turn, _ in turn == 3 ? nil : [completed("w\(turn)", [cited])] }
+    let asking = ModelSocket(key: "test-key", url: await search.start())
+    let source = "Spain won ([fifa.com](https://fifa.com/a)). [www.bbc.com](https://www.bbc.com/b)"
+    expect(try await asking.answer("Who won?", about: "Now.") == source)
+    expect((search.seen[0]["tools"] as? [[String: String]]) == [["type": "web_search"]])
+    expect(search.seen[0]["instructions"] as? String == Lookup.instructions)
+    expect(try await asking.answer("And before?", about: "Now.") == source)
+    expect(search.seen[1]["previous_response_id"] as? String == "w1")
+    // The connection was lost, so it hears again what was asked before.
+    expect(try await asking.answer("And then?", about: "Now.") == source)
+    let again = search.seen[3]["input"] as? [[String: Any]] ?? []
+    expect(search.seen[3]["previous_response_id"] == nil && again.count == 6)
+    expect(again.first?["content"] as? String == "Who won?")
 
     func failure(_ events: [[String: Any]]?, patience: Duration = .seconds(5)) async throws -> Error
     {

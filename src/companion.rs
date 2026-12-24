@@ -1,6 +1,6 @@
 //! A voice turn owns its own pipes. Closing them discards late speech,
 // model output, and approvals together. The idle helper has no audio tap.
-use crate::{Event, Helper, Mic, Panel, command};
+use crate::{Event, Helper, Mic, Panel, answer, command};
 use rune::Tx;
 use std::time::{Duration, Instant};
 
@@ -64,11 +64,17 @@ impl Companion {
         match &self.state {
             State::Review(text) if text.contains('\n') || text.chars().count() > 62 => (368., 178.),
             State::Review(_) => (364., 92.),
-            State::Answer(text) => {
-                // Room for the words. Longer answers scroll.
-                let lines: usize = text.lines().map(|l| 1 + l.chars().count() / 38).sum();
+            State::Answer(raw) => {
+                // Room for the words and their sources. Longer answers scroll.
+                let answer = answer::read(raw);
+                let lines = answer.text.lines().map(|l| 1 + l.chars().count() / 38);
+                let lines = lines.sum::<usize>().max(1);
                 let height = 22. + 16.5 * lines as f32;
-                (360., if lines < 2 { SMALL.1 } else { height.min(178.) })
+                match (lines, answer.links.is_empty()) {
+                    (1, true) => (360., SMALL.1),
+                    (_, true) => (360., height.min(178.)),
+                    _ => (360., (height + 25.).min(178.)),
+                }
             }
             State::Notice(_) => (354., 84.),
             State::Screen(_) => (340., 54.),
@@ -848,6 +854,37 @@ mod tests {
     }
 
     #[test]
+    fn a_source_under_an_answer_opens_its_page() {
+        let mut s = watching();
+        s.control_event(Event::Answer("It’s 4 pm.".into()));
+        assert_eq!(s.agent.size().1, SMALL.1);
+        s.control_event(Event::Answer(
+            "Sunny. [weather.com](https://weather.com/goa?day=2)".into(),
+        ));
+        let size = s.agent.size();
+        assert!(size.1 > SMALL.1);
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::view,
+            size,
+            Env {
+                scale: 1.,
+                system_dark: true,
+            },
+        );
+        rt.frame(0.);
+        let (x, y) = rt.find("source0").unwrap();
+        assert!((0.0..size.0).contains(&x) && (0.0..size.1).contains(&y));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        assert_eq!(rt.take_url_requests(), ["https://weather.com/goa?day=2"]);
+        // The answer stays, and so does the microphone.
+        assert!(matches!(rt.state.agent.state, State::Answer(_)));
+        assert!(rt.state.mic == Mic::Listening);
+    }
+
+    #[test]
     fn a_task_on_screen_can_outlast_hands_free_time() {
         let mut s = listener();
         phrase(&mut s, "Keep listening");
@@ -950,7 +987,37 @@ mod tests {
         phrase(&mut s, "Tell me what changed");
         answered(&mut s, "The call moved to Friday.");
 
-        // Stopping in the middle ends the helper at once.
+        // A question about the world is answered without looking at the screen.
+        phrase(&mut s, "Who won the final last night?");
+        run(&mut s, &|state| {
+            *state == State::Screen("Looking it up".into())
+        });
+        answered(
+            &mut s,
+            "Spain won 2–1. [bbc.com](https://www.bbc.com/sport)",
+        );
+        s.park();
+        let (mut helper, _) = s.agent.parked.take().unwrap();
+        helper.write_line("begin").unwrap();
+        s.agent.control = Some(helper);
+        s.agent.enter(State::Listening, 20_000);
+        s.mic = Mic::Listening;
+
+        // A site needs no model. With more to do, the model picks up from there.
+        phrase(&mut s, "Open YouTube");
+        run(&mut s, &|state| *state == State::Done);
+        let (mut helper, _) = s.agent.parked.take().unwrap();
+        helper.write_line("begin").unwrap();
+        s.agent.control = Some(helper);
+        s.agent.enter(State::Listening, 20_000);
+        s.mic = Mic::Listening;
+        phrase(&mut s, "Open YouTube and tell me what’s new");
+        run(&mut s, &|state| {
+            *state == State::Screen("Opening YouTube".into())
+        });
+        answered(&mut s, "2 pages open.");
+
+        // Stopping in the middle makes the helper end by itself, and at once.
         phrase(&mut s, "Move the call to Monday");
         run(&mut s, &|state| {
             *state == State::Screen("Typing “Monday”".into())
@@ -960,7 +1027,7 @@ mod tests {
         std::fs::remove_file(consent).unwrap();
         assert_eq!(s.agent.state, State::Idle);
         assert!(
-            start.elapsed() < Duration::from_millis(40),
+            start.elapsed() < Duration::from_millis(500),
             "{:?}",
             start.elapsed()
         );

@@ -1,5 +1,32 @@
 import AppKit
 
+// Choices that are on or off, kept as empty files next to the provider.
+enum ScreenOption: String, CaseIterable {
+  case askEveryStep = "Ask before every step"
+  case standardSpeed = "Standard ChatGPT speed"
+
+  private var file: URL { ScreenProvider.folder.appending(path: rawValue) }
+
+  var isOn: Bool {
+    // Test processes choose for themselves. They never read the user's choice.
+    let name = self == .askEveryStep ? "CUEGLIDE_ASK" : "CUEGLIDE_STANDARD_SPEED"
+    if let choice = ProcessInfo.processInfo.environment[name] { return choice == "1" }
+    return FileManager.default.fileExists(atPath: file.path)
+  }
+
+  var title: String {
+    switch self {
+    case .askEveryStep: "Ask me before every click and text entry"
+    case .standardSpeed: "Save plan usage with slower ChatGPT replies"
+    }
+  }
+
+  func set(_ on: Bool) throws {
+    guard on != FileManager.default.fileExists(atPath: file.path) else { return }
+    if on { try Data().write(to: file) } else { try FileManager.default.removeItem(at: file) }
+  }
+}
+
 enum ScreenProvider: String, CaseIterable {
   case local, auto, chatgpt, claude, api
 
@@ -14,6 +41,11 @@ enum ScreenProvider: String, CaseIterable {
   }
 
   static var codex: URL? {
+    #if COMPUTER_TESTS
+      if let path = ProcessInfo.processInfo.environment["CUEGLIDE_TEST_CODEX"] {
+        return URL(fileURLWithPath: path)
+      }
+    #endif
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     return [
       "\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin",
@@ -76,10 +108,19 @@ enum ScreenProvider: String, CaseIterable {
 
       Sign in with ChatGPT in Codex, or start the Cueglide tool in Claude Code. Subscription limits apply.
       """
-    let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 28))
+    let picker = NSPopUpButton()
     picker.addItems(withTitles: allCases.map(\.title))
     picker.selectItem(withTitle: selected.title)
-    alert.accessoryView = picker
+    let boxes = ScreenOption.allCases.map { option in
+      let box = NSButton(checkboxWithTitle: option.title, target: nil, action: nil)
+      box.state = option.isOn ? .on : .off
+      return box
+    }
+    let form = NSStackView(views: [picker] + boxes)
+    form.orientation = .vertical
+    form.alignment = .leading
+    form.frame.size = form.fittingSize
+    alert.accessoryView = form
     alert.addButton(withTitle: "Save")
     alert.addButton(withTitle: "Cancel")
     app.activate(ignoringOtherApps: true)
@@ -89,6 +130,7 @@ enum ScreenProvider: String, CaseIterable {
     status.messageText = choice.title
     do {
       try choice.save()
+      for (option, box) in zip(ScreenOption.allCases, boxes) { try option.set(box.state == .on) }
       switch choice {
       case .claude:
         status.informativeText =

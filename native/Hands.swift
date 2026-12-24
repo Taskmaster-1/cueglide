@@ -189,8 +189,12 @@ final class Hands: @unchecked Sendable {
 
   // Events posted for the session never touch the hardware counters, which is
   // how the user's own mouse and keyboard can be told apart from these.
-  init(send: @escaping (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) }) {
-    self.send = send
+  init(send: @escaping (CGEvent) -> Void = Hands.send) { self.send = send }
+
+  private static func send(_ event: CGEvent) {
+    // Play and brightness keys are only noticed where hardware input arrives.
+    let isSpecial = event.type.rawValue == NSEvent.EventType.systemDefined.rawValue
+    event.post(tap: isSpecial ? .cghidEventTap : .cgSessionEventTap)
   }
 
   // What is held down changes together with the event, so a stop that arrives
@@ -329,6 +333,25 @@ final class Hands: @unchecked Sendable {
           try post(event)
         }
       }
+    }
+  }
+
+  // The keys printed with symbols: play, skip and brightness.
+  enum Special: Int {
+    case brighter = 2
+    case dimmer = 3
+    case play = 16
+    case next = 17
+    case previous = 18
+  }
+
+  func press(_ key: Special) throws {
+    for state in [0xA, 0xB] {
+      let event = NSEvent.otherEvent(
+        with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: UInt(state << 8)),
+        timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
+        data1: key.rawValue << 16 | state << 8, data2: -1)
+      try post(event?.cgEvent)
     }
   }
 

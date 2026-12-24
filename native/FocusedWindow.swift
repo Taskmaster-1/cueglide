@@ -96,6 +96,8 @@ final class FocusedWindow {
   let access: any DesktopAccess
   var window: AXUIElement?
   var pinnedField: AXUIElement?
+  // How long to look for the effect of a click.
+  var patience = 1.2
   private var currentWindow: AXUIElement? {
     access.element(access.root, kAXFocusedWindowAttribute)
   }
@@ -151,10 +153,42 @@ final class FocusedWindow {
     return access.attribute(item, kAXPlaceholderValueAttribute) as? String ?? ""
   }
 
+  // Many pages add the shortcut to a name: “Send (⌘Enter)”, “Play (k)” or “Mute
+  // keyboard shortcut m”.
+  private static let shortcut = try? NSRegularExpression(
+    pattern: #"\s*(?:\((?:[^()]*[⌘⌥⌃⇧][^()]*|[a-z]|esc|enter|space|"#
+      + #"(?:ctrl|cmd|alt|option|shift)\s*\+[^()]*)\)|,?\s*keyboard shortcut .*)$"#,
+    options: .caseInsensitive)
+
+  private static func withoutShortcut(_ label: String) -> String {
+    guard label.contains("(") || label.localizedCaseInsensitiveContains("shortcut") else {
+      return label
+    }
+    let label = Outline.clean(label, 400)
+    let whole = NSRange(label.startIndex..., in: label)
+    return shortcut?.stringByReplacingMatches(in: label, range: whole, withTemplate: "") ?? label
+  }
+
+  // Small differences in how a page writes a name: “Sign-in”, “Reviews (1,234)”
+  // or “Inbox, 3 unread”.
+  static func resembles(_ name: String, _ label: String) -> Bool {
+    let bare = withoutShortcut(label)
+    if matches(name, bare) { return true }
+    let (name, label) = (Risk.words(name), Risk.words(bare))
+    let countable: Set = [
+      "unread", "new", "item", "items", "result", "results", "message", "messages", "selected",
+      "notification", "notifications", "total",
+    ]
+    return !name.isEmpty && label.starts(with: name)
+      && label.dropFirst(name.count).allSatisfy { countable.contains($0) || $0.first!.isNumber }
+  }
+
   struct Control {
     let node: AXUIElement
     let role: String
     let label: String
+    // On a web page, what is out of view can be used but has no real place.
+    var isInView = true
     var isField: Bool { role == kAXTextFieldRole || role == kAXTextAreaRole }
     var isMenu: Bool { role == kAXMenuItemRole }
   }
@@ -176,17 +210,28 @@ final class FocusedWindow {
     let aliases =
       request.spokenTarget && [.check, .uncheck].contains(request.intent)
       ? Request.toggleAliases(request.value) : []
-    let items = try controls(
-      menu: request.intent == .menu, matching: request, labels: names + aliases)
+    let ambiguous = TaskFailure("Several controls match. Choose one manually.")
+    let isLoose = request.spokenTarget && request.intent != .menu
+    var items = try controls(
+      menu: request.intent == .menu, matching: request, labels: names + aliases,
+      fits: isLoose ? Self.resembles : Self.matches)
+    let exactly = items.filter { item in
+      (names + aliases).contains { Self.matches($0, item.label) }
+    }
+    if !exactly.isEmpty { items = exactly }
     guard !items.isEmpty else { return nil }
+    guard items.count == 1 || items.allSatisfy(\.isInView) else { throw ambiguous }
     func target(_ item: Control, frames: [CGRect] = [], qualifier: String = "") -> NamedTarget {
       NamedTarget(
         node: item.node, role: item.role, label: item.label,
         frames: frames, qualifier: qualifier)
     }
 
+    if exactly.isEmpty {
+      guard items.count == 1 else { throw ambiguous }
+      return target(items[0])
+    }
     let exact = items.filter { Self.matches(request.value, $0.label) }
-    let ambiguous = TaskFailure("Several controls match. Choose one manually.")
     guard exact.count <= 1 else { throw ambiguous }
     if let hit = exact.first { return target(hit) }
     guard request.spokenTarget else { return nil }
@@ -213,7 +258,7 @@ final class FocusedWindow {
 
   func controls(
     menu: Bool, matching request: Request? = nil, labels: [String]? = nil,
-    budget: TimeInterval = 1.8
+    fits: @MainActor (String, String) -> Bool = matches, budget: TimeInterval = 1.8
   ) throws
     -> [Control]
   {
@@ -244,28 +289,64 @@ final class FocusedWindow {
     var cursor = 0
     var matches: [Control] = []
     let deadline = ProcessInfo.processInfo.systemUptime + budget
-    while cursor < queue.count {
+    func checkTime() throws {
       guard ProcessInfo.processInfo.systemUptime < deadline else {
         throw TaskFailure("This window took too long to inspect.")
       }
+    }
+    // Web apps have menus of their own, inside the page.
+    let webRoles = request?.intent == .click ? roles.union([kAXMenuItemRole]) : roles
+    func add(_ item: AXUIElement, _ role: String, onWeb: Bool = false, inView: Bool = true) {
+      let field = role == kAXTextFieldRole || role == kAXTextAreaRole
+      guard (onWeb ? webRoles : roles).contains(role), !field || regularField(item) else { return }
+      let title = label(item, field: field)
+      guard labels?.contains(where: { fits($0, title) }) ?? true,
+        access.attribute(item, kAXEnabledAttribute) as? Bool != false,
+        access.attribute(item, "AXHidden") as? Bool != true
+      else { return }
+      if !menu, inView {
+        guard let rect = access.frame(item), let bounds,
+          bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
+        else { return }
+      }
+      matches.append(Control(node: item, role: role, label: title, isInView: inView))
+    }
+    // The browser looks for plain text, and pages differ in how they write a
+    // name. Its longest word is enough to go by.
+    let clues: Set<String>? = labels.map { names in
+      Set(
+        names.map { name in
+          let words = Goal.key(name).components(separatedBy: " ")
+          let longest = words.max { $0.count < $1.count } ?? ""
+          return longest.isEmpty ? name : longest
+        })
+    }
+    // A browser goes through its own page much faster, however long that is.
+    // What is out of view only counts if nothing in view has the name.
+    func search(_ page: AXUIElement) throws -> Bool {
+      for inView in clues == nil ? [true] : [true, false] {
+        let before = matches.count
+        var seen: Set<AXUIElement> = []
+        for clue in clues ?? [""] {
+          let query = PageQuery(text: clue, isVisible: inView, limit: 300)
+          guard let hits = access.search(page, for: query) else { return false }
+          for hit in hits where seen.insert(hit).inserted {
+            try checkTime()
+            guard let role = access.attribute(hit, kAXRoleAttribute) as? String else { continue }
+            add(hit, role, onWeb: true, inView: inView)
+          }
+        }
+        if matches.count > before { break }
+      }
+      return true
+    }
+    while cursor < queue.count {
+      try checkTime()
       let item = queue[cursor]
       cursor += 1
       guard let (role, children) = access.branch(item, menu: menu) else { continue }
-      let field = role == kAXTextFieldRole || role == kAXTextAreaRole
-      if roles.contains(role), !field || regularField(item) {
-        let title = label(item, field: field)
-        if labels?.contains(where: { Self.matches($0, title) }) ?? true,
-          access.attribute(item, kAXEnabledAttribute) as? Bool != false,
-          access.attribute(item, "AXHidden") as? Bool != true
-        {
-          if !menu {
-            guard let rect = access.frame(item), let bounds,
-              bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
-            else { continue }
-          }
-          matches.append(Control(node: item, role: role, label: title))
-        }
-      }
+      if !menu, role == "AXWebArea", try search(item) { continue }
+      add(item, role)
       if !menu && roles.contains(role) { continue }
       guard queue.count + children.count <= 600 else {
         throw TaskFailure("Too many controls. Narrow the active window.")
@@ -488,13 +569,50 @@ final class FocusedWindow {
       title: access.attribute(target, kAXTitleAttribute) as? String)
   }
 
+  // The web page that an item is part of.
+  private func page(around item: AXUIElement?) -> AXUIElement? {
+    var item = item
+    for _ in 0..<80 {
+      guard let next = item, next != window else { return nil }
+      if access.attribute(next, kAXRoleAttribute) as? String == "AXWebArea" { return next }
+      item = access.element(next, kAXParentAttribute)
+    }
+    return nil
+  }
+
+  // What is in view on a page, and where. It moves with the page, and changes
+  // when something opens.
+  private struct Landmark: Equatable {
+    let item: AXUIElement
+    let place: CGPoint?
+  }
+
+  private func landmarks(_ page: AXUIElement?) -> [Landmark] {
+    let query = PageQuery(kind: .anything, isVisible: true, limit: 120)
+    let hits = page.flatMap { access.search($0, for: query) } ?? []
+    return hits.map { Landmark(item: $0, place: access.frame($0)?.origin) }
+  }
+
   func pressOnce(_ target: AXUIElement) async throws {
     let before = state(target)
+    let page = page(around: target)
+    var old = landmarks(page)
+    // The user should see what is clicked and what comes of it.
+    if page != nil, !old.contains(where: { $0.item == target }),
+      access.perform("AXScrollToVisible", on: target)
+    {
+      _ = try? await observe("", timeout: 0.25) { () -> Void? in
+        old = landmarks(page)
+        return old.contains { $0.item == target } ? () : nil
+      }
+    }
     let oldFocus = focused
     let title = window.flatMap { access.attribute($0, kAXTitleAttribute) as? String }
     try checkFocus()
     guard access.press(target) else { throw TaskFailure("The app declined the click.") }
-    try await observe("Click sent. Couldn’t verify a change in \(access.name).") { () -> Void? in
+    var unseen = TaskFailure("Click sent. Couldn’t verify a change in \(access.name).")
+    unseen.isUnseen = true
+    try await observe(unseen, timeout: patience) { () -> Void? in
       try checkApp()
       let observedWindow = currentWindow
       if let next = observedWindow, next != window {
@@ -513,13 +631,17 @@ final class FocusedWindow {
       {
         return ()
       }
-      return nil
+      return page != nil && landmarks(page) != old ? () : nil
     }
     pinnedField = nil
   }
 
   private func scroll(_ request: Request, review: Review) async throws {
     let down = request.intent == .scrollDown
+    var atTheEdge = TaskFailure("Already at the \(down ? "end" : "start") of the page.")
+    atTheEdge.isOutcome = true
+    var unseen = TaskFailure("Scroll sent. Can’t verify the position in this app.")
+    unseen.isUnseen = true
     if request.inferred {
       try await review("Scroll \(down ? "down" : "up") in \(access.name)?")
     }
@@ -561,6 +683,8 @@ final class FocusedWindow {
       }
     }
     let before = position()
+    let page = before == nil ? page(around: access.hit(point)) : nil
+    let old = landmarks(page)
     let pixels = min(720, viewportHeight * 0.75)
     try checkFocus()
     if let bar = scrollBar, let before, (0...1).contains(before),
@@ -569,16 +693,20 @@ final class FocusedWindow {
     {
       let delta = contentHeight > viewportHeight ? pixels / (contentHeight - viewportHeight) : 0.15
       let next = min(1, max(0, before + (down ? delta : -delta)))
-      guard next != before else { throw TaskFailure("Already at the edge of the page.") }
+      guard next != before else { throw atTheEdge }
       try checkFocus()
       guard access.write(bar, kAXValueAttribute, NSNumber(value: next)) else {
         throw TaskFailure("This app didn’t accept the scroll.")
       }
     } else {
-      try access.scroll(point, pixels: Int32(pixels) * (down ? -1 : 1))
+      try await access.scroll(point, pixels: Int32(pixels) * (down ? -1 : 1))
     }
     guard let before else {
-      throw TaskFailure("Scroll sent. Can’t verify the position in this app.")
+      guard !old.isEmpty else { throw unseen }
+      return try await observe(atTheEdge, timeout: 0.6) { () -> Void? in
+        try checkFocus()
+        return landmarks(page) != old ? () : nil
+      }
     }
     try await observe("No movement detected. Check the page.") { () -> Void? in
       try checkFocus()

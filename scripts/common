@@ -17,7 +17,7 @@ build_helper() {
         native/BrowserTabs.swift native/BrowserSession.swift native/BrowserSearch.swift native/BrowserDrawing.swift \
         native/ModelSocket.swift native/ScreenAgent.swift native/ScreenControl.swift \
         native/Providers.swift native/SubscriptionModel.swift native/AgentPipe.swift native/ClaudeBridge.swift \
-        native/Command.swift "$@" \
+        native/Outline.swift native/PlanFeed.swift native/WindowWatch.swift native/ControlHands.swift native/Lookup.swift native/PageAccess.swift native/Instant.swift native/InstantMac.swift native/Command.swift "$@" \
         target/moon/moonshine-voice-macos-arm64/lib/libmoonshine.a -lc++ -framework Accelerate -framework CoreML \
         -o "$output"
 }

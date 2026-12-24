@@ -93,7 +93,7 @@ enum BrowserSearch {
     }
   }
 
-  static func profile(_ url: URL) -> URL? {
+  nonisolated static func profile(_ url: URL) -> URL? {
     guard url.scheme == "https", url.port == nil, url.user == nil, url.password == nil,
       let host = url.host
     else { return nil }

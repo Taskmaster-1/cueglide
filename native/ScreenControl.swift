@@ -4,24 +4,36 @@ import Security
 // The provider is fixed for a session. Changing providers requires fresh consent.
 @MainActor
 final class ScreenControl {
+  // What the user agrees to. A change here asks everyone again.
+  private static let terms = "2"
   private let provider: ScreenProvider
-  var drawingProvider: ScreenProvider? { [.chatgpt, .claude].contains(provider) ? provider : nil }
+  // The user wants a question before every step, not just the risky ones.
+  private let carefully: Bool
   var available: Bool { provider != .local }
-  var trustsDirectCommands: Bool { provider == .api && isOn }
+  // Naming a control or speaking a text is approval enough, unless it is risky.
+  var trustsDirectCommands: Bool { !carefully }
+  // Who plans this drawing, if it is one for the web.
+  func drawingProvider(for request: String) -> ScreenProvider? {
+    [.chatgpt, .claude].contains(provider) && BrowserDrawing.matches(request) ? provider : nil
+  }
   private let consent: URL
   private var key: Task<String?, Never>?
   private var current: ScreenAgent?
   private var paired = false
 
-  init(provider: ScreenProvider = .active, consent: URL? = nil, agent: ScreenAgent? = nil) {
+  init(
+    provider: ScreenProvider = .active, consent: URL? = nil, agent: ScreenAgent? = nil,
+    carefully: Bool = ScreenOption.askEveryStep.isOn
+  ) {
     self.provider = provider
+    self.carefully = carefully
     self.consent = consent ?? provider.consent
     current = agent
   }
 
   var isOn: Bool {
     if provider == .claude { return paired }
-    return available && FileManager.default.fileExists(atPath: consent.path)
+    return available && (try? String(contentsOf: consent, encoding: .utf8)) == Self.terms
   }
 
   func agree(_ review: Review) async throws {
@@ -38,10 +50,16 @@ final class ScreenControl {
     case .api: destination = "OpenAI under your API key. API charges apply."
     default: throw TaskFailure("Screen control is off.")
     }
+    let rule =
+      carefully
+      ? "It asks before every click and text entry."
+      : "It clicks and types by itself, and asks before it sends, pays, deletes, installs or runs "
+        + "anything."
     try await review(
       """
       Let Cueglide see and use your screen for requests like this?
-      Your words and display images go to \(destination) Say “stop” at any time.
+      Your words, display images, and the text and controls of the front window go to \
+      \(destination) \(rule) Say “stop” at any time.
       """)
     if provider == .claude {
       paired = true
@@ -51,7 +69,7 @@ final class ScreenControl {
     do {
       try FileManager.default.createDirectory(
         at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      try Data().write(to: consent)
+      try Data(Self.terms.utf8).write(to: consent)
     } catch { throw TaskFailure("Couldn’t save your choice.") }
   }
 
@@ -76,7 +94,7 @@ final class ScreenControl {
     if let current { return current }
     if provider == .chatgpt || provider == .claude {
       let agent = ScreenAgent(
-        desktop: MacDesktop(), model: try SubscriptionModel(provider),
+        desktop: MacDesktop(), model: try SubscriptionModel(provider, carefully: carefully),
         ears: Computer.ears, emit: { emit($0, $1) })
       current = agent
       return agent
@@ -90,7 +108,8 @@ final class ScreenControl {
     }
     if let current { return current }
     let agent = ScreenAgent(
-      desktop: MacDesktop(), model: ModelSocket(key: secret), ears: Computer.ears,
+      desktop: MacDesktop(), model: ModelSocket(key: secret, carefully: carefully),
+      ears: Computer.ears,
       emit: { emit($0, $1) })
     current = agent
     return agent

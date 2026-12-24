@@ -15,7 +15,8 @@ protocol ScreenDesktop: AnyObject {
   // Wait until the user stops. True if they did more than move the pointer.
   func rest() async throws -> Bool
   func look() async throws -> ScreenPicture
-  func settle(_ pace: ScreenPace) async throws
+  // Changes count from the given moment, or from now.
+  func settle(_ pace: ScreenPace, since: TimeInterval) async throws
   func shifted(_ pixel: CGPoint) -> Bool
   func covered(_ pixel: CGPoint, in picture: ScreenPicture) -> Bool
   func dragWindow(_ path: [CGPoint], in picture: ScreenPicture) -> DragWindow?
@@ -24,9 +25,46 @@ protocol ScreenDesktop: AnyObject {
   func perform(
     _ action: ScreenAction, in picture: ScreenPicture, keepGoing: @escaping () -> Bool
   ) async throws
+  // Call this right before a step that can change the window, with the lines of
+  // the plan that come after it.
+  func start(before rest: ArraySlice<ControlStep>, visit: WindowWatch.Visit)
+  // Waits for a control that isn’t on the picture’s list.
+  func find(_ step: ControlStep, keepGoing: @escaping () -> Bool) async throws -> FoundControl
+  // Waits for a text that the last step brings up.
+  func see(_ text: String, keepGoing: @escaping () -> Bool) async throws
+  // Waits for the page that the last step asked for. False if it didn’t come.
+  func arrives(keepGoing: @escaping () -> Bool) async throws -> Bool
+  // Is the window with this list still the one in front?
+  func isInFront(_ outline: Outline) -> Bool
+  // Works a control and checks the result. A menu item has none.
+  func operate(_ step: ControlStep, on found: FoundControl?, keepGoing: @escaping () -> Bool)
+    async throws
+  // What the front window says, including the parts out of view.
+  func text() -> String
+  // The part of it that the user has selected.
+  func selection() -> String
   func openApp(_ name: String) async throws
-  func openPage(_ url: URL?) async throws
+  // Opens a page, or brings back the tab with that page if it may be reused.
+  // True means that it was open already.
+  func openPage(_ url: URL?, reusing: Bool) async throws -> Bool
   func close() async
+}
+
+extension ScreenDesktop {
+  func settle(_ pace: ScreenPace) async throws {
+    try await settle(pace, since: ProcessInfo.processInfo.systemUptime)
+  }
+
+  // Typing can start as soon as another field has the focus.
+  func settle(_ pace: ScreenPace, orNewFieldAfter old: ScreenFocus) async throws {
+    let start = ProcessInfo.processInfo.systemUptime
+    while ProcessInfo.processInfo.systemUptime - start < pace.react {
+      let focus = focus()
+      if focus.isEditor, let field = focus.element, field != old.element { return }
+      try await Task.sleep(for: .milliseconds(15))
+    }
+    try await settle(pace, since: start)
+  }
 }
 
 // A subscription drag must stay inside the same unobstructed window. Check
@@ -54,7 +92,10 @@ final class MacDesktop: ScreenDesktop {
   private var watched: (id: CGDirectDisplayID, frame: CGRect, hidden: Set<pid_t>)?
   private var seen: CGImage?
   private var user = UserInput()
-  private var editors: [String: Bool] = [:]
+  private lazy var watch = WindowWatch(
+    front: { [unowned self] in window().map { .init(access: $0.access, window: $0.window) } },
+    lastChange: { [screen] in screen.lastChange })
+  private static var editors: [String: Bool] = [:]
 
   // MARK: Watching
 
@@ -75,7 +116,8 @@ final class MacDesktop: ScreenDesktop {
   }
 
   // Front to back. Needs no permission, and window titles are not included.
-  private func windows() -> [(owner: pid_t, app: String, layer: Int, frame: CGRect, id: CGWindowID)] {
+  private func windows() -> [(owner: pid_t, app: String, layer: Int, frame: CGRect, id: CGWindowID)]
+  {
     let list =
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]] ?? []
@@ -145,6 +187,8 @@ final class MacDesktop: ScreenDesktop {
     }
     // A stuck app must not hold up the task. Local commands keep their own limits.
     AXUIElementSetMessagingTimeout(system, 0.25)
+    // A picture without the controls of its page would cost a whole extra turn.
+    try await PageAccess.shared.ready(front())
     try await follow()
     let deadline = ProcessInfo.processInfo.systemUptime + 3
     var frame = try screen.latest()
@@ -159,12 +203,61 @@ final class MacDesktop: ScreenDesktop {
     user.reset()
     let image = try Pixels.image(frame)
     seen = image
-    return ScreenPicture(
-      jpeg: try await Task.detached { try Pixels.jpeg(image) }.value,
-      size: CGSize(width: image.width, height: image.height), display: watched.frame)
+    let jpeg = Task.detached { try Pixels.jpeg(image) }
+    var picture = ScreenPicture(
+      jpeg: Data(), size: CGSize(width: image.width, height: image.height), display: watched.frame)
+    picture.outline = outline(in: picture)
+    watch.start(from: picture.outline)
+    picture.jpeg = try await jpeg.value
+    return picture
   }
 
-  func settle(_ pace: ScreenPace) async throws { try await screen.settle(pace) }
+  // The window in front, unless it belongs to a private app or to a terminal,
+  // where typing means something else.
+  private func window() -> (access: MacAccess, window: AXUIElement, app: NSRunningApplication)? {
+    guard let app = front(), !hiddenApps().contains(app.processIdentifier),
+      !Risk.isTerminal(app.bundleIdentifier ?? ""), let access = try? MacAccess(app),
+      let window = OutlineReader.front(access)
+    else { return nil }
+    return (access, window, app)
+  }
+
+  private func outline(in picture: ScreenPicture) -> Outline? {
+    guard let (access, window, app) = window() else { return nil }
+    var (found, complete, page) = OutlineReader(access: access, bounds: picture.display)
+      .read(window)
+    if Self.isCodeEditor(app) {
+      // One of these can be a terminal.
+      found.removeAll {
+        $0.role == kAXTextAreaRole
+          && ($0.label.isEmpty || $0.label.lowercased().hasPrefix("terminal"))
+      }
+    }
+    let title = access.attribute(window, kAXTitleAttribute) as? String ?? ""
+    return Outline(
+      app: access.name, title: title, window: window, page: page, found: found, complete: complete
+    ) { picture.pixel($0) }
+  }
+
+  func text() -> String {
+    guard let (access, window, _) = window() else { return "" }
+    return OutlineReader(access: access, bounds: .infinite).text(window)
+  }
+
+  func selection() -> String {
+    guard let (access, window, _) = window() else { return "" }
+    return OutlineReader(access: access, bounds: .infinite)
+      .selection(window, focused: element(system, kAXFocusedUIElementAttribute))
+  }
+
+  func settle(_ pace: ScreenPace, since: TimeInterval) async throws {
+    let pace = watch.hasPage ? pace.onPage : pace
+    try await screen.settle(pace, since: since)
+    while pace.loads, watch.isLoading(since: since) {
+      try await Task.sleep(for: .milliseconds(40))
+      try await screen.settle(pace, since: since)
+    }
+  }
 
   private var latest: CGImage? { (try? screen.latest()).flatMap { try? Pixels.image($0) } }
 
@@ -178,6 +271,7 @@ final class MacDesktop: ScreenDesktop {
     seen = nil
     AXUIElementSetMessagingTimeout(system, 0)
     await screen.stop()
+    BrowserTabs.askForNextTime()
   }
 
   // MARK: The user
@@ -333,7 +427,7 @@ final class MacDesktop: ScreenDesktop {
   }
 
   // VS Code and the many editors built from it all contain this file.
-  private func isCodeEditor(_ app: NSRunningApplication?) -> Bool {
+  static func isCodeEditor(_ app: NSRunningApplication?) -> Bool {
     guard let app, let bundle = app.bundleIdentifier else { return false }
     if let known = editors[bundle] { return known }
     let file = app.bundleURL?.appending(path: "Contents/Resources/app/product.json").path
@@ -344,11 +438,15 @@ final class MacDesktop: ScreenDesktop {
   }
 
   func focus() -> ScreenFocus {
+    // Outside a task, nothing else limits how long a stuck app can take.
+    let isAlone = watched == nil
+    if isAlone { AXUIElementSetMessagingTimeout(system, 0.25) }
+    defer { if isAlone { AXUIElementSetMessagingTimeout(system, 0) } }
     var focus = ScreenFocus()
     let app = front()
     focus.app = app?.localizedName ?? "the current app"
     focus.bundle = app?.bundleIdentifier ?? ""
-    focus.hasTerminal = isCodeEditor(app)
+    focus.hasTerminal = Self.isCodeEditor(app)
     let field = element(system, kAXFocusedUIElementAttribute)
     if let field {
       focus.element = field
@@ -428,20 +526,75 @@ final class MacDesktop: ScreenDesktop {
     }
   }
 
+  func start(before rest: ArraySlice<ControlStep>, visit: WindowWatch.Visit) {
+    watch.start(before: rest, visit: visit)
+  }
+
+  func find(_ step: ControlStep, keepGoing: @escaping () -> Bool) async throws -> FoundControl {
+    try await watch.find(step) { keepGoing() && activity != .input }
+  }
+
+  func see(_ text: String, keepGoing: @escaping () -> Bool) async throws {
+    try await watch.see(text) { keepGoing() && activity != .input }
+  }
+
+  func arrives(keepGoing: @escaping () -> Bool) async throws -> Bool {
+    try await watch.arrives { keepGoing() && activity != .input }
+  }
+
+  func isInFront(_ outline: Outline) -> Bool { watch.isInFront(outline) }
+
+  func operate(_ step: ControlStep, on found: FoundControl?, keepGoing: @escaping () -> Bool)
+    async throws
+  {
+    guard let app = front(), !hiddenApps().contains(app.processIdentifier) else {
+      throw TaskFailure("that app is private.")
+    }
+    let access = try MacAccess(app)
+    guard let window = found?.window ?? OutlineReader.front(access) else {
+      throw TaskFailure("there is no window to work in.")
+    }
+    let hands = ControlHands(
+      access: access, window: window,
+      keepGoing: { keepGoing() && self.activity == .none },
+      press: { keys in
+        guard let chord = Chord(keys, layout: self.layout) else {
+          throw TaskFailure("Unknown key.")
+        }
+        try self.hands.press(chord)
+      },
+      click: { point in
+        guard self.top(point)?.owner == app.processIdentifier else { return false }
+        try await self.hands.click(.left, at: point)
+        return true
+      })
+    try await hands.carryOut(step, on: found?.control)
+  }
+
   func openApp(_ name: String) async throws {
     guard (1...100).contains(name.count) else { throw TaskFailure("No app has that name.") }
+    // “Wi-Fi settings” is a page of System Settings.
+    if case .settings(let pane, let label)? = Instant.read("open \(name)", in: .init()) {
+      guard let url = URL(string: "x-apple.systempreferences:\(pane)"), NSWorkspace.shared.open(url)
+      else { throw TaskFailure("Couldn’t open \(label) settings.") }
+      try await observe("System Settings didn’t open.", timeout: 3) {
+        front()?.bundleIdentifier == "com.apple.systempreferences" ? () : nil
+      }
+      return
+    }
     _ = try await Applications.command(Request(intent: .open, value: name)) { _ in }
   }
 
-  func openPage(_ url: URL?) async throws {
+  func openPage(_ url: URL?, reusing: Bool) async throws -> Bool {
     guard let url, ["http", "https"].contains(url.scheme?.lowercased()),
       url.host()?.isEmpty == false, url.absoluteString.count <= 2000
     else { throw TaskFailure("Only a full web address can be opened.") }
-    if await BrowserTabs.open(url) != nil { return }
-    let config = NSWorkspace.OpenConfiguration()
-    config.activates = true
-    do { _ = try await NSWorkspace.shared.open(url, configuration: config) } catch {
-      throw TaskFailure("Couldn’t open that page.")
+    guard let tab = await BrowserTabs.open(url, reusing: reusing) else {
+      try await Applications.open(url)
+      return false
     }
+    // Nothing is about to load, so there is nothing to wait for.
+    if tab.reused { watch.start(before: [], visit: .none) }
+    return tab.reused
   }
 }

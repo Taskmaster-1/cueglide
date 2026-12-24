@@ -116,7 +116,8 @@ enum ClaudeBridge {
     let data = output.fileHandleForReading.readDataToEndOfFile()
     status.waitUntilExit()
     guard status.terminationStatus == 0,
-      let account = try? JSONSerialization.jsonObject(with: data) as? AgentJSON else { return false }
+      let account = try? JSONSerialization.jsonObject(with: data) as? AgentJSON
+    else { return false }
     return subscription(account)
   }
 
@@ -134,7 +135,7 @@ enum ClaudeBridge {
     // Keep the interactive client in the foreground terminal process group.
     let args = [
       "env", "claude", "--strict-mcp-config", "--mcp-config", String(decoding: data, as: UTF8.self),
-      "--tools", "", "--append-system-prompt",
+      "--tools", "WebSearch", "--allowedTools", "WebSearch", "--append-system-prompt",
       "When the user wants Cueglide, call cueglide_listen. After each result use cueglide_step until finish.",
     ]
     var argv = args.map { strdup($0) } + [nil]
@@ -142,6 +143,8 @@ enum ClaudeBridge {
     _ = execv("/usr/bin/env", &argv)
     return 1
   }
+
+  static let farewell = "Wait for the user to request another session."
 
   static func serve() {
     var session: AgentPipe?
@@ -171,8 +174,8 @@ enum ClaudeBridge {
               ] as AgentJSON,
             ],
             [
-              "name": "cueglide_step", "description": SubscriptionModel.instructions,
-              "inputSchema": SubscriptionModel.schema,
+              "name": "cueglide_step", "description": SubscriptionModel.toolInstructions,
+              "inputSchema": SubscriptionModel.schema(for: nil),
             ],
           ] as [AgentJSON]
         ]
@@ -191,7 +194,7 @@ enum ClaudeBridge {
                 "content": [
                   [
                     "type": "text",
-                    "text": "Finished. Wait for the user to request another session.",
+                    "text": "Finished. " + farewell,
                   ]
                 ]
               ]
@@ -202,6 +205,7 @@ enum ClaudeBridge {
           if let pipe = session {
             pipe.deadline = Date().addingTimeInterval(120)
             result = try pipe.read()
+            if result.removeValue(forKey: "finished") != nil { session = nil }
           }
         } catch {
           session = nil
