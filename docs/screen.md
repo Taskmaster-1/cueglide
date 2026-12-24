@@ -17,6 +17,30 @@ Simple commands like “Open Notes” still start on your Mac. A task that needs
 
 If you ask to fill a named, empty field, one confirmation can cover both focusing it and entering the displayed text. Cueglide checks the actual Accessibility control again after focus moves. If the field, app or window changes, the rest of that plan stops. Other clicks retain their own reviews. Keyboard shortcuts and actions identified as risky require separate steps.
 
+## Browser tabs
+
+When a screen task opens a web address, Cueglide checks normal windows in running instances of Brave, Chrome and Edge. An exact page takes priority. Otherwise, a window with tabs on the same origin can receive a new tab. Pages like an inbox or dashboard are clues to a signed-in session. A page can have expired, or a different account may be active. Check which account is showing. If there is no match or macOS denies Automation access, ordinary opens go through your default browser.
+
+Tab matching uses local browser automation. It skips private windows and does not read cookies, passwords or history. The matcher returns only browser and window identifiers and whether it reused a tab. Ordinary screen tasks can still share the resulting display with the provider. ChatGPT and Claude ask for approval before a proposed URL opens. After a no, say what to do instead and the task goes on. With any provider, Cueglide asks before it opens someone’s LinkedIn profile, unless your request mentions LinkedIn.
+
+## Browser drawing
+
+With ChatGPT via Codex or Claude Code connected, try **“Draw mountains with a pencil on a website”** or **“Find a real photo of Albert Einstein and draw his portrait with an ink pen.”** You need Brave, Chrome or Edge. Your request has to name a website or ask for a photo of a person. “Draw a cat in Freeform” is an ordinary screen task, and so is a drawing from a photo of anything else. The dedicated drawing task works in a temporary browser profile. It opens [Sketchpad](https://wavespeed.ai/free-tools/sketchpad), selects Pencil or Ink pen, then draws by holding and moving the mouse on the paper. It checks the canvas between strokes and plans up to four strokes per picture. These strokes run without individual approval. Noise, or a click of yours in that window, only pauses it. Say something like **“make the moon bigger”** or **“use a pen”** to change the rest, or **“stop”** to end it. The paper is saved as a PNG file under `~/Pictures/Cueglide` after each round of strokes, so a drawing that ends early isn’t lost. The temporary window closes when the task ends, and its profile is deleted.
+
+For a photo lookup, include a full name and, if relevant, an employer. Cueglide searches Bing and checks the first matching profile immediately. It searches the GitHub user directory only if the web results contain no matching profile. For a name without an employer it may also check Wikipedia.
+
+Cueglide asks before it opens a LinkedIn profile in your own browser. The person may see your visit, and LinkedIn [doesn’t allow tools that automate its site](https://www.linkedin.com/help/linkedin/answer/a1341387) and can restrict accounts for it. If you say no, the search goes on without LinkedIn.
+
+If you agree, and with Accessibility and Automation access, Cueglide checks the exact LinkedIn profile tab first, then a LinkedIn window. If LinkedIn is closed, it can open the profile in a new tab in a normal browser window that was already running. Cueglide checks for signed-in controls and a matching headline. If verification fails, it tries other eligible windows, up to five attempts. If none works, it stops. A visit can appear in your account activity. On a match it checks the profile picture, labeled activity images and direct GitHub profile links in About or Featured. Photos may come from LinkedIn’s media host. After finding LinkedIn it skips general image searches. It never attaches the drawing debugger to your personal profile.
+
+The provider receives the request, candidate photo crops with source context and pictures of the drawing area. A single detected face, a matching caption and a model review reduce mistakes. They cannot prove identity or rule out every synthetic image. When no candidate passes, Cueglide stops before drawing. Sign-in walls, site changes and missing image labels can prevent a match.
+
+After building the app, you can run the same live task directly. This command starts provider sharing and web access immediately. It asks in the terminal before it opens LinkedIn. Use `claude` with a waiting MCP session, or `chatgpt` with a signed-in Codex CLI.
+
+```sh
+target/Cueglide.app/Contents/MacOS/cueglide-helper --draw chatgpt 'Draw mountains with a pencil on a website'
+```
+
 ## Draw or drag
 
 With **ChatGPT via Codex** or **Claude Code via MCP**, open a blank canvas, select the pencil and say **“Make a sketch of the Mona Lisa on this blank canvas.”** For a single drag, try **“Drag the slider to halfway.”**
@@ -58,7 +82,7 @@ During a task, your selected provider can receive the following information.
 
 Audio stays on your Mac. Cueglide asks for permission separately for each provider. API and ChatGPT approvals persist until you switch modes. Claude Code connects through a local, same-user socket.
 
-Cueglide keeps no picture or transcript files. The connected client may keep a transcript, including screen images. Its settings and workspace retention policies apply. API mode sets `store: false`. OpenAI’s own [data policy](https://developers.openai.com/api/docs/guides/your-data) still applies.
+Cueglide saves the finished paper from a browser drawing. It keeps no other pictures or transcript files. The connected client may keep a transcript, including screen images. Its settings and workspace retention policies apply. API mode sets `store: false`. OpenAI’s own [data policy](https://developers.openai.com/api/docs/guides/your-data) still applies.
 
 Password managers are left out of every picture and are never clicked. Anything else on that display can be seen, so close what you don’t want to share. macOS shows its recording indicator the whole time.
 

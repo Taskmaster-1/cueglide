@@ -1,14 +1,16 @@
 import Foundation
 
 // Synchronous pipe I/O stays off the UI actor. Only plain data crosses back.
-private actor ProviderSession {
+actor ProviderSession {
+  private let drawing: Bool
+  init(drawing: Bool = false) { self.drawing = drawing }
   private var codex: CodexThread?
   private var claude: AgentPipe?
 
   func prepare() throws {
     guard codex == nil else { return }
     let client = try CodexThread()
-    try client.start()
+    try client.start(drawing: drawing)
     codex = client
   }
 
@@ -17,7 +19,7 @@ private actor ProviderSession {
       try prepare()
       return try codex!.turn(text, image: image)
     }
-    if claude == nil { claude = try ClaudeBridge.connect() }
+    if claude == nil { claude = try ClaudeBridge.take() ?? ClaudeBridge.connect() }
     let pipe = claude!
     pipe.deadline = Date().addingTimeInterval(90)
     var content: [AgentJSON] = [["type": "text", "text": text]]
@@ -31,6 +33,13 @@ private actor ProviderSession {
     let reply = try pipe.read()
     if SubscriptionModel.finished(reply) { claude = nil }
     return try JSONSerialization.data(withJSONObject: reply)
+  }
+
+  // Claude Code still waits for the result of its last step. Whoever goes on
+  // with the request answers it there.
+  func handOver() {
+    if let claude { ClaudeBridge.leave(claude) }
+    claude = nil
   }
 }
 
@@ -82,9 +91,18 @@ final class SubscriptionModel: ScreenModel {
     Use up to 128 points including the start, within one visible foreground window,
     total length at most 4096 pixels. For drawings use long continuous contours,
     then inspect the result and add separate strokes for details as needed.
+    To visit a website use open_url alone with the complete https URL in text.
+    Cueglide checks existing tabs and sessions first. Verify the page and account
+    after opening. Never guess that a login succeeded or enter credentials.
+    When searching for a person, use their stated affiliation to disambiguate.
+    Follow matching public profiles to related links and refine the search with
+    corroborated clues. A matching profile may use an illustration. Check the
+    image and its attribution separately. Report uncertainty if evidence runs out.
     For keypress put keys like CMD+L in text. For type put literal
     text there. Use wait to look again. Use finish with the final answer in text.
     Use zero for unused numbers and an empty string for unused text.
+    The subject, photo and skip actions are exclusive to the browser drawing harness.
+    When that harness is active, follow its phase instructions instead.
     """
   nonisolated static var schema: AgentJSON {
     let integer = ["type": "integer"]
@@ -95,7 +113,7 @@ final class SubscriptionModel: ScreenModel {
           "type": "string",
           "enum": [
             "click", "double_click", "drag", "fill", "type", "keypress", "move", "scroll", "wait",
-            "finish",
+            "open_url", "subject", "photo", "skip", "finish",
           ],
         ],
         "text": ["type": "string"], "x": integer, "y": integer, "dy": integer,
@@ -124,6 +142,11 @@ final class SubscriptionModel: ScreenModel {
         if let text = part["text"] as? String { lines.append("\(role): \(text)") }
         if let url = part["image_url"] as? String { image = url }
       }
+      if let text = item["output"] as? String { lines.append("Result: " + text) }
+      for part in item["output"] as? [AgentJSON] ?? [] {
+        if let text = part["text"] as? String { lines.append("Result: " + text) }
+        if let url = part["image_url"] as? String { image = url }
+      }
       if let output = item["output"] as? AgentJSON, let url = output["image_url"] as? String {
         image = url
         lines.append("Current screen after the last step. Verify the result.")
@@ -144,7 +167,7 @@ final class SubscriptionModel: ScreenModel {
 
   // Keep the wire format shared by Codex and MCP. Parse only unsigned pixel
   // pairs, with a bounded cost even for a path that doubles back on itself.
-  private static func stroke(from start: CGPoint, through text: String) -> [CGPoint]? {
+  static func stroke(from start: CGPoint, through text: String) -> [CGPoint]? {
     let pairs = text.split(separator: " ")
     guard (1...127).contains(pairs.count) else { return nil }
     var points = [start]
@@ -180,6 +203,13 @@ final class SubscriptionModel: ScreenModel {
       let action: ScreenAction
       switch p.action {
       case "finish" where !p.text.isEmpty: return ScreenReply(text: p.text)
+      case "open_url":
+        guard let url = URL(string: p.text, encodingInvalidCharacters: false),
+          url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil,
+          p.text.utf8.count <= 400, !Risk.holdsPrivateNumber(p.text)
+        else { throw bad }
+        return ScreenReply(calls: [.tool(id: UUID().uuidString, name: "open_url",
+          arguments: ["url": url.absoluteString])])
       case "click": action = .click(.left, at, [])
       case "double_click": action = .doubleClick(at, [])
       case "drag":

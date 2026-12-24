@@ -14,6 +14,7 @@ build_helper() {
         native/Access.swift native/WebTyping.swift native/ComputerTask.swift native/Workflow.swift native/Goal.swift \
         native/GoalLoop.swift native/LivePlanner.swift native/WindowText.swift native/Locate.swift \
         native/Ears.swift native/Hands.swift native/Risk.swift native/Screen.swift native/MacDesktop.swift \
+        native/BrowserTabs.swift native/BrowserSession.swift native/BrowserSearch.swift native/BrowserDrawing.swift \
         native/ModelSocket.swift native/ScreenAgent.swift native/ScreenControl.swift \
         native/Providers.swift native/SubscriptionModel.swift native/AgentPipe.swift native/ClaudeBridge.swift \
         native/Command.swift "$@" \

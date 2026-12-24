@@ -2,17 +2,19 @@ import Foundation
 
 typealias AgentJSON = [String: Any]
 
-// Both transports carry one JSON object per line. Keep pictures off the
+// Providers use newline framing, Chromium uses NUL. Keep pictures off the
 // command line and filesystem. Bound both directions, including stalled writes.
 final class AgentPipe {
   let input: FileHandle
   let output: FileHandle
   private var buffer = Data()
+  private let delimiter: UInt8
   private let limit = 24 << 20
   private let lost = TaskFailure("The provider disconnected or timed out. Start a new session.")
   var deadline = Date().addingTimeInterval(90)
 
-  init(_ input: FileHandle, _ output: FileHandle) {
+  init(_ input: FileHandle, _ output: FileHandle, delimiter: UInt8 = 10) {
+    self.delimiter = delimiter
     self.input = input
     self.output = output
     for handle in [input, output] {
@@ -33,7 +35,7 @@ final class AgentPipe {
   func send(_ value: AgentJSON) throws {
     var data = try JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes)
     guard data.count <= limit else { throw TaskFailure("Screen image is too large.") }
-    data.append(10)
+    data.append(delimiter)
     let fd = output.fileDescriptor
     try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
       var offset = 0
@@ -52,7 +54,7 @@ final class AgentPipe {
     var block = [UInt8](repeating: 0, count: 65536)
     var scanned = buffer.startIndex
     while true {
-      if let end = buffer[scanned...].firstIndex(of: 10) {
+      if let end = buffer[scanned...].firstIndex(of: delimiter) {
         let data = buffer[..<end]
         buffer.removeSubrange(...end)
         guard let object = try JSONSerialization.jsonObject(with: data) as? AgentJSON else {
@@ -137,7 +139,7 @@ final class CodexThread {
     }
   }
 
-  func start() throws {
+  func start(drawing: Bool = false) throws {
     _ = try call(
       "initialize", ["clientInfo": ["name": "cueglide", "title": "Cueglide", "version": "0.1.0"]])
     try pipe.send(["method": "initialized"])
@@ -149,7 +151,8 @@ final class CodexThread {
       "thread/start",
       [
         "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
-        "modelProvider": "openai", "baseInstructions": SubscriptionModel.instructions,
+        "modelProvider": "openai",
+        "baseInstructions": drawing ? BrowserDrawing.instructions : SubscriptionModel.instructions,
         "cwd": process.currentDirectoryURL!.path,
       ])
     guard result["modelProvider"] as? String == "openai",
