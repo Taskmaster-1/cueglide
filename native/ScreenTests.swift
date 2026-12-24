@@ -45,7 +45,8 @@ private final class PretendDesktop: ScreenDesktop {
       jpeg: Data("picture \(pictures)".utf8), size: CGSize(width: 1000, height: 600),
       display: CGRect(x: 0, y: 0, width: 2000, height: 1200), outline: outline)
   }
-  func settle(_ pace: ScreenPace, since: TimeInterval) async throws {}
+  var settles: [ScreenPace] = []
+  func settle(_ pace: ScreenPace, since: TimeInterval) async throws { settles.append(pace) }
   var hasChanged: () -> Bool = { false }
   var isOutdated: Bool { hasChanged() }
   func shifted(_ pixel: CGPoint) -> Bool {
@@ -125,6 +126,40 @@ private final class PretendDesktop: ScreenDesktop {
     reuses.append(reusing)
     return reusing && isOpen
   }
+  // Tabs of its own, and one that asks something first.
+  var tabs = (closed: 0, left: 0)
+  func closeTabs() async -> (closed: Int, left: Int) {
+    log.append("close tabs")
+    return tabs
+  }
+  var photo: CGImage?
+  func capture(_ area: CGRect, in picture: ScreenPicture) async throws -> CGImage {
+    guard let photo else {
+      throw TaskFailure("Couldn’t take a picture of that part of the screen.")
+    }
+    log.append("capture \(Int(area.minX)),\(Int(area.minY)) \(Int(area.width))x\(Int(area.height))")
+    return photo
+  }
+  var free: (CGRect) -> CGRect? = { $0 }
+  func space(in area: CGRect, of picture: ScreenPicture, ratio: CGFloat) -> CGRect? { free(area) }
+  // Every line that was drawn, and what gets in the way of one.
+  var drawn: [[CGPoint]] = []
+  var draws: (Int) throws -> Int? = { _ in nil }
+  var isPen: (Int) -> Bool = { _ in true }
+  func draw(_ line: [CGPoint], in picture: ScreenPicture, keepGoing: @escaping () -> Bool)
+    async throws -> Int
+  {
+    // As many of its points as the test says, or all of them.
+    let part = try draws(drawn.count)
+    guard part != nil || keepGoing() else { return 0 }
+    drawn.append(Array(line.prefix(part ?? line.count)))
+    return part ?? line.count
+  }
+  func shows(_ line: [CGPoint]) async throws -> Bool { isPen(drawn.count) }
+  func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {
+    if let problem { throw TaskFailure(problem) }
+    log.append("choose \(file.lastPathComponent)")
+  }
   func close() async { closed += 1 }
 }
 
@@ -196,9 +231,10 @@ private final class Stage {
   var answers: [String] = []
   private(set) lazy var ears = Ears(
     inbox: inbox, emit: { [unowned self] in heard($0, $1) }, playing: { [unowned self] in playing })
+  var pictures: Pictures?
   private(set) lazy var agent = ScreenAgent(
     desktop: desktop, model: model, ears: ears, emit: { [unowned self] in heard($0, $1) },
-    limits: .init(turns: 6, seconds: 30))
+    limits: .init(turns: 6, seconds: 30), pictures: pictures)
 
   private func heard(_ type: String, _ text: String) {
     events.append(text.isEmpty ? type : "\(type) \(text)")
@@ -360,9 +396,8 @@ enum ScreenTests {
     try await subscriptions()
     try await batches()
     try await strokes()
-    TabTests.check()
+    try await sketches()
     try await browserDrawing()
-    try await DrawingTests.check()
     try await connection()
   }
 
@@ -1364,6 +1399,274 @@ enum ScreenTests {
     }
   }
 
+  // Pictures from the screen, drawn by hand, given to an app or kept as a file.
+  private static func sketches() async throws {
+    let home = URL.temporaryDirectory.appending(path: "cueglide-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    for name in ["Desktop", "Documents"] {
+      try FileManager.default.createDirectory(
+        at: home.appending(path: name), withIntermediateDirectories: true)
+    }
+    try Data("text".utf8).write(to: home.appending(path: "Documents/CV Lima.pdf"))
+    // Sixty lines of three points.
+    let lines = (0..<60).map { line in
+      [0, 0.5, 1].map { CGPoint(x: $0, y: CGFloat(line) / 59) }
+    }
+    func plan(_ lines: [String]) -> ScreenReply {
+      tool("controls", ["steps": lines.joined(separator: "\n")])
+    }
+    func plan(_ lines: String...) -> ScreenReply { plan(lines) }
+    func stage(saved: Bool = true) throws -> Stage {
+      let s = Stage()
+      s.desktop.photo = PictureTests.sketch()
+      let pictures = Pictures(
+        home: home, folder: home.appending(path: "Private"), trace: { _ in lines })
+      if saved { _ = try pictures.add(PictureTests.sketch(), as: "Photo") }
+      s.pictures = pictures
+      return s
+    }
+
+    // The photo on one page, then drawn on another. Nothing here needs a question.
+    let whole = try stage(saved: false)
+    whole.plan(
+      { plan("save 100,100 400,400 as Photo", "open https://draw.example") },
+      { plan("key P", "draw Photo in 200,100 800,500", "say There you go.") })
+    expect(try await whole.run() == "There you go." && whole.desktop.pictures == 2)
+    expect(
+      whole.desktop.log == ["capture 100,100 300x300", "open https://draw.example", "press P"],
+      "\(whole.desktop.log)")
+    // Square, as large as it fits, and in the middle.
+    expect(whole.desktop.drawn.count == 60 && whole.reviews.isEmpty)
+    expect(
+      whole.desktop.drawn[0] == [300, 500, 700].map { CGPoint(x: $0, y: 100) }
+        && whole.desktop.drawn[59][0] == CGPoint(x: 300, y: 500))
+    expect(whole.events.contains("step Drawing “Photo”, 50%"))
+
+    // Speaking stops it between two points. The same line goes on from there.
+    let spoken = try stage()
+    spoken.desktop.draws = { line in
+      guard line == 20, spoken.desktop.log.isEmpty else { return nil }
+      spoken.desktop.log.append("spoke")
+      spoken.inbox.push("hold")
+      Task { spoken.inbox.push("say\tactually wait") }
+      return 2
+    }
+    let draw = "draw Photo in 200,100 800,500"
+    spoken.plan({ plan(draw) }, { words("Waiting.") })
+    expect(try await spoken.run() == "Waiting." && spoken.desktop.drawn.count == 21)
+    let told = spoken.model.told(1)
+    expect(told.contains("the user started speaking. 20 of 60 lines are drawn."), told)
+    spoken.plan({ plan(draw, "say Done.") })
+    expect(try await spoken.run("go on") == "Done.")
+    let marks = spoken.desktop.drawn
+    // The line it was in goes on where it ended.
+    expect(
+      marks.count == 61 && marks[20].map(\.x) == [300, 500] && marks[21].map(\.x) == [500, 700])
+    expect(marks[21][0].y == marks[20][0].y && marks[60][0].y == 500)
+    // Then it starts over, and so it does in another place.
+    spoken.plan({ plan(draw, "say Again.") })
+    _ = try await spoken.run("once more")
+    expect(spoken.desktop.drawn.count == marks.count + 60)
+
+    // A noise or a bumped desk makes it wait, and it goes on by itself. The
+    // user working there stops it.
+    for (cause, isStopped) in [("noise", false), ("pointer", false), ("click", true)] {
+      let s = try stage()
+      s.desktop.acted = cause == "click"
+      s.desktop.draws = { line in
+        guard line == 30, s.desktop.log.isEmpty else { return nil }
+        s.desktop.log.append(cause)
+        if cause == "noise" {
+          s.inbox.push("hold")
+          Task {
+            try? await Task.sleep(for: .milliseconds(30))
+            s.inbox.push("resume")
+          }
+        } else {
+          s.desktop.activity = cause == "click" ? .input : .pointer
+        }
+        return 2
+      }
+      s.plan({ plan(draw, "say Done.") }, { words("Stopped.") })
+      expect(try await s.run() == (isStopped ? "Stopped." : "Done."), cause)
+      if isStopped {
+        expect(s.model.told(1).contains("the user used the mouse or keyboard. 30 of 60 lines"))
+      } else {
+        let ends = s.desktop.drawn.filter { $0.last?.x == 700 }
+        expect(ends.count == 60 && s.desktop.drawn.count == 61, cause)
+      }
+    }
+
+    // With the wrong tool nothing shows up, and it says so after one line.
+    let wrong = try stage()
+    wrong.desktop.isPen = { _ in false }
+    wrong.plan({ plan(draw, "say Done.") }, { words("No pen.") })
+    expect(try await wrong.run() == "No pen." && wrong.desktop.drawn.count == 1)
+    expect(wrong.model.told(1).contains("Select a pen or pencil first."))
+    wrong.desktop.isPen = { _ in true }
+    wrong.plan({ plan(draw, "say Done.") })
+    expect(try await wrong.run() == "Done." && wrong.desktop.drawn.count == 61)
+    // Something came up in between. It goes back to the last line it is sure of.
+    let covered = try stage()
+    covered.desktop.isPen = { $0 < 50 }
+    covered.plan({ plan(draw) }, { plan(draw, "say Done.") })
+    let last = covered.model.turns[1]
+    covered.model.turns[1] = {
+      covered.desktop.isPen = { _ in true }
+      return try last()
+    }
+    expect(try await covered.run() == "Done.")
+    expect(covered.model.told(1).contains("don’t show up any more. 25 of 60 lines are drawn."))
+    expect(covered.desktop.drawn.count == 50 + 35, "\(covered.desktop.drawn.count)")
+    let blocked = try stage()
+    blocked.desktop.draws = { line in
+      if line == 3 { throw TaskFailure("another window came in the way.") }
+      return nil
+    }
+    blocked.plan({ plan(draw) }, { words("Ok.") })
+    _ = try await blocked.run()
+    expect(blocked.model.told(1).contains("another window came in the way. 3 of 60 lines"))
+
+    // No picture of that name, no room, and corners from another picture.
+    let refused: [(String, [String])] = [
+      ("there is no picture called “Mona”.", ["draw Mona in 200,100 800,500"]),
+      ("a point is outside the picture, which is 1000 by 600", ["draw Photo in 200,100 1200,500"]),
+      ("a point is outside the picture, which is 1000 by 600", ["save 200,100 300,700 as A"]),
+      ("too little free space", ["draw Photo in 200,100 260,500"]),
+      ("the corners were for the window before", ["open https://a.example", draw]),
+      ("the corners were for the picture before", ["key P", "save 100,100 400,400 as A"]),
+      ("a file can go to ~/Desktop", ["save 100,100 400,400 as ~/Library/A.png"]),
+      ("there is no file “~/Documents/None.pdf”", ["attach ~/Documents/None.pdf"]),
+      ("no tab that you opened is still there.", ["close tabs"]),
+    ]
+    for (reason, lines) in refused {
+      let s = try stage()
+      s.plan({ plan(lines.joined(separator: "\n")) }, { words("Ok.") })
+      _ = try await s.run()
+      expect(s.model.told(1).contains(reason), s.model.told(1))
+      expect(s.desktop.drawn.isEmpty && s.reviews.isEmpty, reason)
+    }
+    // The page moved on since the picture. A video never stops, so it counts later.
+    let moving = try stage()
+    moving.desktop.shifts = 2
+    let save = "save 100,100 400,400 as ~/Desktop/Face.png"
+    moving.plan({ plan(save) }, { plan(save) }, { plan(save, "say Saved.") })
+    expect(try await moving.run() == "Saved." && moving.desktop.log.count == 1)
+    // A name that is taken. The model should not tell the user the wrong one.
+    moving.plan({ plan(save, "say Saved.") }, { words("It’s Face 2.") })
+    expect(try await moving.run() == "It’s Face 2.")
+    expect(moving.model.told(moving.model.inputs.count - 1).contains("as “Face 2.png”"))
+
+    // The picture the user pointed at goes in without a question. Another file
+    // of theirs doesn’t, and an approval has to name it.
+    let own = try stage()
+    own.desktop.later = [control(.button, "Choose file")]
+    own.plan({ plan("press \"Choose file\"", "attach Photo", "say Added.") })
+    expect(try await own.run() == "Added." && own.reviews.isEmpty)
+    // It waits for the chooser by itself.
+    expect(own.desktop.log.count == 2 && own.desktop.log[1] == "choose Photo.png")
+    expect(own.desktop.settles.allSatisfy { $0.react != ScreenPace.between.react })
+    let file = "attach ~/Documents/CV Lima.pdf"
+    let question = "Give the file “CV Lima.pdf” to Sample?"
+    let asked: [(said: String, step: String, answers: [String], isGiven: Bool)] = [
+      ("Fill in this form", "", ["confirm"], true),
+      ("Fill in this form", "", ["reply\tno"], false),
+      ("Upload my CV Lima here", "", [], true),
+      ("Don’t upload CV Lima yet", "", ["reply\tno"], false),
+      ("Open CV Lima", "", ["reply\tno"], false),
+      ("Fill in this form", "Upload CV Lima.pdf to jobs.example", ["confirm"], true),
+      ("Fill in this form", "Submit the form with CV Lima.pdf", ["confirm"], true),
+      ("Fill in this form", "Upload your photo to jobs.example", ["confirm", "reply\tno"], false),
+      ("Fill in this form", "Delete CV Lima.pdf", ["confirm", "reply\tno"], false),
+    ]
+    for (said, step, answers, isGiven) in asked {
+      let s = try stage()
+      s.answers = answers
+      s.plan({ plan((step.isEmpty ? [] : ["confirm " + step]) + [file]) }, { words("Ok.") })
+      _ = try await s.run(said)
+      let reviews = (step.isEmpty ? [] : [step + "?"]) + [question]
+      expect(s.reviews == Array(reviews.prefix(answers.count)), "\(said) \(s.reviews)")
+      expect(s.desktop.log == (isGiven ? ["choose CV Lima.pdf"] : []), said + " " + step)
+    }
+    // The first try didn’t work. That takes no second question, unless it goes
+    // to another app.
+    let twice = try stage()
+    twice.answers = ["confirm", "reply\tno"]
+    twice.desktop.problem = "no file chooser is open."
+    twice.plan(
+      { plan([file]) },
+      {
+        twice.desktop.problem = nil
+        return plan([file])
+      },
+      {
+        twice.desktop.focused.bundle = "com.example.other"
+        return plan([file])
+      }, { words("Ok.") })
+    _ = try await twice.run()
+    expect(twice.reviews == [question, question] && twice.desktop.log == ["choose CV Lima.pdf"])
+
+    // Its own tabs.
+    let tabs = try stage()
+    tabs.desktop.tabs = (3, 0)
+    tabs.plan({ plan("close tabs", "say Closed.") })
+    expect(try await tabs.run() == "Closed." && tabs.reviews.isEmpty)
+    tabs.desktop.tabs = (2, 1)
+    tabs.plan({ plan("close tabs", "say Closed.") }, { words("One is left.") })
+    expect(try await tabs.run() == "One is left.")
+    expect(tabs.model.told(2).contains("1 of your tabs didn’t close."))
+
+    // Someone who wants a question before every step gets one for each of these.
+    let careful = try stage()
+    careful.model.reviewsActions = true
+    careful.desktop.tabs = (1, 0)
+    careful.answers = ["confirm", "confirm", "confirm", "reply\tno"]
+    careful.plan(
+      {
+        plan(
+          "save 100,100 400,400 as Face", "save 100,100 400,400 as ~/Desktop/B.png", draw,
+          "attach Photo", "close tabs")
+      }, { words("Ok.") })
+    _ = try await careful.run()
+    expect(
+      careful.reviews == [
+        "Save a picture of the screen as “~/Desktop/B.png”?",
+        "Draw “Photo” with the mouse in Sample?", "Give the file “Photo.png” to Sample?",
+        "Close the browser tabs I opened?",
+      ], "\(careful.reviews)")
+    expect(!careful.desktop.log.contains("close tabs") && careful.desktop.drawn.count == 60)
+
+    // It agreed to a deletion, the first way had no effect, and it tries another.
+    let portrait = "Delete the freehand portrait from the whiteboard"
+    for (second, count) in [
+      ("Delete the selected freehand portrait from the whiteboard?", 1),
+      ("Delete all portraits from the whiteboard", 2), ("Send the freehand portrait", 2),
+    ] {
+      let s = try stage()
+      s.answers = ["confirm", "confirm"]
+      s.plan(
+        { plan("confirm " + portrait, "key BACKSPACE") }, { plan("confirm " + second, "key P") },
+        { words("Ok.") })
+      _ = try await s.run()
+      expect(s.reviews.count == count && s.desktop.log.count == 2, "\(s.reviews)")
+    }
+    // Not in another window, and not once it is used up.
+    for change in ["window", "used"] {
+      let s = try stage()
+      s.answers = ["confirm", "confirm"]
+      let click = ScreenTarget(label: "Delete", role: "AXButton", app: "Sample")
+      s.desktop.target = click
+      s.plan(
+        { plan("confirm " + portrait, "key BACKSPACE") },
+        {
+          if change == "window" { s.desktop.focused.window = "Another board" }
+          return change == "used" ? steps(button) : plan("confirm " + portrait)
+        }, { change == "used" ? plan("confirm " + portrait) : words("Ok.") }, { words("Ok.") })
+      _ = try await s.run()
+      expect(s.reviews.count == 2, change + " \(s.reviews)")
+    }
+  }
+
   private static func controls() async throws {
     let names: [(Outline.Kind, String)] = [
       (.field, "Email"), (.field, "City"), (.checkbox, "Keep a copy"), (.choice, "Country"),
@@ -1494,15 +1797,16 @@ enum ScreenTests {
     expect(blank.model.told(2).contains("no list of controls"))
   }
 
+  private static func control(_ kind: Outline.Kind, _ label: String) -> Outline.Control {
+    Outline.Control(
+      element: AXUIElementCreateApplication(10092), role: "", kind: kind, label: label)
+  }
+
   // A whole job in one reply: other pages, controls that turn up later, and a
   // check of the result.
   private static func plans(_ form: () -> Stage, _ plan: @escaping (String) -> ScreenReply)
     async throws
   {
-    func control(_ kind: Outline.Kind, _ label: String) -> Outline.Control {
-      Outline.Control(
-        element: AXUIElementCreateApplication(10092), role: "", kind: kind, label: label)
-    }
     let mail = form()
     mail.desktop.later = [control(.field, "Subject"), control(.button, "Send")]
     mail.desktop.shown = ["Message sent"]

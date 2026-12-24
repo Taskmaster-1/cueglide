@@ -65,13 +65,26 @@ private final class PretendBrowser: BrowserTabs.Browser {
     try answer("raise")
     log.append("raise \(window)")
   }
+  // The address stands for the number of a tab here.
+  func tabs() throws -> [[String]] {
+    try answer("tabs")
+    return list.map(\.tabs)
+  }
+  func close(_ tab: String, inWindowAt index: Int) throws {
+    try answer("close")
+    guard let place = list[index].tabs.firstIndex(of: tab) else { throw TaskFailure("Not there.") }
+    list[index].tabs.remove(at: place)
+    if list[index].tabs.isEmpty { list.remove(at: index) }
+  }
 }
 
 enum TabTests {
-  static func check() {
+  static func run() async {
     pages()
     profiles()
     trouble()
+    closing()
+    await own()
   }
 
   private static func open(
@@ -143,6 +156,106 @@ enum TabTests {
     let front = PretendBrowser("front", [.init(id: "1", tabs: ["https://shop.example/inbox"])])
     front.isInFront = true
     expect(open("https://shop.example/a?id=1", front, shop()) == "shop/1 again")
+  }
+
+  private static func closing() {
+    let browser = PretendBrowser(
+      "shop",
+      [
+        .init(id: "1", tabs: ["https://shop.example/a", "https://a.example/"]),
+        .init(id: "2", tabs: ["https://b.example/"]),
+        .init(id: "3", tabs: ["https://c.example/", "https://d.example/"]),
+      ])
+    // The number of a new tab, before its window comes to the front.
+    let match = BrowserTabs.open(URL(string: "https://shop.example/new")!, in: [browser])
+    expect(match?.tab == "https://shop.example/new", "\(match as Any)")
+    let again = BrowserTabs.open(URL(string: "https://shop.example/a")!, in: [browser])
+    expect(again?.reused == true && again?.tab == nil)
+    browser.refuses = ["tabs"]
+    let unsure = BrowserTabs.open(URL(string: "https://shop.example/b")!, in: [browser])
+    expect(unsure != nil && unsure?.tab == nil)
+
+    // A window goes with its last tab, and the others must not suffer for it.
+    BrowserTabs.close(["https://a.example/"], in: browser)
+    expect(browser.list[0].tabs.contains("https://a.example/"))
+    browser.refuses = []
+    BrowserTabs.close(
+      ["https://a.example/", "https://b.example/", "https://d.example/", "https://e.example/"],
+      in: browser)
+    expect(browser.list.map(\.id) == ["1", "3"] && browser.list[1].tabs == ["https://c.example/"])
+    expect(!browser.list[0].tabs.contains("https://a.example/") && browser.list[0].tabs.count == 3)
+  }
+
+  // Which tabs are Cueglide’s own.
+  @MainActor
+  private static func own() async {
+    var open: OwnTabs.Tabs = ["one": ["1", "2"]]
+    var isTouched = false
+    var stays: Set<String> = []
+    var questions = 0
+    let tabs = OwnTabs(
+      list: {
+        questions += 1
+        return open
+      },
+      shut: { list in
+        for (browser, tabs) in list { open[browser]?.subtract(tabs.subtracting(stays)) }
+      },
+      isTouched: {
+        defer { isTouched = false }
+        return isTouched
+      })
+    func note(isMine: Bool = true) async -> Int {
+      tabs.note(isMine: isMine)
+      await tabs.settled()
+      return tabs.count
+    }
+    // What was there before is the user’s, and so is what they open themselves.
+    expect(await note() == 0)
+    open["one"] = ["1", "2", "3"]
+    expect(await note() == 1)
+    open["one"] = ["1", "2", "3", "4"]
+    isTouched = true
+    expect(await note() == 1)
+    open["one"] = ["1", "2", "3", "4", "5"]
+    expect(await note(isMine: false) == 1)
+    // A browser that starts brings back the user’s tabs. A page can be known
+    // to be in a new one there all the same.
+    open["two"] = ["7", "8"]
+    expect(await note() == 1)
+    open["three"] = ["1", "9"]
+    tabs.add("9", in: "three")
+    expect(await note() == 2)
+    // One that doesn’t answer has not lost its tabs.
+    open["three"] = nil
+    expect(await note() == 2)
+    open["three"] = ["1", "9"]
+    // The user closed one of them.
+    open["one"] = ["1", "2", "4", "5"]
+    expect(await note() == 1)
+
+    // A page that was asked for takes a moment, and then it counts.
+    questions = 0
+    tabs.expect()
+    Task {
+      try? await Task.sleep(for: .milliseconds(100))
+      open["one"]?.insert("6")
+    }
+    await tabs.settled()
+    expect(tabs.count == 2 && (3...5).contains(questions), "\(questions)")
+
+    // Only those are closed. One asks the user first.
+    open["one"]?.insert("10")
+    stays = ["9"]
+    var result = await tabs.close()
+    expect(result == (2, 1) && open["one"] == ["1", "2", "4", "5"], "\(result) \(open)")
+    expect(open["two"] == ["7", "8"] && open["three"] == ["1", "9"])
+    stays = []
+    result = await tabs.close()
+    expect(result == (1, 0) && open["three"] == ["1"])
+    questions = 0
+    result = await tabs.close()
+    expect(result == (0, 0) && questions == 1)
   }
 
   // LinkedIn has several addresses for one profile, and a window without

@@ -235,7 +235,7 @@ final class BrowserSession: DrawingPage {
     try mouse("mouseReleased", point, down: false)
   }
 
-  func drag(_ path: [CGPoint], keepGoing: () -> Bool) async throws -> Bool {
+  func drag(_ path: [CGPoint], step: CGFloat, keepGoing: () -> Bool) async throws -> Bool {
     guard let first = path.first, keepGoing() else { return false }
     try check()
     var here = first
@@ -248,7 +248,7 @@ final class BrowserSession: DrawingPage {
     }
     for point in path.dropFirst() {
       let origin = here
-      let count = max(1, Int(ceil(hypot(point.x - origin.x, point.y - origin.y) / 8)))
+      let count = max(1, Int(ceil(hypot(point.x - origin.x, point.y - origin.y) / step)))
       for n in 1...count {
         guard keepGoing() else { return false }
         let part = CGFloat(n) / CGFloat(count)

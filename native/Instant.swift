@@ -23,6 +23,8 @@ enum Instant: Equatable {
   // The app in front, unless one is named.
   case hide(String?)
   case quit(String?)
+  // The browser tabs that Cueglide opened.
+  case closeTabs
   // A command that names an app or a control. It runs as it always has.
   case usual(String)
 
@@ -47,6 +49,7 @@ enum Instant: Equatable {
     case .window: return "Moving the window"
     case .hide(let app): return "Hiding \(app ?? "this app")"
     case .quit(let app): return "Quitting \(app ?? "this app")"
+    case .closeTabs: return "Closing the tabs I opened"
     case .usual(let phrase): return "“\(phrase)”"
     }
   }
@@ -67,6 +70,8 @@ extension Instant {
   struct Setting {
     var focus: () -> ScreenFocus = { ScreenFocus() }
     var installed: (String) -> Bool = { _ in false }
+    // Whether tabs that Cueglide opened are still there.
+    var hasTabs: () -> Bool = { false }
     var region = Locale.current.region?.identifier ?? ""
   }
 
@@ -460,6 +465,11 @@ extension Instant {
       ("minimize\(window)", .minimized), ("close window", .closed),
     ]
     for (pattern, spot) in spots where parts(words, pattern) != nil { return .window(spot) }
+    let tabs =
+      "close(?: all| those| these| of| browser| new| only)* tabs(?: which)?"
+      + " (?:you|you've|cueglide)(?: have| had| has| just| already)* (?:opened|open|made|created)"
+      + "(?: up| just now| now| today| so far| in browser)*"
+    if parts(words, tabs) != nil { return setting.hasTabs() ? .closeTabs : nil }
     if parts(words, "hide (?:app|window)") != nil { return .hide(nil) }
     if parts(words, "(?:quit|close|exit) app") != nil { return .quit(nil) }
     // The app has to be running under that name, which is checked when it runs.

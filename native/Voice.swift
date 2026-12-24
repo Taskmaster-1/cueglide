@@ -236,14 +236,19 @@ struct Voice {
       Applications.check()
       Computer.check()
       #if COMPUTER_TESTS
+        // They don’t depend on each other. With names, only those run.
+        let parts: [(name: String, run: @MainActor () async throws -> Void)] = [
+          ("phrase", PhraseTests.run), ("computer", ComputerTests.run),
+          ("instant", InstantTests.run), ("outline", OutlineTests.run), ("page", PageTests.run),
+          ("watch", WatchTests.run), ("screen", ScreenTests.run), ("tabs", TabTests.run),
+          ("pictures", PictureTests.run), ("drawing", DrawingTests.run),
+          ("tracing", TracingTests.run),
+        ]
+        let names = args.dropFirst(2)
         do {
-          try await PhraseTests.run()
-          try await ComputerTests.run()
-          try await InstantTests.run()
-          try await OutlineTests.run()
-          try await PageTests.run()
-          try await WatchTests.run()
-          try await ScreenTests.run()
+          for part in parts where names.isEmpty || names.contains(part.name) {
+            try await part.run()
+          }
         } catch {
           fatalError("Computer task checks failed: \(error)")
         }

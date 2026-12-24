@@ -31,6 +31,22 @@ struct ScreenPicture {
       y: ((place.y - display.minY) * size.height / display.height).rounded(.down))
   }
 
+  // Places on the display for one pixel.
+  var unit: CGSize {
+    CGSize(width: display.width / size.width, height: display.height / size.height)
+  }
+  // An area of the picture on the display, and the other way around.
+  func frame(_ area: CGRect) -> CGRect {
+    CGRect(
+      x: display.minX + area.minX * unit.width, y: display.minY + area.minY * unit.height,
+      width: area.width * unit.width, height: area.height * unit.height)
+  }
+  func area(_ frame: CGRect) -> CGRect {
+    CGRect(
+      x: (frame.minX - display.minX) / unit.width, y: (frame.minY - display.minY) / unit.height,
+      width: frame.width / unit.width, height: frame.height / unit.height)
+  }
+
   // About 1600 pixels across suits the model. Small text stops being readable
   // much below 0.85 of a point, so a very wide display gets a bigger picture.
   static func size(for display: CGSize) -> CGSize {
@@ -422,6 +438,40 @@ enum Pixels {
     else { return false }
     let total = zip(old, new).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
     return Double(total) / Double(old.count) > 10
+  }
+
+  // Is there something new along this line? Looks a little to both sides of it,
+  // because apps smooth what is drawn by hand.
+  static func shows(_ line: [CGPoint], _ before: CGImage, _ after: CGImage) -> Bool {
+    let reach = 4
+    let box = line.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+    let area = box.insetBy(dx: -CGFloat(reach + 1), dy: -CGFloat(reach + 1)).integral
+      .intersection(CGRect(x: 0, y: 0, width: before.width, height: before.height))
+    guard before.width == after.width, before.height == after.height,
+      let old = gray(before, area), let new = gray(after, area), old.count == new.count
+    else { return false }
+    let (width, height) = (Int(area.width), Int(area.height))
+    func isNew(at point: CGPoint) -> Bool {
+      let x = min(max(0, Int(point.x - area.minX)), width - 1)
+      let y = min(max(0, Int(point.y - area.minY)), height - 1)
+      for row in max(0, y - reach)...min(height - 1, y + reach) {
+        for column in max(0, x - reach)...min(width - 1, x + reach)
+        where abs(Int(new[row * width + column]) - Int(old[row * width + column])) > 12 {
+          return true
+        }
+      }
+      return false
+    }
+    var points = [line[0]]
+    for (start, end) in zip(line, line.dropFirst()) {
+      let steps = max(1, Int(hypot(end.x - start.x, end.y - start.y) / 3))
+      points += (1...steps).map { step in
+        let part = CGFloat(step) / CGFloat(steps)
+        return CGPoint(
+          x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part)
+      }
+    }
+    return points.filter(isNew).count * 2 >= points.count
   }
 
   // Many apps describe their buttons poorly or not at all. Read what is written there.

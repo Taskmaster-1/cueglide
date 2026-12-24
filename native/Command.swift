@@ -409,7 +409,7 @@ enum Computer {
         let known = names[name] ?? Applications.recognizes(name)
         names[name] = known
         return known
-      })
+      }, hasTabs: { OwnTabs.shared.count > 0 })
   }
 
   // Returns closing words from the model that can see the screen, or nothing

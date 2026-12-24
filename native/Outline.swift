@@ -598,6 +598,14 @@ enum ControlStep: Equatable {
   case open(String)
   // Goes on once the window shows this text.
   case see(String)
+  // Keeps a sharp picture of a part of the screen, for one of the next two.
+  case save(CGRect, String)
+  // Draws the lines of such a picture with the mouse.
+  case draw(String, CGRect)
+  // Picks it, or a file, where the app asks for one.
+  case attach(String)
+  // Closes the browser tabs that Cueglide opened.
+  case closeTabs
   // Hands the text of the window to the model.
   case read
   // Asks the user about the step after it.
@@ -618,6 +626,15 @@ enum ControlStep: Equatable {
     open https://www.bbc.com/news, open Notes or open Wi-Fi settings - go to a page or an app. Use \
     names after it.
     see "Message sent" - wait until the window shows this text, which wasn’t there before.
+    save 412,180 760,610 as Photo - keep a sharp picture of what lies between these two corners in \
+    the newest picture, without Cueglide in it, to draw or attach later. If the user wants a \
+    screenshot, name it like ~/Desktop/Photo.png. Never take one with keys or by dragging.
+    draw Photo in 300,200 900,800 - draw the real lines of that picture with the mouse, as large as \
+    fits between these corners. Select a pen or pencil first. Use it for every photo or picture the \
+    user wants drawn or sketched by hand, and don’t make up lines for one yourself.
+    attach Photo - once a file chooser is open, pick that picture, or a file such as \
+    ~/Documents/CV.pdf.
+    close tabs - close the browser tabs you opened for the user, and no others.
     confirm Send “On my way” to Sam - ask the user, right before the step that does it.
     say All 12 entries are in. - end with this answer if every line before it worked. After a \
     press, key or menu line it needs a see line, or you get a picture first.
@@ -678,6 +695,16 @@ enum ControlStep: Equatable {
       return (.number(id), String(text.dropFirst()))
     }
     func literal(_ text: String) -> String { text.replacingOccurrences(of: "\\n", with: "\n") }
+    func area(_ corners: Substring...) -> CGRect? {
+      let at = corners.compactMap { Double($0) }
+      let area = CGRect(x: at[0], y: at[1], width: at[2] - at[0], height: at[3] - at[1])
+        .standardized
+      return min(area.width, area.height) >= 16 ? area : nil
+    }
+    func title(_ text: Substring) -> String? {
+      let name = quoted(String(text)).flatMap { $0.rest.isEmpty ? $0.name : nil } ?? String(text)
+      return (1...300).contains(name.count) ? name : nil
+    }
     switch verb {
     case "fill", "add":
       guard let (control, text) = target(), text.count <= 6000 else { return nil }
@@ -705,6 +732,18 @@ enum ControlStep: Equatable {
     case "see":
       let text = quoted(rest).flatMap { $0.rest.isEmpty ? $0.name : nil } ?? rest
       return text.count <= 200 ? .see(text) : nil
+    case "save":
+      guard let match = rest.wholeMatch(of: #/(\d{1,5}),(\d{1,5}) (\d{1,5}),(\d{1,5}) as (.+)/#),
+        let area = area(match.1, match.2, match.3, match.4), let name = title(match.5)
+      else { return nil }
+      return .save(area, name)
+    case "draw":
+      guard let match = rest.wholeMatch(of: #/(.+) in (\d{1,5}),(\d{1,5}) (\d{1,5}),(\d{1,5})/#),
+        let area = area(match.2, match.3, match.4, match.5), let name = title(match.1)
+      else { return nil }
+      return .draw(name, area)
+    case "attach": return title(rest[...]).map { .attach($0) }
+    case "close": return rest.lowercased() == "tabs" ? .closeTabs : nil
     case "confirm": return rest.isEmpty ? nil : .confirm(String(rest.prefix(600)))
     case "say": return .say(literal(rest))
     default: return nil
@@ -716,7 +755,8 @@ enum ControlStep: Equatable {
     case .fill(let control, _), .add(let control, _), .press(let control), .set(let control, _),
       .choose(let control, _):
       return control
-    case .key, .menu, .open, .see, .read, .confirm, .say: return nil
+    case .key, .menu, .open, .see, .save, .draw, .attach, .closeTabs, .read, .confirm, .say:
+      return nil
     }
   }
 
@@ -754,7 +794,7 @@ enum ControlStep: Equatable {
   // These don’t need the window to stop moving first.
   var waitsItself: Bool {
     switch self {
-    case .open, .see: return true
+    case .open, .see, .attach, .closeTabs: return true
     default: return name != nil
     }
   }
@@ -762,7 +802,7 @@ enum ControlStep: Equatable {
   // Filling in and picking change a value. These can change the whole window.
   var changesView: Bool {
     switch self {
-    case .press, .key, .menu, .open: return true
+    case .press, .key, .menu, .open, .attach, .closeTabs: return true
     default: return false
     }
   }

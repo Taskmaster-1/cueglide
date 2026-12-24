@@ -23,6 +23,7 @@ enum InstantTests {
     case .usual(let phrase): "usual " + phrase
     case .hide(let app): "hide " + (app ?? "front")
     case .quit(let app): "quit " + (app ?? "front")
+    case .closeTabs: "close tabs"
     case .volume(.to(let level)): "volume \(level)"
     case .volume(.by(let step)): "volume by \(step)"
     case .volume(.mute(let on)): on ? "mute" : "unmute"
@@ -39,11 +40,11 @@ enum InstantTests {
   // The steps, then whatever is left after an arrow.
   private static func read(
     _ text: String, bundle: String = "com.example.sample", window: String = "", role: String = "",
-    region: String = "US"
+    region: String = "US", hasTabs: Bool = true
   ) -> String {
     let setting = Instant.Setting(
       focus: { ScreenFocus(bundle: bundle, window: window, role: role) },
-      installed: { apps.contains($0.lowercased()) }, region: region)
+      installed: { apps.contains($0.lowercased()) }, hasTabs: { hasTabs }, region: region)
     guard let plan = Instant.plan(text, in: setting) else { return "" }
     return (plan.steps.map(describe) + (plan.rest.isEmpty ? [] : ["→ " + plan.rest]))
       .joined(separator: " | ")
@@ -54,6 +55,7 @@ enum InstantTests {
     searches()
     chains()
     keys()
+    tabs()
     names()
     sound()
     places()
@@ -208,6 +210,23 @@ enum InstantTests {
     expect(read("scroll to the top", bundle: brave) == "HOME")
     expect(read("go to the bottom", role: "AXTextArea") == "CMD DOWN")
     expect(read("find refund policy on this page") == "find refund policy")
+  }
+
+  private static func tabs() {
+    for text in [
+      "Close the tabs you opened.", "close all the tabs that you have opened",
+      "can you close all of those tabs you’ve just opened please", "close the new tabs you made",
+      "Close all the browser tabs which you opened for me",
+    ] {
+      expect(read(text) == "close tabs", "\(text): \(read(text))")
+      // The model can look for them.
+      expect(read(text, hasTabs: false) == "", text)
+    }
+    for text in ["close the tabs", "close all tabs", "close the tab you opened"] {
+      expect(read(text) == "", "\(text): \(read(text))")
+    }
+    expect(
+      read("close the tabs you opened and open Gmail") == "close tabs | https://mail.google.com")
   }
 
   private static func names() {

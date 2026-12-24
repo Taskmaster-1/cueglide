@@ -50,6 +50,21 @@ protocol ScreenDesktop: AnyObject {
   // Opens a page, or brings back the tab with that page if it may be reused.
   // True means that it was open already.
   func openPage(_ url: URL?, reusing: Bool) async throws -> Bool
+  // Closes the browser tabs that Cueglide opened. Some can ask the user first.
+  func closeTabs() async -> (closed: Int, left: Int)
+  // One part of the display, as sharp as it is and without Cueglide in it.
+  func capture(_ area: CGRect, in picture: ScreenPicture) async throws -> CGImage
+  // Where a drawing of this shape gets the largest within an area of the front
+  // window, without anything in the way.
+  func space(in area: CGRect, of picture: ScreenPicture, ratio: CGFloat) -> CGRect?
+  // Draws one line there with the left button held down. Returns how many of its
+  // points it got to.
+  func draw(_ line: [CGPoint], in picture: ScreenPicture, keepGoing: @escaping () -> Bool)
+    async throws -> Int
+  // Did that line show up on the screen? Gives it a moment.
+  func shows(_ line: [CGPoint]) async throws -> Bool
+  // Picks a file in the file chooser that is open, or is about to be.
+  func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws
   func close() async
 }
 
@@ -94,9 +109,12 @@ final class MacDesktop: ScreenDesktop {
   private let screen = LiveScreen()
   private let hands = Hands.shared
   private let system = AXUIElementCreateSystemWide()
-  private var watched: (id: CGDirectDisplayID, frame: CGRect, hidden: Set<pid_t>)?
+  private var watched:
+    (id: CGDirectDisplayID, frame: CGRect, hidden: Set<pid_t>, filter: SCContentFilter)?
   private var seen: CGImage?
   private var user = UserInput()
+  // The window that a drawing goes into.
+  private var canvas: (id: CGWindowID, owner: pid_t, frame: CGRect)?
   private lazy var watch = WindowWatch(
     front: { [unowned self] in window().map { .init(access: $0.access, window: $0.window) } },
     lastChange: { [screen] in screen.lastChange })
@@ -169,14 +187,13 @@ final class MacDesktop: ScreenDesktop {
         throw TaskFailure("Couldn’t find the active display.")
       }
       let frame = CGDisplayBounds(id)
+      let filter = SCContentFilter(
+        display: display,
+        excludingApplications: content.applications.filter { hidden.contains($0.processID) },
+        exceptingWindows: [])
       // Starting again drops frames from before a private app was left out.
-      try await screen.start(
-        SCContentFilter(
-          display: display,
-          excludingApplications: content.applications.filter { hidden.contains($0.processID) },
-          exceptingWindows: []),
-        size: ScreenPicture.size(for: frame.size))
-      watched = (id, frame, hidden)
+      try await screen.start(filter, size: ScreenPicture.size(for: frame.size))
+      watched = (id, frame, hidden, filter)
     } catch let failure as TaskFailure { throw failure } catch {
       throw TaskFailure("Couldn’t watch the screen. Check Screen Recording access.")
     }
@@ -205,6 +222,8 @@ final class MacDesktop: ScreenDesktop {
       frame = try screen.take()
     }
     guard let frame, let watched else { throw TaskFailure("Couldn’t see the screen. Try again.") }
+    // Whatever came up before the first picture has nothing to do with this task.
+    OwnTabs.shared.note(isMine: seen != nil)
     user.reset()
     let image = try Pixels.image(frame)
     seen = image
@@ -319,6 +338,10 @@ final class MacDesktop: ScreenDesktop {
       if let pixel = picture.pixel(at) {
         text += " The user’s pointer is at (\(Int(pixel.x)), \(Int(pixel.y)))."
       }
+    }
+    let tabs = OwnTabs.shared.count
+    if tabs > 0 {
+      text += " Browser tabs you opened that are still there: \(tabs)."
     }
     return text
   }
@@ -603,5 +626,113 @@ final class MacDesktop: ScreenDesktop {
     // Nothing is about to load, so there is nothing to wait for.
     if tab.reused { watch.start(before: [], visit: .none) }
     return tab.reused
+  }
+
+  func closeTabs() async -> (closed: Int, left: Int) { await OwnTabs.shared.close() }
+
+  // MARK: Pictures
+
+  func capture(_ area: CGRect, in picture: ScreenPicture) async throws -> CGImage {
+    try await follow()
+    guard let watched else { throw TaskFailure("Couldn’t see the screen. Try again.") }
+    let part = photo(at: area, in: picture) ?? picture.frame(area)
+    let config = SCStreamConfiguration()
+    config.sourceRect = part.offsetBy(dx: -watched.frame.minX, dy: -watched.frame.minY)
+    let scale = CGFloat(watched.filter.pointPixelScale)
+    config.width = max(1, Int((part.width * scale).rounded()))
+    config.height = max(1, Int((part.height * scale).rounded()))
+    config.captureResolution = .best
+    config.colorSpaceName = CGColorSpace.sRGB
+    config.showsCursor = false
+    do {
+      return try await SCScreenshotManager.captureImage(
+        contentFilter: watched.filter, configuration: config)
+    } catch { throw TaskFailure("Couldn’t take a picture of that part of the screen.") }
+  }
+
+  // A page knows exactly where a photo begins and ends.
+  private func photo(at area: CGRect, in picture: ScreenPicture) -> CGRect? {
+    let area = picture.frame(area)
+    var hit: AXUIElement?
+    guard
+      AXUIElementCopyElementAtPosition(system, Float(area.midX), Float(area.midY), &hit)
+        == .success,
+      let item = hit, read(item, kAXRoleAttribute) as? String == kAXImageRole,
+      let owner = app(owning: item), let frame = try? MacAccess(owner).frame(item)
+    else { return nil }
+    return Pictures.snap(area, to: frame.intersection(picture.display))
+  }
+
+  func space(in area: CGRect, of picture: ScreenPicture, ratio: CGFloat) -> CGRect? {
+    let list = windows()
+    guard let owner = front()?.processIdentifier, !hiddenApps().contains(owner),
+      let index = list.firstIndex(where: { $0.owner == owner && $0.layer == 0 })
+    else { return nil }
+    let window = list[index]
+    canvas = (window.id, owner, window.frame)
+    let area = picture.frame(area).intersection(window.frame.insetBy(dx: 2, dy: 2))
+    // A short line on a button would press it. A large one is the page itself.
+    let buttons = (picture.outline?.controls.values.map { $0 } ?? []).filter {
+      $0.isVisible && $0.frame.width * $0.frame.height < area.width * area.height / 4
+    }.map { $0.frame.insetBy(dx: -4, dy: -4) }
+    // The Dock and others own see-through windows the size of the display.
+    let others = list[..<index].filter { !$0.frame.contains(picture.display) }
+      .map { $0.frame.insetBy(dx: -8, dy: -8) }
+    return Pictures.space(in: area, besides: others + buttons, ratio: ratio).map(picture.area)
+  }
+
+  // Slightly longer than a frame, so that two points hardly ever share one.
+  private var frame: Duration {
+    let id = watched?.id ?? CGMainDisplayID()
+    let key = NSDeviceDescriptionKey("NSScreenNumber")
+    let screen = NSScreen.screens.first { $0.deviceDescription[key] as? CGDirectDisplayID == id }
+    return .seconds(1.08 / Double(min(100, max(screen?.maximumFramesPerSecond ?? 60, 30))))
+  }
+
+  func draw(_ line: [CGPoint], in picture: ScreenPicture, keepGoing: @escaping () -> Bool)
+    async throws -> Int
+  {
+    let (unit, display) = (picture.unit, picture.display)
+    let path = line.map {
+      CGPoint(x: display.minX + $0.x * unit.width, y: display.minY + $0.y * unit.height)
+    }
+    guard let canvas, let start = path.first else { return 0 }
+    let top = windows().first {
+      $0.frame.contains(start) && ($0.id == canvas.id || !$0.frame.contains(display))
+    }
+    guard front()?.processIdentifier == canvas.owner, top?.id == canvas.id,
+      top?.frame == canvas.frame
+    else { throw TaskFailure("another window came in the way.") }
+    return try await hands.stroke(path, frame: frame) {
+      keepGoing() && self.activity == .none
+        && NSWorkspace.shared.frontmostApplication?.processIdentifier == canvas.owner
+    }
+  }
+
+  func shows(_ line: [CGPoint]) async throws -> Bool {
+    let end = ProcessInfo.processInfo.systemUptime + 0.7
+    while true {
+      if let seen, let latest, Pixels.shows(line, seen, latest) { return true }
+      guard ProcessInfo.processInfo.systemUptime < end else { return false }
+      try await Task.sleep(for: .milliseconds(30))
+    }
+  }
+
+  func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {
+    guard let app = NSWorkspace.shared.frontmostApplication,
+      !hiddenApps().contains(app.processIdentifier)
+    else { throw TaskFailure("that app is private.") }
+    try await FileChooser(
+      access: MacAccess(app),
+      focused: { self.element(self.system, kAXFocusedUIElementAttribute) },
+      keepGoing: { keepGoing() && self.activity == .none },
+      press: { keys in
+        guard let chord = Chord(keys, layout: self.layout) else {
+          throw TaskFailure("Unknown key.")
+        }
+        try self.hands.press(chord)
+      },
+      type: { try self.hands.type($0) }
+    ).pick(file)
   }
 }

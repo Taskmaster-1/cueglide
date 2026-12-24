@@ -253,6 +253,8 @@ enum Applications {
     let config = NSWorkspace.OpenConfiguration()
     config.activates = true
     let app: NSRunningApplication
+    OwnTabs.shared.note()
+    await OwnTabs.shared.settled()
     do {
       if let browser {
         let matches = matching(browser, runningOnly: false)
@@ -265,6 +267,7 @@ enum Applications {
     } catch let failure as TaskFailure { throw failure } catch {
       throw TaskFailure("Couldn’t open that page.")
     }
+    OwnTabs.shared.expect()
     await follow(app)
   }
 

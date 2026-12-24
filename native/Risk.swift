@@ -56,7 +56,7 @@ struct ScreenFocus: Equatable {
 // Steps that are hard to take back or that reach other people. The model is told
 // to ask first. This check asks anyway when it doesn't.
 enum Risk: CaseIterable {
-  case pay, delete, install, access, send, commit, run
+  case pay, delete, install, access, send, commit, run, upload
 
   // Button names that start with one of these, or short ones that contain it.
   private var names: [String] {
@@ -87,7 +87,7 @@ enum Risk: CaseIterable {
         "start call", "audio call", "video call",
       ]
     case .commit: ["confirm"]
-    case .run: []
+    case .run, .upload: []
     }
   }
 
@@ -112,12 +112,21 @@ enum Risk: CaseIterable {
         "call", "sign", "message", "email", "rsvp", "unsubscribe", "share", "live",
       ]
     case .run: ["run", "command", "execute"]
+    case .upload: ["upload", "attach"]
     case .commit: []
     }
   }
 
   func isCovered(by words: [String]) -> Bool {
     self == .commit || !spoken.isDisjoint(with: words)
+  }
+
+  // Do these words hand over this very file, and not just some file?
+  static func gives(_ file: URL, _ words: [String]) -> Bool {
+    let name = Self.words(file.deletingPathExtension().lastPathComponent)
+    return !name.isEmpty && Set(name).isSubset(of: words)
+      && (Risk.upload.isCovered(by: words) || Risk.send.isCovered(by: words))
+      && Set(words).isDisjoint(with: ["don't", "not", "never", "no", "without"])
   }
 
   // “Order history” and “Accept cookies” change nothing that matters.
@@ -163,7 +172,8 @@ enum Risk: CaseIterable {
     case .press, .set(_, true): return control.flatMap { name($0.label) }
     case .choose(_, let option): return name(option)
     case .menu(let path): return path.last.flatMap(name)
-    case .set, .key, .open, .see, .read, .confirm, .say: return nil
+    case .set, .key, .open, .see, .save, .draw, .attach, .closeTabs, .read, .confirm, .say:
+      return nil
     }
   }
 
@@ -279,5 +289,23 @@ struct Approval {
   func covers(_ risk: Risk, in focus: ScreenFocus) -> Bool {
     ProcessInfo.processInfo.systemUptime < expires && risk.isCovered(by: words)
       && place.isSameWindow(as: focus)
+  }
+
+  // A file chooser can be a window of its own, so this goes by the app.
+  func gives(_ file: URL, in focus: ScreenFocus) -> Bool {
+    ProcessInfo.processInfo.systemUptime < expires && place.bundle == focus.bundle
+      && Risk.gives(file, words)
+  }
+
+  // The user has just agreed to delete this, and it’s still there. Taking it
+  // another way is no new question.
+  func repeats(_ step: String, in focus: ScreenFocus) -> Bool {
+    let small: Set = [
+      "the", "a", "an", "this", "that", "these", "those", "my", "your", "it", "its", "selected",
+      "now", "again", "please", "from", "in", "on", "of", "and", "with", "using",
+    ]
+    let new = Risk.words(step).filter { !small.contains($0) }
+    return covers(.delete, in: focus) && Risk.delete.isCovered(by: new)
+      && Set(new).isSubset(of: words)
   }
 }
