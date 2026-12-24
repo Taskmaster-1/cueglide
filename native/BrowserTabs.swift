@@ -250,7 +250,7 @@ enum BrowserTabs {
     }
 
     func raise(_ window: String) throws {
-      try? send(
+      _ = try? send(
         "setd",
         ["----": .property("pmnd", of: .window(window)), "data": Item(boolean: false)], within: 1)
       try set("pidx", of: window, to: 1)
@@ -292,15 +292,21 @@ enum BrowserTabs {
     }
   }
 
-  // The tabs of each browser that answers.
+  private static func name(_ app: (id: String, pid: pid_t)) -> String { "\(app.id) \(app.pid)" }
+
   @MainActor
-  static func all() async -> OwnTabs.Tabs {
+  static func all() async -> [String: OwnTabs.Browser] {
     let apps = running(ids)
     guard !apps.isEmpty else { return [:] }
+    let starting = apps.map(\.pid).filter {
+      let launch = NSRunningApplication(processIdentifier: $0)?.launchDate
+      return launch.map { -$0.timeIntervalSinceNow < 15 } ?? false
+    }
     return await Task.detached(priority: .userInitiated) {
       apps.reduce(into: [:]) { all, app in
         let tabs = try? Remote(app, front: nil, patience: 0.5).tabs()
-        if let tabs { all[app.id] = Set(tabs.joined()) }
+        all[name(app)] = OwnTabs.Browser(
+          tabs: tabs.map { Set($0.joined()) }, isStarting: starting.contains(app.pid))
       }
     }.value
   }
@@ -310,7 +316,7 @@ enum BrowserTabs {
     let apps = running(ids)
     await Task.detached(priority: .userInitiated) {
       for app in apps {
-        if let ids = tabs[app.id] {
+        if let ids = tabs[name(app)] {
           close(ids, in: Remote(app, front: nil, patience: 0.5))
         }
       }
@@ -342,7 +348,7 @@ enum BrowserTabs {
     guard let match, let pid = apps.first(where: { $0.id == match.id })?.pid,
       let app = NSRunningApplication(processIdentifier: pid)
     else { return nil }
-    if let tab = match.tab { OwnTabs.shared.add(tab, in: match.id) }
+    if let tab = match.tab { OwnTabs.shared.add(tab, in: name((match.id, pid))) }
     _ = app.activate(options: [])
     await Applications.follow(app)
     return match

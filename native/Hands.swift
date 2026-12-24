@@ -432,6 +432,9 @@ struct UserInput {
   // Moving the pointer changes nothing on screen. A click, key or scroll might.
   enum Activity { case none, pointer, input }
   private typealias Counts = (moves: UInt32, inputs: UInt32)
+  private static let inputs: [CGEventType] = [
+    .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
+  ]
   private var mark = Self.read()
 
   private static func read() -> Counts {
@@ -439,12 +442,16 @@ struct UserInput {
       types.reduce(0) { $0 &+ CGEventSource.counterForEventType(.hidSystemState, eventType: $1) }
     }
     return (
-      total([.mouseMoved, .leftMouseDragged, .rightMouseDragged]),
-      total([.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel])
+      total([.mouseMoved, .leftMouseDragged, .rightMouseDragged]), total(inputs)
     )
   }
 
   mutating func reset() { mark = Self.read() }
+
+  // How long ago the user last clicked, typed or scrolled.
+  static var quiet: TimeInterval {
+    inputs.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min()!
+  }
 
   // A bumped desk makes a few moves. Taking the mouse makes dozens.
   var activity: Activity {

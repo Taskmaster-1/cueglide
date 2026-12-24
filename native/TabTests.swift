@@ -190,21 +190,23 @@ enum TabTests {
   @MainActor
   private static func own() async {
     var open: OwnTabs.Tabs = ["one": ["1", "2"]]
-    var isTouched = false
+    var (silent, starting): (Set<String>, Set<String>) = ([], [])
+    var quiet = 60.0
     var stays: Set<String> = []
     var questions = 0
     let tabs = OwnTabs(
       list: {
         questions += 1
-        return open
+        return open.reduce(into: [:]) { all, browser in
+          all[browser.key] = OwnTabs.Browser(
+            tabs: silent.contains(browser.key) ? nil : browser.value,
+            isStarting: starting.contains(browser.key))
+        }
       },
       shut: { list in
         for (browser, tabs) in list { open[browser]?.subtract(tabs.subtracting(stays)) }
       },
-      isTouched: {
-        defer { isTouched = false }
-        return isTouched
-      })
+      quiet: { quiet })
     func note(isMine: Bool = true) async -> Int {
       tabs.note(isMine: isMine)
       await tabs.settled()
@@ -214,9 +216,11 @@ enum TabTests {
     expect(await note() == 0)
     open["one"] = ["1", "2", "3"]
     expect(await note() == 1)
+    // They pressed a key half a second ago, just before the last look.
     open["one"] = ["1", "2", "3", "4"]
-    isTouched = true
+    quiet = 0.5
     expect(await note() == 1)
+    quiet = 60
     open["one"] = ["1", "2", "3", "4", "5"]
     expect(await note(isMine: false) == 1)
     // A browser that starts brings back the user’s tabs. A page can be known
@@ -227,9 +231,21 @@ enum TabTests {
     tabs.add("9", in: "three")
     expect(await note() == 2)
     // One that doesn’t answer has not lost its tabs.
-    open["three"] = nil
+    silent = ["three"]
     expect(await note() == 2)
-    open["three"] = ["1", "9"]
+    silent = []
+    // One that starts can bring back its tabs one after the other.
+    open["four"] = ["1"]
+    starting = ["four"]
+    expect(await note() == 2)
+    open["four"] = ["1", "2", "3"]
+    expect(await note() == 2)
+    starting = []
+    open["four"] = ["1", "2", "3", "4"]
+    expect(await note() == 3)
+    // One that was quit takes its tabs with it.
+    open["four"] = nil
+    expect(await note() == 2)
     // The user closed one of them.
     open["one"] = ["1", "2", "4", "5"]
     expect(await note() == 1)
@@ -243,12 +259,22 @@ enum TabTests {
     }
     await tabs.settled()
     expect(tabs.count == 2 && (3...5).contains(questions), "\(questions)")
+    // Meanwhile the user can open one as well.
+    tabs.expect()
+    Task {
+      try? await Task.sleep(for: .milliseconds(100))
+      quiet = 0
+      open["one"]?.insert("11")
+    }
+    await tabs.settled()
+    expect(tabs.count == 2)
+    quiet = 60
 
     // Only those are closed. One asks the user first.
     open["one"]?.insert("10")
     stays = ["9"]
     var result = await tabs.close()
-    expect(result == (2, 1) && open["one"] == ["1", "2", "4", "5"], "\(result) \(open)")
+    expect(result == (2, 1) && open["one"] == ["1", "2", "4", "5", "11"], "\(result) \(open)")
     expect(open["two"] == ["7", "8"] && open["three"] == ["1", "9"])
     stays = []
     result = await tabs.close()
