@@ -63,6 +63,8 @@ protocol ScreenDesktop: AnyObject {
     async throws -> Int
   // Did that line show up on the screen? Gives it a moment.
   func shows(_ line: [CGPoint]) async throws -> Bool
+  // How many of these are still there, up to the last one that is.
+  func kept(_ lines: [[CGPoint]]) -> Int
   // Picks a file in the file chooser that is open, or is about to be.
   func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws
   func close() async
@@ -671,8 +673,10 @@ final class MacDesktop: ScreenDesktop {
     let window = list[index]
     canvas = (window.id, owner, window.frame)
     let area = picture.frame(area).intersection(window.frame.insetBy(dx: 2, dy: 2))
-    // A short line on a button would press it. A large one is the page itself.
-    let buttons = (picture.outline?.controls.values.map { $0 } ?? []).filter {
+    // A short line on a button would press it. A large one is the page itself. The
+    // pen that was just selected can have brought up some of them.
+    let controls = (outline(in: picture) ?? picture.outline)?.controls ?? [:]
+    let buttons = controls.values.filter {
       $0.isVisible && $0.frame.width * $0.frame.height < area.width * area.height / 4
     }.map { $0.frame.insetBy(dx: -4, dy: -4) }
     // The Dock and others own see-through windows the size of the display.
@@ -716,6 +720,11 @@ final class MacDesktop: ScreenDesktop {
       guard ProcessInfo.processInfo.systemUptime < end else { return false }
       try await Task.sleep(for: .milliseconds(30))
     }
+  }
+
+  func kept(_ lines: [[CGPoint]]) -> Int {
+    guard let latest else { return lines.count }
+    return (lines.lastIndex { Pixels.has($0, latest) } ?? -1) + 1
   }
 
   func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {

@@ -440,25 +440,46 @@ enum Pixels {
     return Double(total) / Double(old.count) > 10
   }
 
-  // Is there something new along this line? Looks a little to both sides of it,
-  // because apps smooth what is drawn by hand.
+  // Is there something new along this line?
   static func shows(_ line: [CGPoint], _ before: CGImage, _ after: CGImage) -> Bool {
-    let reach = 4
-    let box = line.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-    let area = box.insetBy(dx: -CGFloat(reach + 1), dy: -CGFloat(reach + 1)).integral
-      .intersection(CGRect(x: 0, y: 0, width: before.width, height: before.height))
+    let area = surroundings(of: line, in: before)
     guard before.width == after.width, before.height == after.height,
       let old = gray(before, area), let new = gray(after, area), old.count == new.count
     else { return false }
+    return isMarked(line, in: area) { Int(new[$0]) - Int(old[$0]) }
+  }
+
+  // Is this line still on the paper? The color that is most common around it is
+  // the paper.
+  static func has(_ line: [CGPoint], _ image: CGImage) -> Bool {
+    let area = surroundings(of: line, in: image)
+    guard let pixels = gray(image, area) else { return false }
+    var counts = [Int](repeating: 0, count: 256)
+    for pixel in pixels { counts[Int(pixel)] += 1 }
+    let paper = counts.indices.max { counts[$0] < counts[$1] }!
+    return isMarked(line, in: area) { Int(pixels[$0]) - paper }
+  }
+
+  private static let reach = 4
+
+  private static func surroundings(of line: [CGPoint], in image: CGImage) -> CGRect {
+    let box = line.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+    return box.insetBy(dx: -CGFloat(reach + 1), dy: -CGFloat(reach + 1)).integral
+      .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+  }
+
+  // Looks a little to both sides of the line, because apps smooth what is drawn by
+  // hand. Half of it is enough.
+  private static func isMarked(
+    _ line: [CGPoint], in area: CGRect, _ difference: (Int) -> Int
+  ) -> Bool {
     let (width, height) = (Int(area.width), Int(area.height))
-    func isNew(at point: CGPoint) -> Bool {
+    func isMarked(at point: CGPoint) -> Bool {
       let x = min(max(0, Int(point.x - area.minX)), width - 1)
       let y = min(max(0, Int(point.y - area.minY)), height - 1)
       for row in max(0, y - reach)...min(height - 1, y + reach) {
         for column in max(0, x - reach)...min(width - 1, x + reach)
-        where abs(Int(new[row * width + column]) - Int(old[row * width + column])) > 12 {
-          return true
-        }
+        where abs(difference(row * width + column)) > 12 { return true }
       }
       return false
     }
@@ -471,7 +492,7 @@ enum Pixels {
           x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part)
       }
     }
-    return points.filter(isNew).count * 2 >= points.count
+    return points.filter(isMarked).count * 2 >= points.count
   }
 
   // Many apps describe their buttons poorly or not at all. Read what is written there.

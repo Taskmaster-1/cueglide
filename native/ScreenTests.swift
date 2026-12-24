@@ -156,6 +156,9 @@ private final class PretendDesktop: ScreenDesktop {
     return part ?? line.count
   }
   func shows(_ line: [CGPoint]) async throws -> Bool { isPen(drawn.count) }
+  // How many lines are left after the user cleared the page or undid some.
+  var left = Int.max
+  func kept(_ lines: [[CGPoint]]) -> Int { min(left, lines.count) }
   func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {
     if let problem { throw TaskFailure(problem) }
     log.append("choose \(file.lastPathComponent)")
@@ -1044,6 +1047,7 @@ enum ScreenTests {
       { tool("controls", ["steps": "say Green."]) })
     expect(try await full.run("open the green one") == "Green.")
     expect(!full.model.told(8).contains("came of"), full.model.told(8))
+    expect(!full.model.told(8).contains("notes"), full.model.told(8))
     full.plan({ throw ConversationLost() }, { words("Closed.") })
     expect(try await full.run("close it") == "Closed.")
     expect(!full.model.told(10).contains("came of"), full.model.told(10))
@@ -1468,6 +1472,28 @@ enum ScreenTests {
     _ = try await spoken.run("once more")
     expect(spoken.desktop.drawn.count == marks.count + 60)
 
+    // The page was cleared before it goes on, or some of it undone.
+    for (left, first) in [(0, 0), (12, 12), (30, 30), (31, 30)] {
+      let s = try stage()
+      s.desktop.draws = { line in
+        guard line == 30, s.desktop.log.isEmpty else { return nil }
+        s.desktop.log.append("spoke")
+        s.inbox.push("say\tstart over")
+        return 2
+      }
+      s.plan({ plan(draw) }, { plan(draw, "say Done.") })
+      let next = s.model.turns[1]
+      s.model.turns[1] = {
+        s.desktop.left = left
+        return try next()
+      }
+      expect(try await s.run() == "Done.")
+      // Thirty lines and the first half of another one were there.
+      let again = Array(s.desktop.drawn.dropFirst(31))
+      expect(again.count == 60 - first && again[0][0].y == s.desktop.drawn[first][0].y, "\(left)")
+      expect(again[0].map(\.x) == (left == 31 ? [500, 700] : [300, 500, 700]), "\(again[0])")
+    }
+
     // A noise or a bumped desk makes it wait, and it goes on by itself. The
     // user working there stops it.
     for (cause, isStopped) in [("noise", false), ("pointer", false), ("click", true)] {
@@ -1562,10 +1588,27 @@ enum ScreenTests {
     let own = try stage()
     own.desktop.later = [control(.button, "Choose file")]
     own.plan({ plan("press \"Choose file\"", "attach Photo", "say Added.") })
-    expect(try await own.run() == "Added." && own.reviews.isEmpty)
+    expect(try await own.run("add the photo here") == "Added." && own.reviews.isEmpty)
     // It waits for the chooser by itself.
     expect(own.desktop.log.count == 2 && own.desktop.log[1] == "choose Photo.png")
     expect(own.desktop.settles.allSatisfy { $0.react != ScreenPace.between.react })
+    // A page could ask for a picture of the screen, too. It can be the one from
+    // the request before.
+    for (said, before, isAsked) in [
+      ("fill in this form", nil, true), ("look at this photo", nil, true),
+      ("don’t add a photo", nil, true), ("put the picture in my story", nil, false),
+      ("upload it here", "take a screenshot of the chart", false),
+      ("upload it here", "open the chart", true),
+    ] as [(String, String?, Bool)] {
+      let s = try stage()
+      s.answers = ["reply\tno"]
+      s.plan({ plan("say Ok.") }, { plan("attach Photo", "say Added.") }, { words("Ok.") })
+      if let before { _ = try await s.run(before) } else { s.model.turns.removeFirst() }
+      _ = try await s.run(said)
+      expect(
+        s.reviews == (isAsked ? ["Give the file “Photo.png” to Sample?"] : [])
+          && s.desktop.log == (isAsked ? [] : ["choose Photo.png"]), "\(said) \(s.reviews)")
+    }
     let file = "attach ~/Documents/CV Lima.pdf"
     let question = "Give the file “CV Lima.pdf” to Sample?"
     let asked: [(said: String, step: String, answers: [String], isGiven: Bool)] = [
@@ -1574,6 +1617,12 @@ enum ScreenTests {
       ("Upload my CV Lima here", "", [], true),
       ("Don’t upload CV Lima yet", "", ["reply\tno"], false),
       ("Open CV Lima", "", ["reply\tno"], false),
+      ("Send Ana my CV Lima", "", [], true),
+      ("Email Ana about the CV Lima", "", ["reply\tno"], false),
+      ("Message Ana that the CV Lima is late", "", ["reply\tno"], false),
+      ("Message Ana the CV Lima is late", "", ["reply\tno"], false),
+      ("Open my CV Lima and send Ana a message", "", ["reply\tno"], false),
+      ("The CV Lima is done, so send the CV Lima to Ana", "", [], true),
       ("Fill in this form", "Upload CV Lima.pdf to jobs.example", ["confirm"], true),
       ("Fill in this form", "Submit the form with CV Lima.pdf", ["confirm"], true),
       ("Fill in this form", "Upload your photo to jobs.example", ["confirm", "reply\tno"], false),

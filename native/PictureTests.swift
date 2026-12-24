@@ -110,11 +110,19 @@ enum PictureTests {
     // The oldest one makes room.
     for name in ["A", "B", "C", "D"] { _ = try pictures.add(sketch(), as: name) }
     expect(problem { _ = try pictures.file("Face") } != "")
-    // Nothing is left of the session before.
-    let next = Pictures(home: home, folder: temporary, trace: { _ in [] })
-    _ = try next.add(sketch(), as: "Photo")
-    _ = try next.file("Photo")
-    expect(!files.fileExists(atPath: own.url.path))
+    // A form can still need what an earlier session gave it, but not for days.
+    for isOld in [false, true] {
+      let next = Pictures(home: home, folder: temporary, trace: { _ in [] })
+      _ = try next.add(sketch(), as: "Photo")
+      if isOld {
+        try files.setAttributes(
+          [.modificationDate: Date(timeIntervalSinceNow: -2 * 24 * 3600)],
+          ofItemAtPath: own.url.deletingLastPathComponent().path)
+      }
+      let new = try next.file("Photo").url
+      expect(files.fileExists(atPath: own.url.path) != isOld)
+      expect(files.fileExists(atPath: new.path) && new != own.url)
+    }
   }
 
   private static func drawings(_ home: URL) async throws {
@@ -131,7 +139,8 @@ enum PictureTests {
     _ = try own.add(sketch(100), as: "Photo")
     for name in ["photo", "Photo.png"] {
       let (lines, ratio) = try await own.lines(name)
-      expect(lines == [[.zero, CGPoint(x: 1, y: 0.1)]] && ratio == 1)
+      // Only the part with lines in it, a tenth of the height here.
+      expect(lines == [[.zero, CGPoint(x: 1, y: 1)]] && ratio == 10, "\(lines) \(ratio)")
     }
     expect(count.withLock { $0 } == 1)
     // A screenshot for the user usually isn’t drawn.
@@ -139,16 +148,16 @@ enum PictureTests {
     try await Task.sleep(for: .milliseconds(20))
     expect(count.withLock { $0 } == 1)
     for _ in 0..<2 {
-      expect(try await own.lines("Mine").lines == [[.zero, CGPoint(x: 1, y: 0.2)]])
+      expect(try await own.lines("Mine").ratio == 5)
     }
     expect(count.withLock { $0 } == 2)
 
     // Two pictures of one name. The path says which one.
     _ = try own.add(sketch(300), as: "Mine")
-    expect(try await own.lines("~/Desktop/Mine.png").lines[0][1].y == 0.2)
+    expect(try await own.lines("~/Desktop/Mine.png").ratio == 5)
     expect(try own.file("~/Desktop/Mine.png").isOwn == false && own.file("Mine").isOwn)
     let other = pictures()
-    expect(try await other.lines("~/Desktop/Mine.png").lines[0][1].y == 0.2)
+    expect(try await other.lines("~/Desktop/Mine.png").ratio == 5)
     for name in ["Mona", "~/Documents/CV.pdf", "~/Desktop/None.png"] {
       do {
         _ = try await other.lines(name)
@@ -179,6 +188,14 @@ enum PictureTests {
       Pictures.fit(lines, ratio: 0.5, into: area) == [
         [CGPoint(x: 450, y: 0), CGPoint(x: 750, y: 600)], [CGPoint(x: 600, y: 300)],
       ])
+
+    // A small person in a large photo fills the paper too. One straight line has no
+    // shape to go by.
+    let person = [[CGPoint(x: 0.5, y: 0.25), CGPoint(x: 0.75, y: 0.75)]]
+    let (part, ratio) = Pictures.trim(person, ratio: 1.5)
+    expect(part == [[.zero, CGPoint(x: 1, y: 1)]] && ratio == 0.75, "\(part) \(ratio)")
+    let flat = [[CGPoint(x: 0.2, y: 0.5), CGPoint(x: 0.9, y: 0.5)]]
+    expect(Pictures.trim(flat, ratio: 1.5) == (flat, 1.5) && Pictures.trim([], ratio: 2) == ([], 2))
 
     // The model is off by a few pixels. The page knows where the photo ends.
     let photo = CGRect(x: 200, y: 200, width: 300, height: 300)
@@ -220,6 +237,26 @@ enum PictureTests {
     // A box, such as a selection, is no line.
     let box = page { $0.stroke(CGRect(x: 40, y: 50, width: 160, height: 100)) }
     expect(!Pixels.shows(line, empty, box))
+    // Whether one is still there, on paper of any color. Another line that crosses
+    // it is not enough.
+    expect(Pixels.has(line, marked(0)) && Pixels.has(line, marked(3)))
+    expect(!Pixels.has(line, empty) && !Pixels.has(line, marked(30)) && !Pixels.has(line, box))
+    let dark = page { context in
+      context.setFillColor(gray: 0.1, alpha: 1)
+      context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+      context.setStrokeColor(gray: 0.8, alpha: 1)
+      context.addLines(between: line)
+      context.strokePath()
+    }
+    expect(Pixels.has(line, dark) && !Pixels.has(line.map { CGPoint(x: $0.x, y: 190) }, dark))
+    // A yellow pen on white.
+    let yellow = page { context in
+      context.setLineWidth(3)
+      context.setStrokeColor(red: 1, green: 0.95, blue: 0.3, alpha: 1)
+      context.addLines(between: line)
+      context.strokePath()
+    }
+    expect(Pixels.has(line, yellow))
     // At the very edge, and off it.
     let edge = [CGPoint(x: 0, y: 0), CGPoint(x: 299, y: 199)]
     let across = page { context in
@@ -228,6 +265,7 @@ enum PictureTests {
     }
     expect(Pixels.shows(edge, empty, across))
     expect(!Pixels.shows([CGPoint(x: 900, y: 900)], empty, across))
+    expect(Pixels.has(edge, across) && !Pixels.has([CGPoint(x: 900, y: 900)], across))
     let beyond = [CGPoint(x: 200, y: 100), CGPoint(x: 330, y: 180)]
     let most = page { context in
       context.addLines(between: beyond)
@@ -286,7 +324,11 @@ enum PictureTests {
       let app: SampleForm
       let path = Node(kAXTextFieldRole)
       var goes = true
+      // The user takes over after that many characters.
+      var stops = Int.max
       var has = "/Users/ana/Documents/CV.pdf"
+      // What Return selects in the list of files.
+      var selects: () -> Void = {}
       // Where the keys for a path lead, and what the field adds to one.
       var field: Node?
       var rest = ""
@@ -310,8 +352,10 @@ enum PictureTests {
         switch names {
         case ["CMD", "SHIFT", "G"]: app.focused = field
         case ["DELETE"]: path.text = String(path.text.prefix(path.selection.location))
+        case ["CMD", "A"]: path.text = ""
         case ["ENTER"]:
           app.focused = search
+          selects()
           if path.text == has { button.about[kAXEnabledAttribute] = kCFBooleanTrue }
         default: break
         }
@@ -319,7 +363,8 @@ enum PictureTests {
 
       func pick(_ file: URL) async throws -> String {
         let chooser = FileChooser(
-          access: app, focused: { self.app.focused?.element }, keepGoing: { self.goes },
+          access: app, focused: { self.app.focused?.element },
+          keepGoing: { self.goes && self.path.text.count < self.stops },
           press: { self.press($0) },
           type: {
             // The field isn't part of the window here.
@@ -373,5 +418,41 @@ enum PictureTests {
     let taken = Chooser(isSheet: true)
     taken.goes = false
     expect(try await taken.pick(file) == "the user took over.")
+    // That can leave the field open, with half a path in it.
+    let again = Chooser(isSheet: true)
+    again.app.window.children.append(again.path)
+    again.stops = 6
+    expect(try await again.pick(file) == "the user took over." && again.path.text == "/Users")
+    again.stops = .max
+    expect(try await again.pick(file) == "" && again.path.text == file.path)
+    expect(again.keys == ["CMD+SHIFT+G", "CMD+A", "ENTER"], "\(again.keys)")
+
+    // Another file was selected, so an enabled button proves nothing.
+    for (role, list) in [
+      (kAXOutlineRole, kAXSelectedRowsAttribute), (kAXListRole, kAXSelectedChildrenAttribute),
+    ] {
+      for (name, isRight) in [("Old.pdf", false), ("CV.pdf", true)] {
+        let other = Chooser(isSheet: true)
+        other.app.window.children.append(other.path)
+        other.button.about[kAXEnabledAttribute] = kCFBooleanTrue
+        let rows = ["Old.pdf", name].map { name in
+          let text = Node(kAXStaticTextRole)
+          text.about[kAXValueAttribute] = name as CFString
+          return Node(kAXRowRole, "", [Node(kAXCellRole, "", [text])])
+        }
+        let files = Node(role, "", rows)
+        files.about[list] = [rows[0].element] as NSArray
+        other.sheet.children.append(files)
+        other.selects = {
+          Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            files.about[list] = [rows[1].element] as NSArray
+          }
+        }
+        let problem = try await other.pick(file)
+        expect(problem == (isRight ? "" : "the file chooser doesn’t take “CV.pdf”."), problem)
+        expect(other.app.log == (isRight ? ["press Open"] : []))
+      }
+    }
   }
 }

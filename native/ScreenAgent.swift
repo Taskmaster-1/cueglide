@@ -356,6 +356,7 @@ final class ScreenAgent {
     said = [request]
     steps = []
     result = ""
+    notes = ""
     approval = nil
     given = []
     typed = ""
@@ -911,6 +912,14 @@ final class ScreenAgent {
     // The part of the next line that is there already.
     var points = 0
 
+    var drawn: [[CGPoint]] {
+      lines[..<next] + (points > 0 ? [Array(lines[next][...points])] : [])
+    }
+    // Goes back to where that many of them are left.
+    mutating func keep(_ count: Int) {
+      if count < drawn.count { (next, points) = (min(count, next), 0) }
+    }
+
     var progress: String {
       next == 0
         ? "" : " \(next) of \(lines.count) lines are drawn. The same line goes on with the rest."
@@ -939,6 +948,8 @@ final class ScreenAgent {
     // Not if the window or the free space is another one by now.
     if let last = self.sketch, last.name == name, last.area == area, last.lines == sketch.lines {
       sketch = last
+      // The page may have been cleared since then, or some of it undone.
+      sketch.keep(desktop.kept(last.drawn))
     }
     // Shows up in the next plan, unless the drawing gets to its end.
     defer { self.sketch = sketch.next < sketch.lines.count ? sketch : nil }
@@ -992,11 +1003,13 @@ final class ScreenAgent {
     } catch let failure as TaskFailure { return ears.quiet ? failure.message : Self.spoke }
   }
 
-  // Many sites upload a file as soon as it is picked. A picture the user asked
-  // for a moment ago is no news to them, and neither is a file they named.
+  // Many sites upload a file as soon as it is picked. One that the user asked for
+  // is no news to them.
   private func mayGive(_ file: URL, _ title: String, isOwn: Bool) async throws -> Bool {
     let focus = desktop.focus()
-    let isAsked = isOwn || Risk.gives(file, Risk.words(said.joined(separator: " ")))
+    let words = Risk.words(said.joined(separator: " "))
+    let last = Risk.words(past.last?.asked ?? "")
+    let isAsked = isOwn ? Risk.givesPicture(words, after: last) : Risk.gives(file, words)
     let place = [file.path, focus.bundle]
     if isAsked && !model.reviewsActions || approval?.gives(file, in: focus) == true
       || given == place

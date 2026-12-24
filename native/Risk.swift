@@ -112,7 +112,7 @@ enum Risk: CaseIterable {
         "call", "sign", "message", "email", "rsvp", "unsubscribe", "share", "live",
       ]
     case .run: ["run", "command", "execute"]
-    case .upload: ["upload", "attach"]
+    case .upload: ["upload", "uploading", "attach", "attached", "attaching", "attachment"]
     case .commit: []
     }
   }
@@ -121,13 +121,48 @@ enum Risk: CaseIterable {
     self == .commit || !spoken.isDisjoint(with: words)
   }
 
-  // Do these words hand over this very file, and not just some file?
+  // Do these words hand over this very file, and not just some file? “Email Sam
+  // the report” does, but “email Sam about the report” doesn’t.
   static func gives(_ file: URL, _ words: [String]) -> Bool {
     let name = Self.words(file.deletingPathExtension().lastPathComponent)
-    return !name.isEmpty && Set(name).isSubset(of: words)
-      && (Risk.upload.isCovered(by: words) || Risk.send.isCovered(by: words))
-      && Set(words).isDisjoint(with: ["don't", "not", "never", "no", "without"])
+    guard !name.isEmpty, Set(name).isSubset(of: words), !refuses(words) else { return false }
+    if Risk.upload.isCovered(by: words) { return true }
+    return words.indices.contains { at in
+      let before = words[..<at]
+      let link = before.last { !["the", "a", "an", "my", "our", "your", "this"].contains($0) }
+      let next = words[at...].dropFirst(name.count).first
+      return words[at...].starts(with: name) && !handing.isDisjoint(with: before)
+        && !aside.contains(link ?? "") && !stating.contains(next ?? "")
+    }
   }
+
+  // Do they want a picture to go somewhere? The last request can say which one.
+  // The text on a page may want a picture of the screen as well.
+  static func givesPicture(_ words: [String], after last: [String]) -> Bool {
+    !refuses(words) && !placing.isDisjoint(with: words) && !pictures.isDisjoint(with: words + last)
+  }
+
+  private static func refuses(_ words: [String]) -> Bool {
+    !Set(words).isDisjoint(with: ["don't", "not", "never", "no", "without"])
+  }
+  private static let handing: Set<String> = [
+    "send", "share", "email", "mail", "post", "submit", "forward", "publish", "message",
+  ]
+  private static let aside: Set<String> = [
+    "about", "regarding", "concerning", "re", "on", "of", "for", "to", "from", "in", "that", "if",
+    "whether", "when", "because", "before", "after", "is", "are",
+  ]
+  private static let stating: Set<String> = [
+    "is", "isn't", "are", "was", "were", "has", "had", "will", "should", "must", "needs", "looks",
+  ]
+  private static let placing: Set<String> = handing.union([
+    "upload", "attach", "add", "insert", "put", "use", "place", "paste", "import", "include",
+    "drop", "set", "change", "tweet", "search",
+  ])
+  private static let pictures: Set<String> = [
+    "picture", "pictures", "photo", "photos", "photograph", "image", "images", "pic", "pics",
+    "screenshot", "screenshots", "snapshot", "portrait", "drawing", "logo", "avatar",
+  ]
 
   // “Order history” and “Accept cookies” change nothing that matters.
   private static let harmless: Set<String> = [

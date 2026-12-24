@@ -126,8 +126,7 @@ final class Pictures {
     let files = FileManager.default
     if let index = index(of: name) {
       if let file = all[index].file, files.isReadableFile(atPath: file.path) { return (file, true) }
-      // What the last session left there is of no use any more.
-      if !isClean { try? files.removeItem(at: folder) }
+      if !isClean { clean() }
       isClean = true
       let place = folder.appending(path: UUID().uuidString)
       try? files.createDirectory(
@@ -146,6 +145,18 @@ final class Pictures {
     return (url, false)
   }
 
+  // A page can read a file long after it was picked, even when Cueglide has been
+  // restarted. After a day it is of no use any more.
+  private func clean() {
+    let files = FileManager.default
+    let places = try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    for place in places ?? [] {
+      let about = try? files.attributesOfItem(atPath: place.path)
+      let date = about?[.modificationDate] as? Date ?? .distantPast
+      if date.timeIntervalSinceNow < -24 * 3600 { try? files.removeItem(at: place) }
+    }
+  }
+
   private func missing(_ name: String) -> TaskFailure {
     TaskFailure("there is no picture called “\(name)”. Save it first, or give the path of a file.")
   }
@@ -158,7 +169,7 @@ final class Pictures {
     let lines = all[index].lines ?? start(all[index].image)
     all[index].lines = lines
     let image = all[index].image
-    return (try await lines.value, CGFloat(image.width) / CGFloat(image.height))
+    return Self.trim(try await lines.value, ratio: CGFloat(image.width) / CGFloat(image.height))
   }
 
   // A picture that the user has as a file.
@@ -173,8 +184,22 @@ final class Pictures {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
       let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
     else { throw TaskFailure("“\(url.lastPathComponent)” isn’t a picture.") }
-    let lines = start(image)
-    return (try await lines.value, CGFloat(image.width) / CGFloat(image.height))
+    let lines = try await start(image).value
+    return Self.trim(lines, ratio: CGFloat(image.width) / CGFloat(image.height))
+  }
+
+  // Only the part with lines in it. A small person in a large photo should fill
+  // the paper too.
+  nonisolated static func trim(_ lines: Lines, ratio: CGFloat) -> (lines: Lines, ratio: CGFloat) {
+    let (across, down) = (lines.joined().map(\.x), lines.joined().map(\.y))
+    guard let left = across.min(), let right = across.max(), let top = down.min(),
+      let bottom = down.max(), right - left > 0.05, bottom - top > 0.05
+    else { return (lines, ratio) }
+    let (width, height) = (right - left, bottom - top)
+    let part = lines.map { line in
+      line.map { CGPoint(x: ($0.x - left) / width, y: ($0.y - top) / height) }
+    }
+    return (part, ratio * width / height)
   }
 
   // A model is off by a little. This takes the edges of the photo itself, unless
