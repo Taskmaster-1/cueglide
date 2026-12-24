@@ -19,6 +19,7 @@ enum PictureTests {
     try files(home)
     try await drawings(home)
     places()
+    giving()
     try marks()
     try await pen()
     try await choosing()
@@ -73,6 +74,9 @@ enum PictureTests {
       try pictures.add(sketch(), as: "Photo") == "Photo"
         && !files.fileExists(atPath: temporary.path))
     let own = try pictures.file("photo")
+    expect(own.isNew)
+    pictures.begin()
+    expect(try !pictures.file("photo").isNew)
     expect(own.isOwn && own.url.path.hasPrefix(temporary.path) && type(own.url) == "public.png")
     expect(try own.url.lastPathComponent == "Photo.png" && pictures.file("Photo").url == own.url)
     let folder = try files.attributesOfItem(atPath: own.url.deletingLastPathComponent().path)
@@ -272,6 +276,49 @@ enum PictureTests {
       context.strokePath()
     }
     expect(Pixels.shows(beyond, empty, most) && !Pixels.shows(beyond, most, most))
+  }
+
+  // Which words hand over a picture of the screen without another question.
+  private static func giving() {
+    func gives(_ said: String, _ last: String = "") -> Bool {
+      Giving(Risk.words(said)).hasPicture(after: Risk.words(last))
+    }
+    for said in [
+      "Add the photo here", "Put the picture in my story", "Send Ana the photo",
+      "Upload this photo to the sketch site", "Attach a screenshot of the chart",
+      "Take a screenshot of the chart and attach it to the email", "Drop the photo here",
+      "Open Paper, draw this photo there and attach it", "Can you upload that picture, please?",
+      "Take a screenshot and send it to Ana", "Screenshot the chart and send it to Ana",
+      "Find a photo of Einstein and share it with Ana", "Look at this photo and post it",
+      "Crop the logo and insert it at the top", "Email the picture of the chart to Sam",
+      "Search for this photo on Google", "Search Google for this image", "Use this photo",
+      "Convert this photo to a sketch", "Turn this picture into a sketch",
+      "Fill in the form with my name and add this photo", "Attach my CV and the photo",
+    ] { expect(gives(said), said) }
+    for said in [
+      "Fill in this form", "Look at this photo", "Don’t add a photo", "Save this photo",
+      "Search for a photo of the Eiffel Tower", "Search for the photo of Ana", "Upload it here",
+      "Change the image size", "Add the photo size", "Use the photo filter", "Put this there",
+      "Message Ana about the photo", "Message Ana about the new photo", "Share the photo album",
+      "Send Ana a message that the photo is nice", "Post a comment on the photo",
+      "Send me a photo of the chart", "Open Ana’s post with the photo", "Draw this photo",
+      "Open the email with the photo", "Write Ana that the photo is nice and send it",
+      "Reply to the comment on the photo and send it", "Submit the form and open the photo",
+      "Save this photo, but don’t upload it",
+    ] { expect(!gives(said), said) }
+    let shot = "Take a screenshot of the chart"
+    for said in [
+      "Upload it here", "Send it to Ana", "Now put it in the post", "Attach the file",
+      "Upload that", "Add it to my story", "Use it as my avatar", "Send Ana this",
+    ] {
+      expect(gives(said, shot), said)
+      expect(!gives(said) && !gives(said, "Write Ana that the photo is nice"), said)
+    }
+    for said in [
+      "Search for flights to Lima", "Add milk to my list", "Turn it off", "Turn it on",
+      "Send a message that it works", "If it works, send Ana a message", "Post this comment",
+      "Search for it", "Message Ana", "Don’t send it", "Upload the form and open it",
+    ] { expect(!gives(said, shot), said) }
   }
 
   private static func pen() async throws {

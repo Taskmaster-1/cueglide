@@ -112,7 +112,8 @@ enum Risk: CaseIterable {
         "call", "sign", "message", "email", "rsvp", "unsubscribe", "share", "live",
       ]
     case .run: ["run", "command", "execute"]
-    case .upload: ["upload", "uploading", "attach", "attached", "attaching", "attachment"]
+    // Not “attached”: that is usually about something that came in.
+    case .upload: ["upload", "uploading", "attach", "attaching"]
     case .commit: []
     }
   }
@@ -136,32 +137,19 @@ enum Risk: CaseIterable {
     }
   }
 
-  // Do they want a picture to go somewhere? The last request can say which one.
-  // The text on a page may want a picture of the screen as well.
-  static func givesPicture(_ words: [String], after last: [String]) -> Bool {
-    !refuses(words) && !placing.isDisjoint(with: words) && !pictures.isDisjoint(with: words + last)
+  fileprivate static func refuses(_ words: [String]) -> Bool {
+    !Set(words).isDisjoint(
+      with: ["don't", "not", "never", "no", "without", "instead", "except", "rather"])
   }
-
-  private static func refuses(_ words: [String]) -> Bool {
-    !Set(words).isDisjoint(with: ["don't", "not", "never", "no", "without"])
-  }
-  private static let handing: Set<String> = [
+  fileprivate static let handing: Set<String> = [
     "send", "share", "email", "mail", "post", "submit", "forward", "publish", "message",
   ]
-  private static let aside: Set<String> = [
+  fileprivate static let aside: Set<String> = [
     "about", "regarding", "concerning", "re", "on", "of", "for", "to", "from", "in", "that", "if",
     "whether", "when", "because", "before", "after", "is", "are",
   ]
   private static let stating: Set<String> = [
     "is", "isn't", "are", "was", "were", "has", "had", "will", "should", "must", "needs", "looks",
-  ]
-  private static let placing: Set<String> = handing.union([
-    "upload", "attach", "add", "insert", "put", "use", "place", "paste", "import", "include",
-    "drop", "set", "change", "tweet", "search",
-  ])
-  private static let pictures: Set<String> = [
-    "picture", "pictures", "photo", "photos", "photograph", "image", "images", "pic", "pics",
-    "screenshot", "screenshots", "snapshot", "portrait", "drawing", "logo", "avatar",
   ]
 
   // “Order history” and “Accept cookies” change nothing that matters.
@@ -306,6 +294,89 @@ enum Risk: CaseIterable {
     }
     return text.range(of: #"\b\d{3}-\d{2}-\d{4}\b"#, options: .regularExpression) != nil
   }
+}
+
+// Do someone’s words hand over a picture? “Upload this photo” does, and “search for
+// a photo of Rome” doesn’t. The text on a page may want a picture of the screen as
+// well, so whatever is less clear than that is worth a question.
+struct Giving {
+  private let words: [String]
+
+  init(_ words: [String]) { self.words = words }
+
+  // “Send it” will do if these words are about a picture, or those of the last
+  // request.
+  func hasPicture(after last: [String] = []) -> Bool {
+    let isKnown = [self, Giving(last)].contains { $0.words.indices.contains(where: $0.isPicture) }
+    return !Risk.refuses(words)
+      && words.indices.contains { at in
+        guard let verb = words[..<at].indices.last(where: isVerb) else { return false }
+        let isLoose = Self.loose.contains(words[verb])
+        if isKnown, Self.pointing.contains(words[at]), isEnd(at) {
+          return at - verb <= 2 && (!isLoose || words[verb] == "use")
+        }
+        guard isPicture(at) else { return false }
+        if isLoose { return at - verb <= 5 && ["this", "that"].contains(words[at - 1]) }
+        var between = words[(verb + 1)..<at]
+        while let last = between.last, Self.articles.contains(last) { between.removeLast() }
+        return Risk.aside.union(["me", "us"]).isDisjoint(with: between)
+          // “The form and this photo”, but not “the form and open this photo”.
+          && !between.indices.dropLast().contains {
+            ["and", "then", "or"].contains(words[$0]) && !Self.articles.contains(words[$0 + 1])
+          }
+      }
+  }
+
+  // “The photo to Ana”, but not “the photo size”.
+  private func isEnd(_ at: Int) -> Bool {
+    at + 1 == words.count || Self.ends.contains(words[at + 1])
+  }
+
+  // “The photo”, but not “a comment on the photo”.
+  private func isPicture(_ at: Int) -> Bool {
+    // “Screenshot the chart” is about one, too.
+    let isTaken =
+      words[at] == "screenshot" && Self.articles.contains(words[at...].dropFirst().first ?? "")
+    guard Self.pictures.contains(words[at]), isEnd(at) || isTaken else { return false }
+    guard let link = words[..<at].lastIndex(where: { !Self.articles.contains($0) }) else {
+      return true
+    }
+    return !Risk.aside.union(["as"]).contains(words[link])
+      || words[link] == "for" && words[..<link].contains("search")
+  }
+
+  // “Post it”, but not “the post” or “Ana’s post”.
+  private func isVerb(_ at: Int) -> Bool {
+    guard Self.placing.contains(words[at]) || Self.loose.contains(words[at]) else { return false }
+    guard at > 0 else { return true }
+    let before = words[at - 1]
+    return !Self.articles.contains(before) && !before.hasSuffix("'s")
+      && !["new", "last", "latest", "next", "first", "same", "of", "in", "on", "from", "with"]
+        .contains(before)
+  }
+
+  private static let placing: Set<String> = Risk.handing.union([
+    "upload", "uploading", "attach", "attaching", "add", "insert", "put", "place", "paste",
+    "import", "include", "drop", "drag", "tweet", "give",
+  ])
+  // These can be about something else, unless it’s “this photo”.
+  private static let loose: Set<String> = ["use", "search", "google", "convert", "turn"]
+  private static let pictures: Set<String> = [
+    "picture", "pictures", "photo", "photos", "photograph", "image", "images", "pic", "pics",
+    "screenshot", "screenshots", "snapshot", "portrait", "drawing", "sketch", "logo", "avatar",
+  ]
+  private static let articles: Set<String> = [
+    "the", "a", "an", "my", "our", "your", "this", "that", "these", "those",
+  ]
+  private static let pointing: Set<String> = [
+    "it", "them", "this", "that", "these", "those", "file",
+  ]
+  private static let ends: Set<String> = [
+    "to", "in", "into", "on", "onto", "at", "as", "from", "of", "for", "with", "by", "via", "and",
+    "then", "or", "but", "so", "there", "here", "please", "now", "again", "too", "also", "before",
+    "after", "when", "while", "because", "you", "i", "we", "that", "which", "one", "under", "over",
+    "next", "right",
+  ]
 }
 
 // One spoken or clicked “confirm”. It covers the step that was described, once,

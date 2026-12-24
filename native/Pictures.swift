@@ -11,6 +11,7 @@ final class Pictures {
     let image: CGImage
     var lines: Task<Lines, Error>?
     var file: URL?
+    var isNew = true
   }
 
   private let home: URL
@@ -50,6 +51,9 @@ final class Pictures {
   private func start(_ image: CGImage) -> Task<Lines, Error> {
     Task.detached(priority: .userInitiated) { [trace] in try trace(image) }
   }
+
+  // A new request starts. Those that are here came with an earlier one.
+  func begin() { for index in all.indices { all[index].isNew = false } }
 
   // With a path for a name, the user gets a file. Returns what it is called.
   func add(_ image: CGImage, as name: String) throws -> String {
@@ -121,11 +125,15 @@ final class Pictures {
       || url.path.hasPrefix(home.appending(path: "Library").path + "/")
   }
 
-  // The file for a chooser, and whether it is one of these pictures.
-  func file(_ name: String) throws -> (url: URL, isOwn: Bool) {
+  // The file for a chooser, whether it is one of these pictures, and whether that
+  // came with this request.
+  func file(_ name: String) throws -> (url: URL, isOwn: Bool, isNew: Bool) {
     let files = FileManager.default
     if let index = index(of: name) {
-      if let file = all[index].file, files.isReadableFile(atPath: file.path) { return (file, true) }
+      let isNew = all[index].isNew
+      if let file = all[index].file, files.isReadableFile(atPath: file.path) {
+        return (file, true, isNew)
+      }
       if !isClean { clean() }
       isClean = true
       let place = folder.appending(path: UUID().uuidString)
@@ -134,7 +142,7 @@ final class Pictures {
       let url = place.appending(path: all[index].title + ".png")
       try write(all[index].image, to: url)
       all[index].file = url
-      return (url, true)
+      return (url, true, isNew)
     }
     guard Self.isPath(name) else { throw missing(name) }
     let url = expand(name)
@@ -142,7 +150,7 @@ final class Pictures {
     guard !isHidden(url), files.fileExists(atPath: url.path, isDirectory: &isFolder),
       !isFolder.boolValue
     else { throw TaskFailure("there is no file “\(name)” to attach.") }
-    return (url, false)
+    return (url, false, false)
   }
 
   // A page can read a file long after it was picked, even when Cueglide has been

@@ -353,6 +353,7 @@ final class ScreenAgent {
     -> String
   {
     self.note = note
+    pictures.begin()
     said = [request]
     steps = []
     result = ""
@@ -993,9 +994,13 @@ final class ScreenAgent {
 
   private func attach(_ name: String) async throws -> String? {
     do {
-      let (file, isOwn) = try pictures.file(name)
+      let (file, isOwn, isNew) = try pictures.file(name)
       let title = "“\(Self.short(file.lastPathComponent))”"
-      guard try await mayGive(file, title, isOwn: isOwn) else { return Self.declined }
+      let words = Risk.words(said.joined(separator: " "))
+      // “It” is the picture from the last request only if that one took it.
+      let last = isNew ? [] : Risk.words(past.last?.asked ?? "")
+      let isAsked = isOwn ? Giving(words).hasPicture(after: last) : Risk.gives(file, words)
+      guard try await mayGive(file, title, isAsked: isAsked) else { return Self.declined }
       show("Choosing \(title)")
       try await desktop.choose(file) { [ears] in ears.quiet }
       steps.append("picked \(title) in the file chooser")
@@ -1005,11 +1010,8 @@ final class ScreenAgent {
 
   // Many sites upload a file as soon as it is picked. One that the user asked for
   // is no news to them.
-  private func mayGive(_ file: URL, _ title: String, isOwn: Bool) async throws -> Bool {
+  private func mayGive(_ file: URL, _ title: String, isAsked: Bool) async throws -> Bool {
     let focus = desktop.focus()
-    let words = Risk.words(said.joined(separator: " "))
-    let last = Risk.words(past.last?.asked ?? "")
-    let isAsked = isOwn ? Risk.givesPicture(words, after: last) : Risk.gives(file, words)
     let place = [file.path, focus.bundle]
     if isAsked && !model.reviewsActions || approval?.gives(file, in: focus) == true
       || given == place

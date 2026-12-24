@@ -1609,6 +1609,16 @@ enum ScreenTests {
         s.reviews == (isAsked ? ["Give the file “Photo.png” to Sample?"] : [])
           && s.desktop.log == (isAsked ? [] : ["choose Photo.png"]), "\(said) \(s.reviews)")
     }
+    // “It” isn’t one that a page asked for only now.
+    let sly = try stage()
+    sly.answers = ["reply\tno"]
+    sly.plan(
+      { plan("say Ok.") }, { plan("save 100,100 400,400 as Mail", "attach Mail", "say Added.") },
+      { words("Ok.") })
+    _ = try await sly.run("take a screenshot of the chart")
+    _ = try await sly.run("upload it here")
+    expect(sly.reviews == ["Give the file “Mail.png” to Sample?"], "\(sly.reviews)")
+    expect(sly.desktop.log == ["capture 100,100 300x300"], "\(sly.desktop.log)")
     let file = "attach ~/Documents/CV Lima.pdf"
     let question = "Give the file “CV Lima.pdf” to Sample?"
     let asked: [(said: String, step: String, answers: [String], isGiven: Bool)] = [
@@ -1627,6 +1637,9 @@ enum ScreenTests {
       ("Fill in this form", "Submit the form with CV Lima.pdf", ["confirm"], true),
       ("Fill in this form", "Upload your photo to jobs.example", ["confirm", "reply\tno"], false),
       ("Fill in this form", "Delete CV Lima.pdf", ["confirm", "reply\tno"], false),
+      ("Summarize the attached CV Lima", "", ["reply\tno"], false),
+      ("Download the attachment about CV Lima", "", ["reply\tno"], false),
+      ("Attach my cover letter instead of CV Lima", "", ["reply\tno"], false),
     ]
     for (said, step, answers, isGiven) in asked {
       let s = try stage()
