@@ -408,6 +408,8 @@ def test_studio():
             assert reviews == [f"Give the file “CV Lima.pdf” to {name}?"], reviews
             state = exchange(fixture, "state")
             assert state["file"].endswith("/Documents/CV Lima.pdf"), state["file"]
+            # Once for each file, although the button answers late.
+            assert state["presses"] == 2 and "Stopped" not in log.read_text(), state["presses"]
             check_drawing(state, [cover[0] - paper[0], cover[1] - paper[1], *cover[2:]])
             shot = exchange(fixture, f"compare {home}/Desktop/Shot.png")
             print("Screenshot", shot)
@@ -434,8 +436,8 @@ def check_drawing(state, cover):
                 for part in range(21) for end in (0, 1)]
     outline = [(x * photo[2], y * photo[3]) for x, y in outline]
     (x0, y0), (x1, y1) = [[pick(axis) for axis in zip(*outline)] for pick in (min, max)]
-    scale = (right - left) / (x1 - x0)
-    assert abs((bottom - top) / (y1 - y0) / scale - 1) < .06, "The drawing is out of shape."
+    wide, high = (right - left) / (x1 - x0), (bottom - top) / (y1 - y0)
+    assert abs(high / wide - 1) < .06, "The drawing is out of shape."
 
     def distance(x, y):
         best = math.inf
@@ -446,9 +448,9 @@ def check_drawing(state, cover):
                 best = min(best, math.hypot(ax + part * dx - x, ay + part * dy - y))
         return best
 
-    near = [distance(left + (x - x0) * scale, top + (y - y0) * scale) < 6 for x, y in outline]
+    near = [distance(left + (x - x0) * wide, top + (y - y0) * high) < 6 for x, y in outline]
     print(f"{sum(near) / len(near):.0%} of the photo’s outlines are on the paper")
-    assert sum(near) > .85 * len(near)
+    assert sum(near) > .95 * len(near)
 
 
 if live:

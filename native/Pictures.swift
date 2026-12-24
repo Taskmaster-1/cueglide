@@ -219,6 +219,16 @@ final class Pictures {
     return common >= 0.6 * all.width * all.height ? photo : nil
   }
 
+  static func length(_ lines: [[CGPoint]]) -> CGFloat {
+    var sum: CGFloat = 0
+    for line in lines {
+      for (start, end) in zip(line, line.dropFirst()) {
+        sum += hypot(end.x - start.x, end.y - start.y)
+      }
+    }
+    return sum
+  }
+
   // As large as it fits, in the middle.
   static func fit(_ lines: [[CGPoint]], ratio: CGFloat, into area: CGRect) -> [[CGPoint]] {
     let width = min(area.width, area.height * ratio)

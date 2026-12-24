@@ -269,6 +269,7 @@ private final class HiddenDesktop: ScreenDesktop {
   { 0 }
   func shows(_ line: [CGPoint]) async throws -> Bool { false }
   func kept(_ lines: [[CGPoint]]) -> Int { 0 }
+  func gaps(in lines: [[CGPoint]]) async throws -> [[CGPoint]] { [] }
   func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {
     throw TaskFailure("Only controls can be used here.")
   }

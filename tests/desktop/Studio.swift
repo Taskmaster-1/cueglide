@@ -6,6 +6,7 @@ import AppKit
 final class Studio: NSObject, Scene {
   final class Paper: NSView {
     var strokes: [[NSPoint]] = []
+    private var moves = 0
     override var isFlipped: Bool { true }
 
     private func add(_ event: NSEvent) {
@@ -16,7 +17,12 @@ final class Studio: NSObject, Scene {
       strokes.append([])
       add(event)
     }
-    override func mouseDragged(with event: NSEvent) { add(event) }
+    override func mouseDragged(with event: NSEvent) {
+      add(event)
+      // Now and then it is busy, like any app.
+      moves += 1
+      if moves % 40 == 0 { Thread.sleep(forTimeInterval: 0.25) }
+    }
     override func mouseUp(with event: NSEvent) { add(event) }
 
     override func draw(_ dirty: NSRect) {
@@ -46,6 +52,7 @@ final class Studio: NSObject, Scene {
   let paper = Paper(frame: NSRect(x: 350, y: 90, width: 510, height: 390))
   let chosen = NSTextField(labelWithString: "Nothing chosen")
   private var file: URL?
+  private var presses = 0
 
   override init() {
     super.init()
@@ -76,6 +83,9 @@ final class Studio: NSObject, Scene {
   }
 
   @objc private func choose() {
+    presses += 1
+    // Longer than Cueglide waits for an answer.
+    Thread.sleep(forTimeInterval: 0.5)
     let panel = NSOpenPanel()
     panel.beginSheetModal(for: window) { [weak self] answer in
       guard let self, answer == .OK, let url = panel.url else { return }
@@ -124,6 +134,7 @@ final class Studio: NSObject, Scene {
       "screen": [NSScreen.screens[0].frame.width, NSScreen.screens[0].frame.height],
       "shapes": Self.shapes.map { [$0.minX, $0.minY, $0.width, $0.height] },
       "strokes": paper.strokes.map { $0.map { [$0.x, $0.y] } }, "file": file?.path ?? "",
+      "presses": presses,
     ]
   }
 }

@@ -31,7 +31,7 @@ say Sent.
 
 So a whole form, or a job over several pages, can take one reply. The first lines start while the model is still writing the rest. Cueglide waits for each control to turn up and for a page to load, checks the text it filled in, and stops at the first line that doesn’t work. Then the model gets a new picture. Where an app doesn’t describe its controls, the model points at places in the picture instead.
 
-Many pages fill in bit by bit. Cueglide takes the picture once the page has settled. If a good part of it still changes before the model has written anything, the model gets a new picture instead of answering about the old one.
+Many pages fill in bit by bit. Cueglide takes the picture once the page has settled and the app responds. If a good part of it still changes before the model has written anything, the model gets a new picture instead of answering about the old one.
 
 If you say something new, Cueglide stops the plan and drops the reply that is being written. Claude Code can’t be interrupted, so there it waits for the reply and ignores it.
 
@@ -67,7 +67,7 @@ target/Cueglide.app/Contents/MacOS/cueglide-helper --draw chatgpt 'Draw mountain
 
 Open a photo and say **“Draw this in Excalidraw.”** The model marks the photo in its picture of the screen. Cueglide takes a sharp picture of just that part and turns it into about 150 strokes on your Mac, the face first and the shading last. Then it opens the page, and the model picks the pen and the free space. Cueglide draws all strokes with the mouse without asking the model again. That works best with one person or thing in the photo. Small faces, white hair and several people come out rough.
 
-If you use the mouse, or say something else, it waits and then goes on where it was. If you cleared the page or undid some lines meanwhile, it draws those again. It stops if another window comes in the way or if nothing shows up on the canvas, for example because no pen is selected.
+The pen waits while the app is busy, and whatever still didn’t come out is drawn again. If you use the mouse, or say something else, it waits and then goes on where it was. If you cleared the page or undid some lines meanwhile, it draws those again. It stops if another window comes in the way or if nothing shows up on the canvas, for example because no pen is selected.
 
 For anything else, select the pencil on a blank canvas and say **“Draw a house with a tree.”** Then the model makes up the lines itself. For a single drag, try **“Drag the slider to halfway.”** Cueglide keeps the left mouse button down along the path, releases it and looks at the result before planning another stroke. Say **“stop”** to interrupt. The drawing app can keep partial strokes. It asks before it drops something on the Trash or a similar target. If you chose to approve every step, each review shows the app, the number of points and the start and end of one drag, so a detailed sketch takes many confirmations.
 

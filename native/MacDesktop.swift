@@ -65,6 +65,8 @@ protocol ScreenDesktop: AnyObject {
   func shows(_ line: [CGPoint]) async throws -> Bool
   // How many of these are still there, up to the last one that is.
   func kept(_ lines: [[CGPoint]]) -> Int
+  // The parts of these lines that didn’t get onto the paper.
+  func gaps(in lines: [[CGPoint]]) async throws -> [[CGPoint]]
   // Picks a file in the file chooser that is open, or is about to be.
   func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws
   func close() async
@@ -114,9 +116,13 @@ final class MacDesktop: ScreenDesktop {
   private var watched:
     (id: CGDirectDisplayID, frame: CGRect, hidden: Set<pid_t>, filter: SCContentFilter)?
   private var seen: CGImage?
+  // How much the lines of the pen stand out from the paper.
+  private var pen = 0
   private var user = UserInput()
   // The window that a drawing goes into.
   private var canvas: (id: CGWindowID, owner: pid_t, frame: CGRect)?
+  // Some apps never do.
+  private var answersPen: Bool?
   private lazy var watch = WindowWatch(
     front: { [unowned self] in window().map { .init(access: $0.access, window: $0.window) } },
     lastChange: { [screen] in screen.lastChange })
@@ -279,6 +285,14 @@ final class MacDesktop: ScreenDesktop {
   func settle(_ pace: ScreenPace, since: TimeInterval) async throws {
     let pace = watch.hasPage ? pace.onPage : pace
     try await screen.settle(pace, since: since)
+    // An app that is stuck looks just like one that is done.
+    if pace.loads, let app = front()?.processIdentifier {
+      let start = ProcessInfo.processInfo.systemUptime
+      _ = await MacAccess.answers(app, within: 2)
+      if ProcessInfo.processInfo.systemUptime - start > 0.1 {
+        try await screen.settle(pace, since: start)
+      }
+    }
     while pace.loads, watch.isLoading(since: since) {
       try await Task.sleep(for: .milliseconds(40))
       try await screen.settle(pace, since: since)
@@ -672,6 +686,7 @@ final class MacDesktop: ScreenDesktop {
     else { return nil }
     let window = list[index]
     canvas = (window.id, owner, window.frame)
+    answersPen = nil
     let area = picture.frame(area).intersection(window.frame.insetBy(dx: 2, dy: 2))
     // A short line on a button would press it. A large one is the page itself. The
     // pen that was just selected can have brought up some of them.
@@ -707,16 +722,27 @@ final class MacDesktop: ScreenDesktop {
     guard front()?.processIdentifier == canvas.owner, top?.id == canvas.id,
       top?.frame == canvas.frame
     else { throw TaskFailure("another window came in the way.") }
-    return try await hands.stroke(path, frame: frame) {
+    return try await hands.stroke(path, frame: frame, ready: { await wait(for: canvas.owner) }) {
       keepGoing() && self.activity == .none
         && NSWorkspace.shared.frontmostApplication?.processIdentifier == canvas.owner
     }
   }
 
+  // While an app is busy, all movements of the pen become a single one, and a curve
+  // a straight line. It answers only once it has taken them.
+  private func wait(for app: pid_t) async {
+    guard answersPen != false else { return }
+    let didAnswer = await MacAccess.answers(app, within: 2)
+    if answersPen == nil { answersPen = didAnswer }
+  }
+
   func shows(_ line: [CGPoint]) async throws -> Bool {
     let end = ProcessInfo.processInfo.systemUptime + 0.7
     while true {
-      if let seen, let latest, Pixels.shows(line, seen, latest) { return true }
+      if let seen, let latest, let pen = Pixels.shows(line, seen, latest) {
+        self.pen = pen
+        return true
+      }
       guard ProcessInfo.processInfo.systemUptime < end else { return false }
       try await Task.sleep(for: .milliseconds(30))
     }
@@ -724,7 +750,16 @@ final class MacDesktop: ScreenDesktop {
 
   func kept(_ lines: [[CGPoint]]) -> Int {
     guard let latest else { return lines.count }
-    return (lines.lastIndex { Pixels.has($0, latest) } ?? -1) + 1
+    return (lines.lastIndex { Pixels.has($0, latest, pen: pen) } ?? -1) + 1
+  }
+
+  func gaps(in lines: [[CGPoint]]) async throws -> [[CGPoint]] {
+    guard let last = lines.last else { return [] }
+    _ = try await shows(last)
+    guard let latest else { return [] }
+    let gaps = lines.flatMap { Pixels.gaps(in: $0, latest, pen: pen) }
+    // With that much missing, the page has moved, or this app draws in another way.
+    return Pictures.length(gaps) * 4 < Pictures.length(lines) ? gaps : []
   }
 
   func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {

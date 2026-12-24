@@ -939,12 +939,14 @@ final class ScreenAgent {
     }
     show("Getting ready to draw")
     var sketch: Sketch
+    let isFree: () -> Bool
     do {
       let (lines, ratio) = try await pictures.lines(name)
       guard let space = desktop.space(in: area, of: picture, ratio: ratio),
         min(space.width, space.height) >= 80
       else { return "there is too little free space between these corners. Choose others." }
       sketch = Sketch(name: name, area: area, lines: Pictures.fit(lines, ratio: ratio, into: space))
+      isFree = { [desktop] in desktop.space(in: area, of: picture, ratio: ratio) == space }
     } catch let failure as TaskFailure { return failure.message }
     // Not if the window or the free space is another one by now.
     if let last = self.sketch, last.name == name, last.area == area, last.lines == sketch.lines {
@@ -986,6 +988,15 @@ final class ScreenAgent {
           : "its lines don’t show up any more." + sketch.progress
       }
       (isFirst, sure) = (false, sketch.next)
+    }
+    // An app that was busy for a moment has left out a part of some lines.
+    let gaps = try await desktop.gaps(in: sketch.lines)
+    if !gaps.isEmpty, isFree() {
+      do {
+        for gap in gaps {
+          _ = try await desktop.draw(gap, in: picture) { [ears] in ears.quiet }
+        }
+      } catch is TaskFailure {}
     }
     typed = ""
     steps.append("drew \(title) with \(sketch.lines.count) lines")

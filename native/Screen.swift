@@ -440,27 +440,60 @@ enum Pixels {
     return Double(total) / Double(old.count) > 10
   }
 
-  // Is there something new along this line?
-  static func shows(_ line: [CGPoint], _ before: CGImage, _ after: CGImage) -> Bool {
+  // Is there something new along this line? Then this is how much it stands out.
+  static func shows(_ line: [CGPoint], _ before: CGImage, _ after: CGImage) -> Int? {
     let area = surroundings(of: line, in: before)
     guard before.width == after.width, before.height == after.height,
       let old = gray(before, area), let new = gray(after, area), old.count == new.count
-    else { return false }
-    return isMarked(line, in: area) { Int(new[$0]) - Int(old[$0]) }
+    else { return nil }
+    let marks = marks(along: spots(on: line).map(\.point), in: area) {
+      Int(new[$0]) - Int(old[$0])
+    }
+    guard isEnough(marks.map { $0 > faint }) else { return nil }
+    return marks.sorted()[marks.count / 2]
   }
 
-  // Is this line still on the paper? The color that is most common around it is
-  // the paper.
-  static func has(_ line: [CGPoint], _ image: CGImage) -> Bool {
+  // Where on this line is there still something on the paper? The color that is
+  // most common around it is the paper. Squares on it are paler than the pen.
+  private static func marks(
+    of line: [CGPoint], _ image: CGImage, pen: Int
+  ) -> [(point: CGPoint, isCorner: Bool, isMarked: Bool)] {
     let area = surroundings(of: line, in: image)
-    guard let pixels = gray(image, area) else { return false }
+    let spots = spots(on: line)
+    guard let pixels = gray(image, area) else {
+      return spots.map { ($0.point, $0.isCorner, false) }
+    }
     var counts = [Int](repeating: 0, count: 256)
     for pixel in pixels { counts[Int(pixel)] += 1 }
     let paper = counts.indices.max { counts[$0] < counts[$1] }!
-    return isMarked(line, in: area) { Int(pixels[$0]) - paper }
+    let marks = marks(along: spots.map(\.point), in: area) { Int(pixels[$0]) - paper }
+    return zip(spots, marks).map { ($0.point, $0.isCorner, $1 > max(faint, pen / 3)) }
+  }
+
+  static func has(_ line: [CGPoint], _ image: CGImage, pen: Int = 0) -> Bool {
+    isEnough(marks(of: line, image, pen: pen).map(\.isMarked))
+  }
+
+  // The parts of a line that aren’t on the paper, as lines of their own. A corner
+  // that an app has rounded off isn’t missing.
+  static func gaps(in line: [CGPoint], _ image: CGImage, pen: Int = 0) -> [[CGPoint]] {
+    let marks = marks(of: line, image, pen: pen)
+    var gaps: [[CGPoint]] = []
+    var start = 0
+    while let first = marks[start...].firstIndex(where: { !$0.isMarked }) {
+      let end = marks[first...].firstIndex { $0.isMarked } ?? marks.count
+      let part = marks[max(0, first - 1)...min(end, marks.count - 1)]
+      if end - first > 4 || end - first == marks.count {
+        let corners = part.dropFirst().dropLast().filter(\.isCorner)
+        gaps.append(([part.first!] + corners + [part.last!]).map(\.point))
+      }
+      start = end
+    }
+    return gaps
   }
 
   private static let reach = 4
+  private static let faint = 12
 
   private static func surroundings(of line: [CGPoint], in image: CGImage) -> CGRect {
     let box = line.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
@@ -468,31 +501,42 @@ enum Pixels {
       .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
   }
 
-  // Looks a little to both sides of the line, because apps smooth what is drawn by
-  // hand. Half of it is enough.
-  private static func isMarked(
-    _ line: [CGPoint], in area: CGRect, _ difference: (Int) -> Int
-  ) -> Bool {
-    let (width, height) = (Int(area.width), Int(area.height))
-    func isMarked(at point: CGPoint) -> Bool {
-      let x = min(max(0, Int(point.x - area.minX)), width - 1)
-      let y = min(max(0, Int(point.y - area.minY)), height - 1)
-      for row in max(0, y - reach)...min(height - 1, y + reach) {
-        for column in max(0, x - reach)...min(width - 1, x + reach)
-        where abs(difference(row * width + column)) > 12 { return true }
-      }
-      return false
-    }
-    var points = [line[0]]
+  private static func isEnough(_ marks: [Bool]) -> Bool {
+    marks.count(where: \.self) * 2 >= marks.count
+  }
+
+  // One every three pixels.
+  private static func spots(on line: [CGPoint]) -> [(point: CGPoint, isCorner: Bool)] {
+    var spots = [(point: line[0], isCorner: true)]
     for (start, end) in zip(line, line.dropFirst()) {
       let steps = max(1, Int(hypot(end.x - start.x, end.y - start.y) / 3))
-      points += (1...steps).map { step in
+      for step in 1...steps {
         let part = CGFloat(step) / CGFloat(steps)
-        return CGPoint(
+        let point = CGPoint(
           x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part)
+        spots.append((point, step == steps))
       }
     }
-    return points.filter(isMarked).count * 2 >= points.count
+    return spots
+  }
+
+  // The largest difference near each of them. This looks a little to both sides,
+  // because apps smooth what is drawn by hand.
+  private static func marks(
+    along points: [CGPoint], in area: CGRect, _ difference: (Int) -> Int
+  ) -> [Int] {
+    let (width, height) = (Int(area.width), Int(area.height))
+    return points.map { point in
+      let x = min(max(0, Int(point.x - area.minX)), width - 1)
+      let y = min(max(0, Int(point.y - area.minY)), height - 1)
+      var most = 0
+      for row in max(0, y - reach)...min(height - 1, y + reach) {
+        for column in max(0, x - reach)...min(width - 1, x + reach) {
+          most = max(most, abs(difference(row * width + column)))
+        }
+      }
+      return most
+    }
   }
 
   // Many apps describe their buttons poorly or not at all. Read what is written there.

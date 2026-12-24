@@ -112,7 +112,12 @@ struct FileChooser {
         return item
       }
     }
-    guard let field else { throw TaskFailure("the file chooser has no field for a path.") }
+    // One can be open already if the user interrupted this at the wrong moment.
+    guard let field else {
+      throw TaskFailure(
+        "the file chooser opened no field for a path. If there is one already, press ESC once and "
+          + "try again.")
+    }
     Self.leftover = field
     func written() -> String { access.attribute(field, kAXValueAttribute) as? String ?? "" }
     if !written().isEmpty { try press(["CMD", "A"]) }

@@ -159,6 +159,9 @@ private final class PretendDesktop: ScreenDesktop {
   // How many lines are left after the user cleared the page or undid some.
   var left = Int.max
   func kept(_ lines: [[CGPoint]]) -> Int { min(left, lines.count) }
+  // What a busy app has left out.
+  var gaps: [[CGPoint]] = []
+  func gaps(in lines: [[CGPoint]]) async throws -> [[CGPoint]] { gaps }
   func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {
     if let problem { throw TaskFailure(problem) }
     log.append("choose \(file.lastPathComponent)")
@@ -1521,6 +1524,25 @@ enum ScreenTests {
         let ends = s.desktop.drawn.filter { $0.last?.x == 700 }
         expect(ends.count == 60 && s.desktop.drawn.count == 61, cause)
       }
+    }
+
+    // What a busy app has left out is drawn again, unless something is in the way
+    // by then or the user is speaking.
+    let gaps = (0..<3).map { [CGPoint(x: 300, y: 200 + $0), CGPoint(x: 400, y: 200 + $0)] }
+    for (cause, count) in [("", 3), ("covered", 0), ("spoke", 1), ("window", 1)] {
+      let s = try stage()
+      s.desktop.gaps = gaps
+      s.desktop.draws = { line in
+        if line == 59, cause == "covered" { s.desktop.free = { $0.insetBy(dx: 30, dy: 0) } }
+        guard line == 61 else { return nil }
+        if cause == "window" { throw TaskFailure("another window came in the way.") }
+        if cause == "spoke" { s.inbox.push("say\tthank you") }
+        return cause == "spoke" ? 1 : nil
+      }
+      s.plan({ plan(draw, "say Done.") }, { words("You’re welcome.") })
+      expect(try await s.run() == (cause == "spoke" ? "You’re welcome." : "Done."), cause)
+      let last = s.desktop.drawn.dropFirst(60).filter { $0.count == 2 }
+      expect(Array(last) == Array(gaps.prefix(count)), "\(cause) \(last)")
     }
 
     // With the wrong tool nothing shows up, and it says so after one line.

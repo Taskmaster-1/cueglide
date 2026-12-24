@@ -21,6 +21,7 @@ enum PictureTests {
     places()
     giving()
     try marks()
+    gaps()
     try await pen()
     try await choosing()
   }
@@ -235,12 +236,15 @@ enum PictureTests {
         context.strokePath()
       }
     }
-    expect(Pixels.shows(line, empty, marked(0)) && Pixels.shows(line, empty, marked(3)))
-    expect(!Pixels.shows(line, empty, empty) && !Pixels.shows(line, marked(0), marked(0)))
-    expect(!Pixels.shows(line, empty, marked(30)))
+    func shows(_ line: [CGPoint], _ before: CGImage, _ after: CGImage) -> Bool {
+      Pixels.shows(line, before, after) != nil
+    }
+    expect(shows(line, empty, marked(0)) && shows(line, empty, marked(3)))
+    expect(!shows(line, empty, empty) && !shows(line, marked(0), marked(0)))
+    expect(!shows(line, empty, marked(30)))
     // A box, such as a selection, is no line.
     let box = page { $0.stroke(CGRect(x: 40, y: 50, width: 160, height: 100)) }
-    expect(!Pixels.shows(line, empty, box))
+    expect(!shows(line, empty, box))
     // Whether one is still there, on paper of any color. Another line that crosses
     // it is not enough.
     expect(Pixels.has(line, marked(0)) && Pixels.has(line, marked(3)))
@@ -267,15 +271,38 @@ enum PictureTests {
       context.addLines(between: edge)
       context.strokePath()
     }
-    expect(Pixels.shows(edge, empty, across))
-    expect(!Pixels.shows([CGPoint(x: 900, y: 900)], empty, across))
+    expect(shows(edge, empty, across))
+    expect(!shows([CGPoint(x: 900, y: 900)], empty, across))
     expect(Pixels.has(edge, across) && !Pixels.has([CGPoint(x: 900, y: 900)], across))
     let beyond = [CGPoint(x: 200, y: 100), CGPoint(x: 330, y: 180)]
     let most = page { context in
       context.addLines(between: beyond)
       context.strokePath()
     }
-    expect(Pixels.shows(beyond, empty, most) && !Pixels.shows(beyond, most, most))
+    expect(shows(beyond, empty, most) && !shows(beyond, most, most))
+
+    // Squares on the paper are no lines, once it knows the pen.
+    func squared(_ draw: (CGContext) -> Void) -> CGImage {
+      page { context in
+        context.saveGState()
+        context.setStrokeColor(gray: 0.85, alpha: 1)
+        for x in stride(from: 0, to: 300, by: 20) {
+          context.stroke(CGRect(x: x, y: -1, width: 20, height: 300))
+          context.stroke(CGRect(x: -1, y: x, width: 400, height: 20))
+        }
+        context.restoreGState()
+        draw(context)
+      }
+    }
+    let squares = squared { _ in }
+    let drawn = squared { context in
+      context.addLines(between: line)
+      context.strokePath()
+    }
+    let pen = Pixels.shows(line, squares, drawn) ?? 0
+    expect(pen > 100 && Pixels.has(line, drawn, pen: pen) && !Pixels.has(line, squares, pen: pen))
+    expect(Pixels.gaps(in: line, drawn, pen: pen).isEmpty)
+    expect(Pixels.gaps(in: line, squares, pen: pen) == [line])
   }
 
   // Which words hand over a picture of the screen without another question.
@@ -321,6 +348,51 @@ enum PictureTests {
     ] { expect(!gives(said, shot), said) }
   }
 
+  // A busy app takes in only some points of a line and goes straight on from there.
+  private static func gaps() {
+    let circle = (0...40).map { step in
+      let angle = Double(step) / 20 * .pi
+      return CGPoint(x: 150 + 80 * cos(angle), y: 100 + 80 * sin(angle))
+    }
+    func paper(_ lines: [[CGPoint]]) -> CGImage {
+      let context = CGContext(
+        data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+      context.setFillColor(gray: 1, alpha: 1)
+      context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+      context.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 200))
+      context.setStrokeColor(gray: 0, alpha: 1)
+      for line in lines {
+        context.addLines(between: line)
+        context.strokePath()
+      }
+      return context.makeImage()!
+    }
+    expect(Pixels.gaps(in: circle, paper([circle])).isEmpty)
+    // Hardly to be seen.
+    expect(Pixels.gaps(in: circle, paper([Array(circle[...10] + circle[12...])])).isEmpty)
+    let cut = Array(circle[...10] + circle[20...])
+    let gaps = Pixels.gaps(in: circle, paper([cut]))
+    expect(gaps.count == 1 && gaps[0].count > 7, "\(gaps)")
+    // The rest is there with it, and it keeps to the line.
+    expect(Pixels.gaps(in: circle, paper([cut] + gaps)).isEmpty)
+    expect(gaps[0].allSatisfy { abs(hypot($0.x - 150, $0.y - 100) - 80) < 1 })
+    expect(Pictures.length(gaps) < 126 && Pictures.length(gaps) > 60)
+    let straight = [CGPoint(x: 20, y: 10), CGPoint(x: 280, y: 10)]
+    let halves = [[straight[0], CGPoint(x: 140, y: 10)], [CGPoint(x: 156, y: 10), straight[1]]]
+    expect(Pixels.gaps(in: straight, paper(halves)).isEmpty)
+    // The end, the start, both, and a short line that is missing altogether.
+    let arc = Array(circle[...20])
+    expect(Pixels.gaps(in: arc, paper([Array(arc[...10])])).map(\.last) == [arc[20]])
+    expect(Pixels.gaps(in: arc, paper([Array(arc[10...])])).map(\.first) == [arc[0]])
+    expect(Pixels.gaps(in: arc, paper([Array(arc[7...13])])).count == 2)
+    let short = [CGPoint(x: 20, y: 20), CGPoint(x: 26, y: 22)]
+    expect(Pixels.gaps(in: short, paper([circle])) == [short])
+    let dot = [CGPoint(x: 20, y: 20)]
+    expect(Pixels.gaps(in: dot, paper([circle])) == [dot + dot])
+  }
+
   private static func pen() async throws {
     var events: [(type: CGEventType, at: CGPoint, time: TimeInterval)] = []
     func hands() -> Hands {
@@ -342,6 +414,18 @@ enum PictureTests {
     let times = events.dropFirst(2).dropLast().map(\.time)
     expect(zip(times, times.dropFirst()).allSatisfy { $1 - $0 > frame / 3 }, "\(times)")
     expect(times.last! - times.first! > frame * 9.5, "\(times)")
+    // An app that is busy gets the next point when it is back.
+    events = []
+    var busy: [Int] = []
+    let done = try await hands().stroke(
+      line, frame: .seconds(frame),
+      ready: {
+        busy.append(events.count)
+        if busy.count == 4 { try? await Task.sleep(for: .milliseconds(80)) }
+      }, keepGoing: { true })
+    expect(done == 12 && busy == Array(2...12), "\(busy)")
+    expect(events.map(\.at) == [line[0]] + line + [line[11]])
+    expect(events[5].time - events[4].time > 0.07, "\(events.map(\.time))")
     // It lets go where it is, and says how far it got.
     expect(try await draw(line, with: hands()) { events.count < 6 } == 5)
     expect(events.count == 7 && events.last?.type == .leftMouseUp && events.last?.at == line[4])
@@ -371,6 +455,8 @@ enum PictureTests {
       let app: SampleForm
       let path = Node(kAXTextFieldRole)
       var goes = true
+      // Those that fail shouldn’t take long. The others can, on a busy Mac.
+      var patience = 5.0
       // The user takes over after that many characters.
       var stops = Int.max
       var has = "/Users/ana/Documents/CV.pdf"
@@ -418,7 +504,7 @@ enum PictureTests {
             self.path.text.append($0)
             self.path.selection = NSRange(location: self.path.text.utf16.count, length: 0)
             if self.path.text == file.path { self.path.text += self.rest }
-          }, patience: 0.2)
+          }, patience: patience)
         do { try await chooser.pick(file) } catch let failure as TaskFailure {
           return failure.message
         }
@@ -436,10 +522,12 @@ enum PictureTests {
     // Not there, not in this folder, and no field to type in.
     let none = Chooser(isSheet: true)
     none.app.window.children.removeAll()
+    none.patience = 0.2
     expect(try await none.pick(file).hasPrefix("no file chooser is open."))
     let gone = Chooser(isSheet: true)
     gone.app.window.children.append(gone.path)
     gone.has = ""
+    gone.patience = 0.2
     expect(try await gone.pick(file) == "the file chooser doesn’t take “CV.pdf”.")
     let longer = Chooser(isSheet: true)
     longer.app.window.children.append(longer.path)
@@ -449,6 +537,7 @@ enum PictureTests {
     let stuck = Chooser(isSheet: true)
     stuck.app.window.children.append(stuck.path)
     stuck.button.action = {}
+    stuck.patience = 0.2
     expect(try await stuck.pick(file) == "the file chooser is still open.")
     // Without a field for a path, nothing may be typed: not in the field the
     // user was in, and not in a search.
@@ -458,7 +547,8 @@ enum PictureTests {
       odd.app.window.children += [page, odd.path]
       odd.app.focused = before ? page : nil
       odd.field = after ? page : before ? nil : odd.search
-      expect(try await odd.pick(file) == "the file chooser has no field for a path.")
+      odd.patience = 0.2
+      expect(try await odd.pick(file).hasPrefix("the file chooser opened no field for a path."))
       expect(odd.path.text == "" && odd.keys == ["CMD+SHIFT+G"])
     }
     // The user goes first.
@@ -496,6 +586,7 @@ enum PictureTests {
             files.about[list] = [rows[1].element] as NSArray
           }
         }
+        if !isRight { other.patience = 0.2 }
         let problem = try await other.pick(file)
         expect(problem == (isRight ? "" : "the file chooser doesn’t take “CV.pdf”."), problem)
         expect(other.app.log == (isRight ? ["press Open"] : []))
