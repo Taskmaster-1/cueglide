@@ -25,18 +25,23 @@ final class OwnTabs {
   private let shut: (Tabs) async -> Void
   // How long ago the user last clicked, typed or scrolled.
   private let quiet: () -> TimeInterval
-  private var known: Tabs = [:]
+  private let now: () -> TimeInterval
+  // The tabs of each browser when it last answered.
+  private var known: [String: (tabs: Set<String>, at: TimeInterval)] = [:]
+  // Those that didn’t answer when everything new was the user’s.
+  private var missed: Set<String> = []
   private var mine: Tabs = [:]
-  private var checked = -TimeInterval.infinity
   private var last: Task<Void, Never>?
 
   init(
     list: @escaping () async -> [String: Browser], shut: @escaping (Tabs) async -> Void,
-    quiet: @escaping () -> TimeInterval
+    quiet: @escaping () -> TimeInterval,
+    now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
   ) {
     self.list = list
     self.shut = shut
     self.quiet = quiet
+    self.now = now
   }
 
   var count: Int { mine.values.reduce(0) { $0 + $1.count } }
@@ -70,32 +75,36 @@ final class OwnTabs {
   func add(_ tab: String, in browser: String) {
     next { [self] in
       mine[browser, default: []].insert(tab)
-      known[browser]?.insert(tab)
+      known[browser]?.tabs.insert(tab)
     }
   }
 
   // True if there is a new one.
   @discardableResult
   private func update(isMine: Bool) async -> Bool {
-    let start = ProcessInfo.processInfo.systemUptime
+    let start = now()
     let browsers = await list()
-    // A tab takes a moment to come up after the click or key that opened it.
-    let since = ProcessInfo.processInfo.systemUptime - checked + 1
-    let isMine = isMine && quiet() > since
-    checked = start
+    let (end, quiet) = (now(), quiet())
     // Whatever was open in one that was quit is gone.
     known = known.filter { browsers[$0.key] != nil }
     mine = mine.filter { browsers[$0.key] != nil }
+    missed.formIntersection(browsers.keys)
     var isNew = false
     for (name, browser) in browsers {
-      guard let tabs = browser.tabs else { continue }
+      guard let tabs = browser.tabs else {
+        if !isMine { missed.insert(name) }
+        continue
+      }
       // Those that were there when it was first seen are the user’s.
-      let known = known[name] ?? []
-      let new = known.isEmpty ? [] : tabs.subtracting(known)
+      let (before, checked) = known[name] ?? ([], start)
+      let new = before.isEmpty ? [] : tabs.subtracting(before)
       isNew = isNew || !new.isEmpty
-      mine[name] = mine[name, default: []].intersection(tabs)
-        .union(isMine && !browser.isStarting ? new : [])
-      self.known[name] = tabs
+      // A tab takes a moment to come up after the click or key that opened it.
+      let isMine =
+        isMine && !browser.isStarting && !missed.contains(name) && quiet > end - checked + 1
+      missed.remove(name)
+      mine[name] = mine[name, default: []].intersection(tabs).union(isMine ? new : [])
+      known[name] = (tabs, start)
     }
     return isNew
   }

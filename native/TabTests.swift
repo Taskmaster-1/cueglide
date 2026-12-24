@@ -191,7 +191,7 @@ enum TabTests {
   private static func own() async {
     var open: OwnTabs.Tabs = ["one": ["1", "2"]]
     var (silent, starting): (Set<String>, Set<String>) = ([], [])
-    var quiet = 60.0
+    var (quiet, now) = (60.0, 100.0)
     var stays: Set<String> = []
     var questions = 0
     // What happens before the browsers are asked again.
@@ -209,7 +209,7 @@ enum TabTests {
       shut: { list in
         for (browser, tabs) in list { open[browser]?.subtract(tabs.subtracting(stays)) }
       },
-      quiet: { quiet })
+      quiet: { quiet }, now: { now })
     func note(isMine: Bool = true) async -> Int {
       tabs.note(isMine: isMine)
       await tabs.settled()
@@ -233,10 +233,24 @@ enum TabTests {
     open["three"] = ["1", "9"]
     tabs.add("9", in: "three")
     expect(await note() == 2)
-    // One that doesn’t answer has not lost its tabs.
+    // One that doesn’t answer has not lost its tabs. Those that the user opened
+    // meanwhile are theirs, however long ago that was.
     silent = ["three"]
+    open["three"]?.insert("20")
+    (now, quiet) = (110, 5)
     expect(await note() == 2)
+    (now, quiet, silent) = (112, 7, [])
+    expect(await note() == 2)
+    silent = ["three"]
+    open["three"]?.insert("21")
+    (now, quiet) = (120, 60)
+    expect(await note(isMine: false) == 2)
     silent = []
+    expect(await note() == 2)
+    open["three"]?.insert("22")
+    expect(await note() == 3)
+    open["three"] = ["1", "9"]
+    expect(await note() == 2)
     // One that starts can bring back its tabs one after the other.
     open["four"] = ["1"]
     starting = ["four"]
