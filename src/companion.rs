@@ -604,6 +604,11 @@ impl Panel {
                 if matches!(self.agent.state, State::Review(_)) {
                     self.agent.enter(State::Applying, 6000);
                 }
+                // It works on that now, and says what it does in a moment.
+                if matches!(self.agent.state, State::Done | State::Answer(_)) {
+                    let end = Instant::now() + Duration::from_secs(6);
+                    self.agent.until = self.agent.until.map(|until| until.max(end));
+                }
             }
             Event::Step(step) => {
                 self.agent.enter(State::Screen(step), STEP_MS);
@@ -884,6 +889,7 @@ mod tests {
         s.agent.until = Some(Instant::now() - Duration::from_secs(1));
         assert!(s.agent.unheard > 0 && !s.expired());
         s.control_event(Event::Heard);
+        assert!(s.agent.unheard == 0 && !s.expired());
         s.control_event(Event::Step("Opening YouTube".into()));
         assert!(matches!(s.agent.state, State::Screen(_)));
 
@@ -972,6 +978,9 @@ mod tests {
         s.agent.until = Some(Instant::now() - Duration::from_secs(1));
         assert!(!s.expired());
         s.control_event(Event::Heard);
+        // Neither can it before the first step, unless nothing comes of it.
+        assert!(!s.expired());
+        s.agent.until = Some(Instant::now() - Duration::from_secs(1));
         assert!(s.expired());
         s.control_event(Event::Step("Looking at your screen".into()));
         assert!(!s.expired());
