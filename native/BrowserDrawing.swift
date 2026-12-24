@@ -11,10 +11,12 @@ protocol DrawingPage: AnyObject {
   func show()
   func close()
   func pause(_ milliseconds: Int) async throws
+  // This page is needed soon, so it can load meanwhile.
+  func prepare(_ url: URL)
   func navigate(_ url: URL) async throws
   func check() throws
   func read(_ expression: String) throws -> AgentJSON
-  func snapshot(_ area: CGRect, png: Bool) throws -> Data
+  func snapshot(_ area: CGRect, png: Bool, isPhoto: Bool) throws -> Data
   func click(_ point: CGPoint) throws
   // In steps of at most so many pixels. False if it let go before the end.
   func drag(_ path: [CGPoint], step: CGFloat, keepGoing: () -> Bool) async throws -> Bool
@@ -45,7 +47,7 @@ final class BrowserDrawing {
     var visit: (URL, BrowserSearch.Subject, [String], Check) async throws -> BrowserTabs.Header?
     var reveal: (URL) -> Void = { _ in }
     var emit: (String, String) -> Void
-    var isPortrait: (Data) throws -> Bool = BrowserDrawing.isPortrait
+    var face: (Data) throws -> CGFloat? = BrowserDrawing.face
     var trace: @Sendable (CGImage) throws -> [[CGPoint]] = { try Tracing.strokes(of: $0) }
     var folder = URL.picturesDirectory.appending(path: "Cueglide")
     var rounds = 32
@@ -193,7 +195,7 @@ final class BrowserDrawing {
   private var page: DrawingPage?
   private var mayVisit = true
   // The lines of the accepted photo, and how wide it is for its height.
-  private var photo: (lines: Task<[[CGPoint]], Error>, ratio: CGFloat)?
+  private var photo: Task<(lines: [[CGPoint]], ratio: CGFloat), Error>?
 
   private func say(_ step: String) { setting.emit("step", step) }
 
@@ -244,6 +246,7 @@ final class BrowserDrawing {
         try await check()
         let page = try self.page ?? setting.open()
         self.page = page
+        if subject != nil { page.prepare(Self.sketchpad) }
         var source: String?
         if let subject { source = try await reference(subject, on: page) }
         return try await draw(on: page, from: source)
@@ -326,7 +329,6 @@ final class BrowserDrawing {
     async throws -> Bool
   {
     try await check()
-    guard try setting.isPortrait(data) else { return false }
     say("Checking the source and photo on \(host)")
     let response = try await setting.plan(
       """
@@ -340,16 +342,21 @@ final class BrowserDrawing {
     guard response.count == 1, response[0].action == "photo" else { return false }
     say("Using a likely photograph attributed to " + host)
     if let image = NSBitmapImageRep(data: data)?.cgImage {
-      let lines = Task.detached { [trace = setting.trace] in try trace(image) }
-      photo = (lines, CGFloat(image.width) / CGFloat(image.height))
+      let ratio = CGFloat(image.width) / CGFloat(image.height)
+      photo = Task.detached { [trace = setting.trace] in
+        Pictures.trim(try trace(image), ratio: ratio)
+      }
     }
     return true
   }
 
-  nonisolated static func isPortrait(_ data: Data) throws -> Bool {
+  // The part of its height that the only face in it takes up. Nil if there is
+  // none, or more than one.
+  nonisolated static func face(in data: Data) throws -> CGFloat? {
     let detect = VNDetectFaceRectanglesRequest()
     try VNImageRequestHandler(data: data).perform([detect])
-    return detect.results?.count == 1
+    let faces = detect.results ?? []
+    return faces.count == 1 ? faces[0].boundingBox.height : nil
   }
 
   private func reference(_ subject: BrowserSearch.Subject, on page: DrawingPage) async throws
@@ -405,9 +412,10 @@ final class BrowserDrawing {
             photo.path.contains("/profile-displayphoto-")
             ? "profile picture linked to this profile"
             : "photo labeled with the name and employer in profile activity"
-          if try await accept(
-            data, of: subject, host: "www.linkedin.com",
-            caption: subject.name + " " + subject.context + " · " + attribution)
+          if try setting.face(data) != nil,
+            try await accept(
+              data, of: subject, host: "www.linkedin.com",
+              caption: subject.name + " " + subject.context + " · " + attribution)
           {
             return "www.linkedin.com"
           }
@@ -473,22 +481,31 @@ final class BrowserDrawing {
           break
         }
       }
-      let items = info["items"] as? [AgentJSON] ?? []
-      var inspected = 0
-      for item in items {
+      // A small face makes a poor drawing, and so does a name across the photo.
+      var photos: [(problems: Int, data: Data, host: String, caption: String)] = []
+      for item in info["items"] as? [AgentJSON] ?? [] {
+        guard photos.count(where: { $0.problems == 0 }) < 3, photos.count < 10 else { break }
         guard let caption = item["caption"] as? String, subject.relevant(caption),
           let source = item["source"] as? String, let address = URL(string: source),
-          address.scheme == "https", let host = address.host,
-          let box = Self.rect(item), inspected < 3
+          address.scheme == "https", let host = address.host, let box = Self.rect(item)
         else { continue }
         try await check()
-        inspected += 1
         if BrowserSearch.profile(url) != nil {
           rejectedProfile = true
           say("Matched name and affiliation on " + host + ". Checking the image.")
         }
-        let data = try page.snapshot(box, png: false)
-        if try await accept(data, of: subject, host: host, caption: caption) { return host }
+        let data = try page.snapshot(box, png: false, isPhoto: true)
+        guard let face = try setting.face(data) else { continue }
+        let problems = (face < 1 / 6 ? 1 : 0) + (BrowserSearch.isAgency(host) ? 1 : 0)
+        photos.append((problems, data, host, caption))
+      }
+      let best = (0...2).flatMap { count in photos.filter { $0.problems == count } }
+      for photo in best.prefix(3) {
+        if try await accept(
+          photo.data, of: subject, host: photo.host, caption: photo.caption)
+        {
+          return photo.host
+        }
       }
     }
     try await check()
@@ -515,9 +532,11 @@ final class BrowserDrawing {
 
   // MARK: The paper
 
+  private static let sketchpad = URL(string: "https://wavespeed.ai/free-tools/sketchpad")!
+
   // Use native page controls. No canvas writes, vector imports or image uploads.
   private func openSketchpad(_ page: DrawingPage) async throws {
-    try await page.navigate(URL(string: "https://wavespeed.ai/free-tools/sketchpad")!)
+    try await page.navigate(Self.sketchpad)
     for _ in 0..<30 {
       let ready = try page.read(
         #"""
@@ -609,16 +628,16 @@ final class BrowserDrawing {
     // The lines of the photo itself, on this paper. The model only draws if
     // there are none, and decides how to go on when the user says something.
     var lines: [[CGPoint]] = []
-    if source != nil, let photo, let found = try? await photo.lines.value {
+    if source != nil, let found = try? await photo?.value {
       let paper = CGRect(origin: .zero, size: area.size).insetBy(dx: 6, dy: 6)
-      lines = Pictures.fit(found, ratio: photo.ratio, into: paper)
+      lines = Pictures.fit(found.lines, ratio: found.ratio, into: paper)
     }
     let all = lines.count
     var isTracing = !lines.isEmpty
     func save() throws {
       try FileManager.default.createDirectory(
         at: setting.folder, withIntermediateDirectories: true)
-      try page.snapshot(area, png: true).write(to: file, options: .atomic)
+      try page.snapshot(area, png: true, isPhoto: false).write(to: file, options: .atomic)
     }
     var drawn: String { strokes == 1 ? "1 stroke" : "\(strokes) strokes" }
     let origin = source.map { " Reference from \($0)." } ?? ""
@@ -628,7 +647,9 @@ final class BrowserDrawing {
       return .answer("Drew \(drawn) with \(tool).\(origin) Saved \(file.path).")
     }
     do {
-      var initialInk = 0
+      // Nil until the pen has touched the paper.
+      var initialInk: Int?
+      var ink = 0
       var failures = 0
       var note = ""
       let end = Date().addingTimeInterval(setting.seconds)
@@ -645,18 +666,17 @@ final class BrowserDrawing {
         let place = try paper(page, tool: tool)
         guard place.size == area.size else { throw TaskFailure("The canvas changed size.") }
         area = place
-        let image = try page.snapshot(area, png: false)
+        let image = try page.snapshot(area, png: false, isPhoto: false)
         guard let bitmap = NSBitmapImageRep(data: image)?.cgImage else {
           throw TaskFailure("Couldn’t inspect the paper.")
         }
-        let marks = Self.ink(bitmap)
-        if strokes == 0 {
-          guard marks < 100 else {
-            throw TaskFailure("The page is obscured or the paper isn’t blank.")
+        ink = Self.ink(bitmap)
+        if let initialInk {
+          guard strokes == 0 || ink >= initialInk + 15 else {
+            throw TaskFailure("No visible strokes appeared on the paper. Stopped.")
           }
-          initialInk = marks
-        } else if marks < initialInk + 15 {
-          throw TaskFailure("No visible strokes appeared on the paper. Stopped.")
+        } else if ink >= 100 {
+          throw TaskFailure("The page is obscured or the paper isn’t blank.")
         }
         if isTracing {
           let heard = said.count
@@ -668,6 +688,7 @@ final class BrowserDrawing {
               say("Drawing with \(tool) · line \(index + 1) of \(all)")
             }
             let path = line.map { CGPoint(x: area.minX + $0.x, y: area.minY + $0.y) }
+            initialInk = initialInk ?? ink
             let isWhole = try await page.drag(path, step: 40) {
               !page.interrupted && !Task.isCancelled
             }
@@ -729,6 +750,7 @@ final class BrowserDrawing {
             break
           }
           say("Drawing with \(tool) · stroke \(strokes + 1)")
+          initialInk = initialInk ?? ink
           strokes += 1
           let isWhole = try await page.drag(path, step: 8) {
             !page.interrupted && !Task.isCancelled

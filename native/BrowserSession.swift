@@ -13,6 +13,9 @@ final class BrowserSession: DrawingPage {
     path: "Cueglide-Browser-" + UUID().uuidString)
   private var sequence = 0
   private var session = ""
+  private var tab = ""
+  // A page that loads in a tab behind this one.
+  private var next: (url: URL, tab: String, session: String)?
   private var expected: URL?
   private var closed = false
   private var input = UserInput()
@@ -71,11 +74,9 @@ final class BrowserSession: DrawingPage {
       _ = try call("Browser.setDownloadBehavior", ["behavior": "deny"])
       let targets = try call("Target.getTargets")["targetInfos"] as? [AgentJSON] ?? []
       guard let target = targets.first(where: { $0["type"] as? String == "page" }),
-        let id = target["targetId"] as? String,
-        let attached = try call("Target.attachToTarget", ["targetId": id, "flatten": true])[
-          "sessionId"] as? String
+        let id = target["targetId"] as? String
       else { throw TaskFailure("No browser tab available.") }
-      session = attached
+      (tab, session) = (id, try attach(id))
       _ = try call("Page.bringToFront")
       show()
       self.input.reset()
@@ -122,12 +123,17 @@ final class BrowserSession: DrawingPage {
     if !process.isRunning { try? FileManager.default.removeItem(at: folder) }
   }
 
-  private func call(_ method: String, _ params: AgentJSON = [:]) throws -> AgentJSON {
+  // The answer to this comes along with the one to the next call.
+  private func send(_ method: String, _ params: AgentJSON) throws {
     sequence += 1
     var command: AgentJSON = ["id": sequence, "method": method, "params": params]
-    if !session.isEmpty && method != "Target.getTargets" { command["sessionId"] = session }
+    if !session.isEmpty && !method.hasPrefix("Target.") { command["sessionId"] = session }
     pipe.deadline = Date().addingTimeInterval(15)
     try pipe.send(command)
+  }
+
+  private func call(_ method: String, _ params: AgentJSON = [:]) throws -> AgentJSON {
+    try send(method, params)
     while true {
       let result = try pipe.read()
       guard result["id"] as? Int == sequence else { continue }
@@ -135,6 +141,28 @@ final class BrowserSession: DrawingPage {
         throw TaskFailure("The browser couldn’t complete \(method).")
       }
       return value
+    }
+  }
+
+  private func attach(_ tab: String) throws -> String {
+    let result = try call("Target.attachToTarget", ["targetId": tab, "flatten": true])
+    guard let session = result["sessionId"] as? String else {
+      throw TaskFailure("No browser tab available.")
+    }
+    return session
+  }
+
+  // It is only quicker this way. Without it, the page loads when it is needed.
+  func prepare(_ url: URL) {
+    guard next == nil, Self.allowed(url),
+      let made = try? call(
+        "Target.createTarget", ["url": url.absoluteString, "background": true]),
+      let tab = made["targetId"] as? String
+    else { return }
+    if let session = try? attach(tab) {
+      next = (url, tab, session)
+    } else {
+      _ = try? call("Target.closeTarget", ["targetId": tab])
     }
   }
 
@@ -149,18 +177,27 @@ final class BrowserSession: DrawingPage {
   func navigate(_ url: URL) async throws {
     guard Self.allowed(url) else { throw TaskFailure("That site is outside the drawing task.") }
     expected = url
-    let result = try call("Page.navigate", ["url": url.absoluteString])
-    guard result["errorText"] == nil else {
-      throw TaskFailure("The browser couldn’t load the page.")
+    let isPrepared = next?.url == url
+    if let next, isPrepared {
+      let old = tab
+      (tab, session) = (next.tab, next.session)
+      self.next = nil
+      _ = try call("Page.bringToFront")
+      _ = try? call("Target.closeTarget", ["targetId": old])
+    } else {
+      let result = try call("Page.navigate", ["url": url.absoluteString])
+      guard result["errorText"] == nil else {
+        throw TaskFailure("The browser couldn’t load the page.")
+      }
     }
     for attempt in 0..<60 {
-      try await Task.sleep(for: .milliseconds(250))
+      try await Task.sleep(for: .milliseconds(isPrepared && attempt == 0 ? 50 : 250))
       guard let info = try? read("({url:location.href, ready:document.readyState})"),
         let address = info["url"] as? String, let final = URL(string: address),
         info["ready"] as? String != "loading"
       else { continue }
       if final.host == url.host && final.path == url.path {
-        try await Task.sleep(for: .milliseconds(1400))
+        if !isPrepared || attempt > 0 { try await Task.sleep(for: .milliseconds(1400)) }
         return
       }
       // Skip login walls and redirects. Never interact with them.
@@ -194,7 +231,8 @@ final class BrowserSession: DrawingPage {
       // macOS also marks a fully covered window hidden. The private pipe
       // still addresses only our tab. Stop if another tab was opened.
       let targets = try call("Target.getTargets")["targetInfos"] as? [AgentJSON] ?? []
-      guard targets.filter({ $0["type"] as? String == "page" }).count == 1 else {
+      let count = targets.count { $0["type"] as? String == "page" }
+      guard count == (next == nil ? 1 : 2) else {
         throw TaskFailure("The browser switched tabs. Stopped.")
       }
     }
@@ -204,15 +242,17 @@ final class BrowserSession: DrawingPage {
     else { throw TaskFailure("The active page changed. Stopped.") }
   }
 
-  func snapshot(_ area: CGRect, png: Bool) throws -> Data {
+  func snapshot(_ area: CGRect, png: Bool, isPhoto: Bool) throws -> Data {
     try check()
     var params: AgentJSON = ["format": png ? "png" : "jpeg", "captureBeyondViewport": false]
     if !png { params["quality"] = 88 }
-    let offset = try read("({x:scrollX,y:scrollY})")
+    let offset = try read("({x:scrollX,y:scrollY,density:devicePixelRatio})")
+    // A photo has more pixels than an ordinary display shows of it.
+    let density = offset["density"] as? CGFloat ?? 1
     params["clip"] = [
       "x": area.minX + (offset["x"] as? CGFloat ?? 0),
       "y": area.minY + (offset["y"] as? CGFloat ?? 0), "width": area.width,
-      "height": area.height, "scale": 1,
+      "height": area.height, "scale": isPhoto ? max(1, 2 / density) : 1,
     ]
     guard let encoded = try call("Page.captureScreenshot", params)["data"] as? String,
       let data = Data(base64Encoded: encoded)
@@ -220,13 +260,18 @@ final class BrowserSession: DrawingPage {
     return data
   }
 
-  private func mouse(_ type: String, _ point: CGPoint, down: Bool) throws {
-    _ = try call(
-      "Input.dispatchMouseEvent",
-      [
-        "type": type, "x": point.x, "y": point.y,
-        "button": "left", "buttons": down ? 1 : 0, "clickCount": type == "mouseMoved" ? 0 : 1,
-      ])
+  // The page answers a movement with its next frame. Waiting for that every time
+  // would halve the speed of a line.
+  private func mouse(_ type: String, _ point: CGPoint, down: Bool, waits: Bool = true) throws {
+    let event: AgentJSON = [
+      "type": type, "x": point.x, "y": point.y,
+      "button": "left", "buttons": down ? 1 : 0, "clickCount": type == "mouseMoved" ? 0 : 1,
+    ]
+    if waits {
+      _ = try call("Input.dispatchMouseEvent", event)
+    } else {
+      try send("Input.dispatchMouseEvent", event)
+    }
   }
 
   func click(_ point: CGPoint) throws {
@@ -246,6 +291,8 @@ final class BrowserSession: DrawingPage {
       // Over the paper, the page shows a pointer that would be in the picture.
       try? mouse("mouseMoved", CGPoint(x: 1, y: 1), down: false)
     }
+    let clock = ContinuousClock()
+    var due = clock.now
     for point in path.dropFirst() {
       let origin = here
       let count = max(1, Int(ceil(hypot(point.x - origin.x, point.y - origin.y) / step)))
@@ -254,8 +301,9 @@ final class BrowserSession: DrawingPage {
         let part = CGFloat(n) / CGFloat(count)
         here = CGPoint(
           x: origin.x + part * (point.x - origin.x), y: origin.y + part * (point.y - origin.y))
-        try mouse("mouseMoved", here, down: true)
-        try await Task.sleep(for: .milliseconds(7))
+        try mouse("mouseMoved", here, down: true, waits: false)
+        due = max(due, clock.now - .milliseconds(8)) + .milliseconds(8)
+        try await Task.sleep(until: due, tolerance: .zero, clock: clock)
       }
     }
     return true

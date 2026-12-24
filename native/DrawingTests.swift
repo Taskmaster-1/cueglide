@@ -29,6 +29,8 @@ private final class PretendPage: DrawingPage {
   func show() {}
   func close() { isClosed = true }
   func pause(_ milliseconds: Int) async throws { await Task.yield() }
+  func prepare(_ url: URL) { prepared.append(url) }
+  var prepared: [URL] = []
   func navigate(_ url: URL) async throws {
     expect(BrowserSession.allowed(url), url.absoluteString)
     visited.append(url)
@@ -59,7 +61,7 @@ private final class PretendPage: DrawingPage {
     return keepGoing()
   }
 
-  func snapshot(_ area: CGRect, png: Bool) throws -> Data {
+  func snapshot(_ area: CGRect, png: Bool, isPhoto: Bool) throws -> Data {
     let image = NSBitmapImageRep(
       bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height),
       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -95,8 +97,9 @@ private final class Easel {
   var visits: [URL] = []
   var header: BrowserTabs.Header?
   var thinking: ((Int) -> Void)?
-  // What the photo consists of.
+  // What the photo consists of, and how large the face in it is.
   var lines: [[CGPoint]] = []
+  var face: () -> CGFloat? = { 0.4 }
   let folder = FileManager.default.temporaryDirectory.appending(
     path: "cueglide-drawing-\(UUID().uuidString)")
   private(set) lazy var ears = Ears(
@@ -127,7 +130,7 @@ private final class Easel {
         visits.append(url)
         return header
       },
-      emit: { [unowned self] in heard($0, $1) }, isPortrait: { _ in true },
+      emit: { [unowned self] in heard($0, $1) }, face: { [unowned self] _ in face() },
       trace: { [lines] _ in lines }, folder: folder, rounds: rounds)
     defer { expect(page.isClosed || page.log.isEmpty) }
     return try await BrowserDrawing(setting, ears: ears).run(request)
@@ -204,7 +207,8 @@ enum DrawingTests {
       "Draw a circle in the browser window", "Draw a cat in Safari", "Draw a cat with Notes",
       "Search the web for a picture of the prize draw", "Find images of sunsets and draw up a list",
       "Draw a diagram of the way from the browser to the server", "Draw this on a website",
-      "How do I sketch online?", "Don't draw on a website", "Type draw a cat on a website", "",
+      "How do I sketch online?", "Don't draw on a website", "Type draw a cat on a website",
+      "Open Sample, draw this photo on the paper and attach it", "",
     ] {
       expect(!matches(text), text)
     }
@@ -410,6 +414,35 @@ enum DrawingTests {
     }
     own.plans += [[Easel.stroke(40)], Easel.done]
     expect(try await own.answer(request).hasPrefix("Drew 21 strokes") && own.asked.count == 4)
+
+    // The best photo comes first: one face, not a small one, and no name of an
+    // agency across it. The page to draw on loads meanwhile.
+    let several = easel()
+    several.page.photos = ["www.alamy.com", "small.example", "group.example", "good.example"].map {
+      host in
+      var photo = several.page.photos[0]
+      photo["source"] = "https://\(host)/ada"
+      return photo
+    }
+    var faces: [CGFloat?] = [0.4, 0.1, nil, 0.4]
+    several.face = { faces.removeFirst() }
+    several.plans = [several.plans[0], [Easel.step("skip")], several.plans[1]]
+    let chosen = try await several.answer(request)
+    expect(chosen.contains("Reference from www.alamy.com."), chosen)
+    expect(several.asked[1].contains("good.example") && several.asked[2].contains("alamy"))
+    expect(several.page.prepared == several.page.visited.suffix(1), "\(several.page.prepared)")
+    let plain = Easel()
+    plain.plans = [[Easel.stroke(40)], Easel.done]
+    _ = try await plain.answer("Draw hills on a website")
+    expect(plain.page.prepared.isEmpty)
+
+    // The user touches the window while the very first line is drawn.
+    let early = easel()
+    early.page.midway = { [unowned early] count in
+      if count == 1 { early.page.touched = 2 }
+    }
+    let begun = try await early.answer(request)
+    expect(begun.hasPrefix("Drew 150 strokes") && early.page.marks.count == 151, begun)
 
     // A cough costs nothing. A line that was cut short is drawn again.
     let shared = easel()
