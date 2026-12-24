@@ -109,18 +109,30 @@ final class CodexClient {
 
   // The quickest model that understands pictures.
   private static let model = "gpt-6.1-terra"
+  // Every picture stays in the conversation and is read again for each reply. So
+  // past this many tokens, after a dozen steps or two, a new one takes over.
+  private static let most = 56_000
   let process = Process()
   let pipe: AgentPipe
   private let main: Topic
   private var nextID = 0
   private var replies: [Int: AgentJSON] = [:]
   private var threads: [Topic: String] = [:]
+  // Of the conversation about the screen, in tokens.
+  private var size = 0
+  // The one that takes over from it, and what that has to know.
+  private var next: (id: Int, notes: String)?
+  // Tools that the user added to their own Codex.
+  private var servers: [String] = []
   // Nil when this account or client can't use that model. Then the user's own
   // Codex settings choose one, and nothing is looked up on the web.
   private var speed: String?
   var canSearch: Bool { threads[.web] != nil }
 
-  init(_ main: Topic = .screen) throws {
+  // An older Codex quits at once if it doesn’t know one of the newer switches.
+  struct Outdated: Error {}
+
+  init(_ main: Topic = .screen, isOld: Bool = false) throws {
     self.main = main
     guard let codex = ScreenProvider.codex else {
       throw TaskFailure("Install the Codex CLI and sign in with ChatGPT.")
@@ -134,11 +146,13 @@ final class CodexClient {
         "-c", "forced_login_method=\"chatgpt\"", "-c", "web_search=\"disabled\"", "-c",
         "mcp_servers={}",
         "-c", "history.persistence=\"none\"",
+        // The user may have a program run after every reply.
+        "-c", "notify=[]",
       ]
-      + [
+      + ([
         "shell_tool", "unified_exec", "apps", "plugins", "computer_use", "multi_agent",
         "multi_agent_v2", "hooks", "memories", "skill_mcp_dependency_install",
-      ].flatMap { ["--disable", $0] }
+      ] + (isOld ? [] : ["shell_snapshot", "code_mode_host"])).flatMap { ["--disable", $0] }
     process.currentDirectoryURL = FileManager.default.temporaryDirectory
     var env = ProcessInfo.processInfo.environment
     for key in [
@@ -182,14 +196,16 @@ final class CodexClient {
   }
 
   func start() throws {
-    let hello = try send(
-      "initialize", ["clientInfo": ["name": "cueglide", "title": "Cueglide", "version": "0.1.0"]])
-    guard try result(of: hello) != nil else {
-      throw TaskFailure("Codex didn’t start. Update the Codex CLI.")
+    let me = ["name": "cueglide", "title": "Cueglide", "version": "0.1.0"]
+    let hello: AgentJSON?
+    do { hello = try result(of: send("initialize", ["clientInfo": me])) } catch {
+      throw Outdated()
     }
+    guard hello != nil else { throw TaskFailure("Codex didn’t start. Update the Codex CLI.") }
     try pipe.send(["method": "initialized"])
     let account = try send("account/read", ["refreshToken": false])
     let models = try send("model/list", ["limit": 100])
+    let settings = try send("config/read", ["includeLayers": false])
     let user = try result(of: account)?["account"] as? AgentJSON
     guard user?["type"] as? String == "chatgpt" else {
       throw TaskFailure("Run codex login and sign in with ChatGPT. No screen image was sent.")
@@ -200,41 +216,52 @@ final class CodexClient {
       let isFast = speeds.contains("priority") && !ScreenOption.standardSpeed.isOn
       speed = isFast ? "priority" : "default"
     }
+    let config = try result(of: settings)?["config"] as? AgentJSON
+    servers = (config?["mcp_servers"] as? AgentJSON).map { Array($0.keys) } ?? []
     try open()
+  }
+
+  private func ask(for topic: Topic) throws -> Int {
+    let rules =
+      switch topic {
+      case .screen: SubscriptionModel.instructions
+      case .web: Lookup.instructions
+      case .drawing: BrowserDrawing.instructions
+      }
+    var params: AgentJSON = [
+      "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
+      "modelProvider": "openai", "cwd": process.currentDirectoryURL!.path,
+      "baseInstructions": rules,
+    ]
+    var config: AgentJSON = [:]
+    // Those could act on the Mac without any of the checks here.
+    if !servers.isEmpty {
+      config["mcp_servers"] = servers.reduce(into: AgentJSON()) { $0[$1] = ["enabled": false] }
+    }
+    if let speed {
+      params["model"] = Self.model
+      params["serviceTier"] = speed
+      // Text on the screen could try to steer a search, so that one only
+      // reaches pages that are in the search index.
+      let search: [Topic: String] = [.screen: "indexed", .web: "live"]
+      config["web_search"] = search[topic] ?? "disabled"
+    }
+    if !config.isEmpty { params["config"] = config }
+    return try send("thread/start", params)
+  }
+
+  private func thread(from id: Int) throws -> String? {
+    let reply = try result(of: id)
+    guard reply?["modelProvider"] as? String == "openai" else { return nil }
+    return (reply?["thread"] as? AgentJSON)?["id"] as? String
   }
 
   // Every conversation starts empty.
   private func open() throws {
-    threads = [:]
+    (threads, size, next) = ([:], 0, nil)
     let topics = speed == nil || main == .drawing ? [main] : [main, .web]
-    let started = try topics.map { topic in
-      let rules =
-        switch topic {
-        case .screen: SubscriptionModel.instructions
-        case .web: Lookup.instructions
-        case .drawing: BrowserDrawing.instructions
-        }
-      var params: AgentJSON = [
-        "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
-        "modelProvider": "openai", "cwd": process.currentDirectoryURL!.path,
-        "baseInstructions": rules,
-      ]
-      if let speed {
-        params["model"] = Self.model
-        params["serviceTier"] = speed
-        // Text on the screen could try to steer a search, so that one only
-        // reaches pages that are in the search index.
-        let search: [Topic: String] = [.screen: "indexed", .web: "live"]
-        params["config"] = ["web_search": search[topic] ?? "disabled"]
-      }
-      return (topic, try send("thread/start", params))
-    }
-    for (topic, id) in started {
-      guard let reply = try result(of: id), reply["modelProvider"] as? String == "openai" else {
-        continue
-      }
-      threads[topic] = (reply["thread"] as? AgentJSON)?["id"] as? String
-    }
+    let started = try topics.map { ($0, try ask(for: $0)) }
+    for (topic, id) in started { threads[topic] = try thread(from: id) }
     guard threads[main] == nil else { return }
     guard speed != nil else { throw TaskFailure("Couldn’t start an OpenAI thread in Codex.") }
     speed = nil
@@ -267,11 +294,22 @@ final class CodexClient {
     drafting: (String) -> Void = { _ in }
   ) throws -> Data {
     pipe.deadline = Date().addingTimeInterval(topic == .web ? 45 : 90)
+    if topic == .screen, let next {
+      self.next = nil
+      if let thread = try self.thread(from: next.id) {
+        (threads[topic], size) = (thread, 0)
+        throw ConversationLost(notes: next.notes)
+      }
+    }
     guard let thread = threads[topic] else { throw ConversationLost() }
-    var inputs: [AgentJSON] = [["type": "text", "text": text]]
+    let isLast = topic == .screen && size > Self.most
+    let words = isLast ? text + "\n" + SubscriptionModel.farewell : text
+    var inputs: [AgentJSON] = [["type": "text", "text": words]]
     if let image { inputs.append(["type": "image", "url": image, "detail": "original"]) }
     var params: AgentJSON = ["threadId": thread, "input": inputs, "effort": "low"]
-    if topic != .web { params["outputSchema"] = SubscriptionModel.schema(for: topic) }
+    if topic != .web {
+      params["outputSchema"] = SubscriptionModel.schema(for: topic, isLast: isLast)
+    }
     let started = try result(of: send("turn/start", params))?["turn"] as? AgentJSON
     guard let id = started?["id"] as? String else { throw try failure(started) }
     stopper.arm { [pipe] in
@@ -311,6 +349,9 @@ final class CodexClient {
           {
             answer = item["text"] as? String
           }
+        case "thread/tokenUsage/updated":
+          let last = (params["tokenUsage"] as? AgentJSON)?["last"] as? AgentJSON
+          if topic == .screen, let count = last?["totalTokens"] as? Int { size = count }
         case "turn/completed":
           guard let completed = params["turn"] as? AgentJSON, completed["id"] as? String == id
           else { continue }
@@ -320,7 +361,10 @@ final class CodexClient {
           guard completed["status"] as? String == "completed", let answer else {
             throw try failure(completed)
           }
-          return Data(answer.utf8)
+          let data = Data(answer.utf8)
+          // The new one is ready by the time this step is done.
+          if isLast { next = (try ask(for: topic), SubscriptionModel.notes(in: data)) }
+          return data
         default: continue
         }
       }

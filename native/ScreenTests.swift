@@ -300,6 +300,16 @@ enum ScreenTests {
     } else if !second.calls.isEmpty || second.text != "LIME 472" {
       throw TaskFailure("Unexpected follow-up.")
     }
+    if ProcessInfo.processInfo.environment["CUEGLIDE_TEST_CASE"] == "long" {
+      let more = [["role": "user", "content": "Simulation goes on."]]
+      do {
+        _ = try await model.respond(more)
+        throw TaskFailure("The conversation did not end.")
+      } catch let end as ConversationLost where end.notes == "Blue costs 4." {}
+      guard try await model.respond(more).text == "LIME 472" else {
+        throw TaskFailure("The new conversation did not go on.")
+      }
+    }
     print("Passed synthetic image, action and follow-up for " + provider.title)
   }
 
@@ -968,6 +978,22 @@ enum ScreenTests {
     expect(
       s.model.told(6).contains("user: and invite Ana")
         && s.model.told(6).hasSuffix("user: continue"))
+
+    // A long conversation ends on purpose. The next one gets its notes and hears
+    // what came of the last step.
+    let full = Stage()
+    full.plan(
+      { steps(button) }, { tool("controls", ["steps": "press 9"]) },
+      { throw ConversationLost(notes: "Blue costs 4.") }, { words("Blue.") }, { words("Red.") })
+    expect(try await full.run("which one is cheaper") == "Blue.")
+    let record = """
+      assistant: Steps so far: clicking “Options”.
+      What came of the last one: Stopped at line 1 of 1:
+      """
+    expect(full.model.told(3).contains(record), full.model.told(3))
+    expect(full.model.told(3).contains("\nMy notes: Blue costs 4.\nuser: which one is cheaper"))
+    expect(try await full.run("and the other") == "Red.")
+    expect(!full.model.told(4).contains("came of") && !full.model.told(4).contains("notes"))
 
     let long = Stage()
     long.model.turns = Array(repeating: { steps(.wait) }, count: 6)

@@ -38,7 +38,10 @@ extension ScreenModel {
 }
 
 // The service holds a conversation only for as long as its connection lives.
-struct ConversationLost: Error {}
+struct ConversationLost: Error {
+  // What the model wrote down for the next one, if it knew that this one ends.
+  var notes = ""
+}
 
 struct Interrupted: Error {
   // The conversation goes on, and it holds what the model was told last.

@@ -33,6 +33,10 @@ final class ScreenAgent {
   // The model is writing.
   private var isWaiting = false
   private var known = KnownText()
+  // What it was last told about its steps, and what it wrote down when a long
+  // conversation came to an end.
+  private var result = ""
+  private var notes = ""
   // The last request was a question about the world, so “and tomorrow?” is too.
   private var lookedUp = false
   // Results and words the model has not been given yet.
@@ -168,7 +172,7 @@ final class ScreenAgent {
     return text.isEmpty ? [] : known.news(in: text, isAll: isAll)
   }
 
-  // The service forgot the conversation. Tell it again, with a new picture.
+  // A new conversation goes on. Tell it what the last one knew, with a new picture.
   private func recap() async throws -> [[String: Any]] {
     var input: [[String: Any]] = past.suffix(6).flatMap {
       [Self.message("user", $0.asked), Self.message("assistant", $0.answer)]
@@ -176,11 +180,17 @@ final class ScreenAgent {
     var about = setting
     if !steps.isEmpty {
       about +=
-        " The connection dropped partway through the user’s next request. The steps already taken "
-        + "for it come first. Carry on from what the picture shows."
+        " You are partway through the user’s next request. The steps already taken for it come "
+        + "first. Carry on from what the picture shows."
     }
     input.append(Self.message("developer", about))
-    if !steps.isEmpty { input.append(Self.message("assistant", summary)) }
+    let record = [
+      steps.isEmpty ? "" : summary, result.isEmpty ? "" : "What came of the last one: " + result,
+      notes.isEmpty ? "" : "My notes: " + notes,
+    ].filter { !$0.isEmpty }
+    if !record.isEmpty {
+      input.append(Self.message("assistant", record.joined(separator: "\n")))
+    }
     known.forget()
     let request = said.joined(separator: "\n")
     input.append(Self.message("user", request, view(try await look(), for: request)))
@@ -198,12 +208,15 @@ final class ScreenAgent {
     let before = steps.count
     return try await waiting {
       do {
-        do { return try await reply(to: input) } catch is ConversationLost {}
+        do { return try await reply(to: input) } catch let end as ConversationLost {
+          if !end.notes.isEmpty { notes = end.notes }
+        }
         do { return try await reply(to: try await recap()) } catch is ConversationLost {
           throw Pause("I lost the connection to OpenAI. Say “continue” to try again.")
         }
       } catch let stop as Interrupted {
         forgotten = !stop.isRemembered
+        if forgotten, steps.count > before { result = "" }
         if !forgotten, steps.count > before {
           // It remembers the question, but not its own unfinished reply.
           let done = steps[before...].joined(separator: "; ")
@@ -304,6 +317,7 @@ final class ScreenAgent {
     self.note = note
     said = [request]
     steps = []
+    result = ""
     approval = nil
     typed = ""
     draft = ""
@@ -375,6 +389,7 @@ final class ScreenAgent {
     let end = ProcessInfo.processInfo.systemUptime + limits.seconds
     for _ in 0..<limits.turns where ProcessInfo.processInfo.systemUptime < end {
       let reply = try await respond()
+      if !forgotten { result = "" }
       // A plan that is under way stops by itself when the user speaks.
       var ran = try await outcome()
       // The plan is out of date if the user spoke while the model was thinking.
@@ -423,6 +438,7 @@ final class ScreenAgent {
           if let outcome = ran {
             ran = nil
             output = outcome.text
+            result = outcome.text
             answer = outcome.answer
             if answer == nil, let pace = outcome.pace {
               try await desktop.settle(pace)
@@ -439,7 +455,8 @@ final class ScreenAgent {
         return answer
       }
       if !remarks.isEmpty {
-        unsent.append(Self.message("developer", remarks.joined(separator: " ")))
+        result = remarks.joined(separator: " ")
+        unsent.append(Self.message("developer", result))
       }
       said += words
       if !words.isEmpty {

@@ -10,8 +10,13 @@ actor ProviderSession {
 
   func prepare() throws {
     guard codex == nil else { return }
-    let client = try CodexClient(topic)
-    try client.start()
+    var client = try CodexClient(topic)
+    do { try client.start() } catch is CodexClient.Outdated {
+      client = try CodexClient(topic, isOld: true)
+      do { try client.start() } catch is CodexClient.Outdated {
+        throw TaskFailure("Codex didn’t start. Update the Codex CLI.")
+      }
+    }
     codex = client
   }
 
@@ -140,8 +145,21 @@ final class SubscriptionModel: ScreenModel {
       go by them, and not by the rules above.
       """
 
+  // For the last reply of a conversation that has become too long.
+  nonisolated static let farewell = """
+    developer: This conversation has become long, so a new one takes over after this reply. It gets \
+    the user's words, a list of the steps so far and a new picture. Give your next step as usual. \
+    In summary, write down whatever else it needs for the request, in at most 200 words: names, \
+    numbers and addresses you found, what you decided and what is left to do. Leave it empty if \
+    there is nothing.
+    """
+  nonisolated static func notes(in reply: Data) -> String {
+    let reply = (try? JSONSerialization.jsonObject(with: reply)) as? AgentJSON
+    return String((reply?["summary"] as? String ?? "").prefix(4000))
+  }
+
   // Without a topic it has the steps of all of them.
-  nonisolated static func schema(for topic: CodexClient.Topic?) -> AgentJSON {
+  nonisolated static func schema(for topic: CodexClient.Topic?, isLast: Bool = false) -> AgentJSON {
     let drawing = ["subject", "photo", "skip"]
     let screen = [
       "controls", "open_url", "open_app", "read", "confirm", "click", "double_click", "drag",
@@ -157,10 +175,14 @@ final class SubscriptionModel: ScreenModel {
         "text": ["type": "string"], "x": integer, "y": integer, "dy": integer,
       ] as AgentJSON, "required": ["action", "text", "x", "y", "dy"],
     ]
-    let sequence: AgentJSON = ["type": "array", "items": step, "minItems": 1, "maxItems": 4]
+    var parts: AgentJSON = [
+      "steps": ["type": "array", "items": step, "minItems": 1, "maxItems": 4] as AgentJSON
+    ]
+    // The model writes this after the steps, so that a plan can start early.
+    if isLast { parts["summary"] = ["type": "string"] }
     return [
-      "type": "object", "additionalProperties": false, "properties": ["steps": sequence],
-      "required": ["steps"],
+      "type": "object", "additionalProperties": false, "properties": parts,
+      "required": parts.keys.sorted(),
     ]
   }
 
