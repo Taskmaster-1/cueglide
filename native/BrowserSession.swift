@@ -177,7 +177,15 @@ final class BrowserSession: DrawingPage {
   func navigate(_ url: URL) async throws {
     guard Self.allowed(url) else { throw TaskFailure("That site is outside the drawing task.") }
     expected = url
-    let isPrepared = next?.url == url
+    var isPrepared = next?.url == url
+    func load() async throws {
+      // A connection that breaks off often works the second time.
+      for wait in [0, 500] {
+        try await pause(wait)
+        if try call("Page.navigate", ["url": url.absoluteString])["errorText"] == nil { return }
+      }
+      throw TaskFailure("The browser couldn’t load the page.")
+    }
     if let next, isPrepared {
       let old = tab
       (tab, session) = (next.tab, next.session)
@@ -185,10 +193,7 @@ final class BrowserSession: DrawingPage {
       _ = try call("Page.bringToFront")
       _ = try? call("Target.closeTarget", ["targetId": old])
     } else {
-      let result = try call("Page.navigate", ["url": url.absoluteString])
-      guard result["errorText"] == nil else {
-        throw TaskFailure("The browser couldn’t load the page.")
-      }
+      try await load()
     }
     for attempt in 0..<60 {
       try await Task.sleep(for: .milliseconds(isPrepared && attempt == 0 ? 50 : 250))
@@ -199,6 +204,12 @@ final class BrowserSession: DrawingPage {
       if final.host == url.host && final.path == url.path {
         if !isPrepared || attempt > 0 { try await Task.sleep(for: .milliseconds(1400)) }
         return
+      }
+      // It didn’t get through in the background.
+      if isPrepared, final.scheme != "about" || attempt > 4 {
+        isPrepared = false
+        try await load()
+        continue
       }
       // Skip login walls and redirects. Never interact with them.
       if attempt > 6 { break }
@@ -244,6 +255,8 @@ final class BrowserSession: DrawingPage {
 
   func snapshot(_ area: CGRect, png: Bool, isPhoto: Bool) throws -> Data {
     try check()
+    // Over the paper, the page shows a pointer that would be in the picture.
+    if !isPhoto { try mouse("mouseMoved", CGPoint(x: 1, y: 1), down: false) }
     var params: AgentJSON = ["format": png ? "png" : "jpeg", "captureBeyondViewport": false]
     if !png { params["quality"] = 88 }
     let offset = try read("({x:scrollX,y:scrollY,density:devicePixelRatio})")
@@ -260,8 +273,8 @@ final class BrowserSession: DrawingPage {
     return data
   }
 
-  // The page answers a movement with its next frame. Waiting for that every time
-  // would halve the speed of a line.
+  // The page answers a movement with its next frame. It asks for all the points in
+  // between, so there is no need to wait for that every time.
   private func mouse(_ type: String, _ point: CGPoint, down: Bool, waits: Bool = true) throws {
     let event: AgentJSON = [
       "type": type, "x": point.x, "y": point.y,
@@ -284,13 +297,10 @@ final class BrowserSession: DrawingPage {
     guard let first = path.first, keepGoing() else { return false }
     try check()
     var here = first
-    try mouse("mouseMoved", first, down: false)
-    try mouse("mousePressed", first, down: true)
-    defer {
-      try? mouse("mouseReleased", here, down: false)
-      // Over the paper, the page shows a pointer that would be in the picture.
-      try? mouse("mouseMoved", CGPoint(x: 1, y: 1), down: false)
-    }
+    try mouse("mouseMoved", first, down: false, waits: false)
+    try mouse("mousePressed", first, down: true, waits: false)
+    // By then the page has taken in the whole line.
+    defer { try? mouse("mouseReleased", here, down: false) }
     let clock = ContinuousClock()
     var due = clock.now
     for point in path.dropFirst() {
@@ -302,7 +312,7 @@ final class BrowserSession: DrawingPage {
         here = CGPoint(
           x: origin.x + part * (point.x - origin.x), y: origin.y + part * (point.y - origin.y))
         try mouse("mouseMoved", here, down: true, waits: false)
-        due = max(due, clock.now - .milliseconds(8)) + .milliseconds(8)
+        due = max(due, clock.now - .milliseconds(4)) + .milliseconds(4)
         try await Task.sleep(until: due, tolerance: .zero, clock: clock)
       }
     }
