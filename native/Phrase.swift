@@ -159,9 +159,7 @@ final class SecondEar: Sendable {
   private static let format = AVAudioFormat(
     commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
   private let locale: Locale
-  // What the apps here are called. Looking that up takes a moment.
-  private let names = Task { @MainActor in Applications.names() }
-  var apps: Set<String> { get async { await names.value } }
+  let apps: Set<String>
 
   // Nil if macOS has no English model yet. Nothing is downloaded for this.
   init?() async {
@@ -169,6 +167,7 @@ final class SecondEar: Sendable {
     let installed = await SpeechTranscriber.installedLocales
     guard let locale = Self.choose(from: installed) else { return nil }
     self.locale = locale
+    apps = await Applications.names()
   }
 
   // The English that the user is most likely to speak.
