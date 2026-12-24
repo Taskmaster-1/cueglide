@@ -110,7 +110,8 @@ enum PageTests {
 
   private static func reading() {
     let app = page()
-    let reader = OutlineReader(access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let reader = OutlineReader(
+      access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600), budget: 9)
     let window = OutlineReader.front(app)!
     let (found, isComplete, _) = reader.read(window)
     let list = Outline(app: "Sample", window: window, found: found, complete: isComplete) { $0 }
@@ -126,7 +127,7 @@ enum PageTests {
     expect(lines[away + 2].hasSuffix("“Story 6”"), lines[away + 2])
     expect(!isComplete && lines.contains("There are more controls."))
     let short = page(stories: 3)
-    let all = OutlineReader(access: short, bounds: .infinite).read(short.window.element)
+    let all = OutlineReader(access: short, bounds: .infinite, budget: 9).read(short.window.element)
     expect(all.complete && all.found.count == 12 && all.found.filter(\.isVisible).count == 10)
     expect(all.found.allSatisfy(\.onWeb))
     expect(PageAccess.hasPage(app) && PageAccess.hasPage(short))

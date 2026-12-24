@@ -389,7 +389,8 @@ enum OutlineTests {
       Node(kAXRadioGroupRole, "Do you smoke?", [yes]), nameless, caption, labelled, long,
       Node(kAXScrollAreaRole, "", [page]),
     ])
-    let reader = OutlineReader(access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let reader = OutlineReader(
+      access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600), budget: 9)
     let window = OutlineReader.front(app)!
     let (found, complete, _) = reader.read(window)
     let list = Outline(app: "Sample", window: window, found: found) { $0 }
@@ -456,7 +457,7 @@ enum OutlineTests {
       let app = SampleForm([page])
       app.window.frame = CGRect(x: 0, y: 0, width: 900, height: 578)
       (app.page, app.isChromium) = (page, true)
-      let reader = OutlineReader(access: app, bounds: .infinite)
+      let reader = OutlineReader(access: app, bounds: .infinite, budget: 9)
       let text = reader.text(app.window.element)
       let table = "Taxi 12 34\nHotel Lux 210 95"
       expect(
@@ -527,7 +528,8 @@ enum OutlineTests {
     press: @escaping ([String]) -> Void = { _ in }
   ) async throws {
     let window = OutlineReader.front(app)!
-    let reader = OutlineReader(access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let reader = OutlineReader(
+      access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600), budget: 9)
     let list = Outline(app: "Sample", window: window, found: reader.read(window).found) { $0 }
     let hands = ControlHands(
       access: app, window: window, keepGoing: keepGoing,

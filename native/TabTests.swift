@@ -194,9 +194,12 @@ enum TabTests {
     var quiet = 60.0
     var stays: Set<String> = []
     var questions = 0
+    // What happens before the browsers are asked again.
+    var events: [Int: () -> Void] = [:]
     let tabs = OwnTabs(
       list: {
         questions += 1
+        events[questions]?()
         return open.reduce(into: [:]) { all, browser in
           all[browser.key] = OwnTabs.Browser(
             tabs: silent.contains(browser.key) ? nil : browser.value,
@@ -252,23 +255,19 @@ enum TabTests {
 
     // A page that was asked for takes a moment, and then it counts.
     questions = 0
+    events[3] = { open["one"]?.insert("6") }
     tabs.expect()
-    Task {
-      try? await Task.sleep(for: .milliseconds(100))
-      open["one"]?.insert("6")
-    }
     await tabs.settled()
-    expect(tabs.count == 2 && (3...5).contains(questions), "\(questions)")
+    expect(tabs.count == 2 && questions == 3, "\(questions)")
     // Meanwhile the user can open one as well.
-    tabs.expect()
-    Task {
-      try? await Task.sleep(for: .milliseconds(100))
+    events[5] = {
       quiet = 0
       open["one"]?.insert("11")
     }
+    tabs.expect()
     await tabs.settled()
-    expect(tabs.count == 2)
-    quiet = 60
+    expect(tabs.count == 2 && questions == 5, "\(questions)")
+    (events, quiet) = ([:], 60)
 
     // Only those are closed. One asks the user first.
     open["one"]?.insert("10")

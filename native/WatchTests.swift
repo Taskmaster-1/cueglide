@@ -239,7 +239,7 @@ enum WatchTests {
     let settings = page("chrome://settings/", [Node(kAXButtonRole, "Reset")])
     for (shown, wanted) in [([bar, tab], tab), ([bar, settings], settings), ([bar], bar)] {
       let browser = SampleForm(shown)
-      let reader = OutlineReader(access: browser, bounds: .infinite)
+      let reader = OutlineReader(access: browser, bounds: .infinite, budget: 9)
       let window = OutlineReader.front(browser)!
       expect(reader.page(in: window)?.element == wanted.element)
       expect(reader.read(window).page?.element == wanted.element)
