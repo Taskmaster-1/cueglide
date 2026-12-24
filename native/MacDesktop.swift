@@ -17,6 +17,9 @@ protocol ScreenDesktop: AnyObject {
   func look() async throws -> ScreenPicture
   // Changes count from the given moment, or from now.
   func settle(_ pace: ScreenPace, since: TimeInterval) async throws
+  // A good part of the screen looks different since the last picture, and has
+  // come to rest again.
+  var isOutdated: Bool { get }
   func shifted(_ pixel: CGPoint) -> Bool
   func covered(_ pixel: CGPoint, in picture: ScreenPicture) -> Bool
   func dragWindow(_ path: [CGPoint], in picture: ScreenPicture) -> DragWindow?
@@ -51,6 +54,8 @@ protocol ScreenDesktop: AnyObject {
 }
 
 extension ScreenDesktop {
+  var isOutdated: Bool { false }
+
   func settle(_ pace: ScreenPace) async throws {
     try await settle(pace, since: ProcessInfo.processInfo.systemUptime)
   }
@@ -191,13 +196,13 @@ final class MacDesktop: ScreenDesktop {
     try await PageAccess.shared.ready(front())
     try await follow()
     let deadline = ProcessInfo.processInfo.systemUptime + 3
-    var frame = try screen.latest()
+    var frame = try screen.take()
     while frame == nil {
       guard ProcessInfo.processInfo.systemUptime < deadline else {
         throw TaskFailure("Couldn’t see the screen. Try again.")
       }
       try await Task.sleep(for: .milliseconds(15))
-      frame = try screen.latest()
+      frame = try screen.take()
     }
     guard let frame, let watched else { throw TaskFailure("Couldn’t see the screen. Try again.") }
     user.reset()
@@ -258,6 +263,8 @@ final class MacDesktop: ScreenDesktop {
       try await screen.settle(pace, since: since)
     }
   }
+
+  var isOutdated: Bool { screen.drift > 0.1 }
 
   private var latest: CGImage? { (try? screen.latest()).flatMap { try? Pixels.image($0) } }
 

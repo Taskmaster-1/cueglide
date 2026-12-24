@@ -24,12 +24,15 @@ protocol ScreenModel: AnyObject {
   // The user said something new. If the model can stop the reply it is writing,
   // `respond` and `answer` then throw `Interrupted`.
   func interrupt()
+  // The conversation goes on after that, so it costs next to nothing.
+  var survivesInterrupts: Bool { get }
   // The request is done and needs no further reply.
   func finish()
   func close()
 }
 
 extension ScreenModel {
+  var survivesInterrupts: Bool { false }
   func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
     try await respond(input) { _ in }
   }

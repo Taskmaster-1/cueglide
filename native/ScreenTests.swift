@@ -46,6 +46,8 @@ private final class PretendDesktop: ScreenDesktop {
       display: CGRect(x: 0, y: 0, width: 2000, height: 1200), outline: outline)
   }
   func settle(_ pace: ScreenPace, since: TimeInterval) async throws {}
+  var hasChanged: () -> Bool = { false }
+  var isOutdated: Bool { hasChanged() }
   func shifted(_ pixel: CGPoint) -> Bool {
     shifts -= 1
     return shifts >= 0
@@ -148,7 +150,12 @@ private final class PretendModel: ScreenModel {
   // conversation survives that.
   var endless: [Int: Bool] = [:]
   private var stopped = false
-  func interrupt() { stopped = true }
+  var interrupts = 0
+  func interrupt() {
+    stopped = true
+    interrupts += 1
+  }
+  var survivesInterrupts = false
   // What it has written so far, a moment apart, before a turn is complete.
   var drafts: [Int: [() -> String?]] = [:]
   func respond(_ input: [[String: Any]], drafting: @escaping @MainActor (String) -> Void)
@@ -344,6 +351,7 @@ enum ScreenTests {
     try await recovery()
     try await listening()
     try await interruptions()
+    try await secondLooks()
     try await readings()
     try await controls()
     questions()
@@ -510,6 +518,7 @@ enum ScreenTests {
     expect(!LiveScreen.matters([CGRect(x: 5, y: 5, width: 2, height: 20)], in: screen))
     expect(LiveScreen.matters([CGRect(x: 0, y: 0, width: 300, height: 200)], in: screen))
     motion(in: screen)
+    samples()
 
     func drawn(_ text: String) -> CGImage {
       let context = CGContext(
@@ -994,6 +1003,15 @@ enum ScreenTests {
     expect(full.model.told(3).contains("\nMy notes: Blue costs 4.\nuser: which one is cheaper"))
     expect(try await full.run("and the other") == "Red.")
     expect(!full.model.told(4).contains("came of") && !full.model.told(4).contains("notes"))
+    // Only the newest result counts, and none from the request before.
+    full.plan(
+      { tool("controls", ["steps": "press 9"]) }, { steps(button) }, { throw ConversationLost() },
+      { tool("controls", ["steps": "say Green."]) })
+    expect(try await full.run("open the green one") == "Green.")
+    expect(!full.model.told(8).contains("came of"), full.model.told(8))
+    full.plan({ throw ConversationLost() }, { words("Closed.") })
+    expect(try await full.run("close it") == "Closed.")
+    expect(!full.model.told(10).contains("came of"), full.model.told(10))
 
     let long = Stage()
     long.model.turns = Array(repeating: { steps(.wait) }, count: 6)
@@ -1990,6 +2008,98 @@ enum ScreenTests {
     }
   }
 
+  // A page that fills in while the model has only just started.
+  private static func secondLooks() async throws {
+    let stage = Stage()
+    stage.model.survivesInterrupts = true
+    stage.desktop.hasChanged = { true }
+    stage.desktop.outline = nil
+    stage.desktop.words = "Two radios."
+    (stage.model.endless[0], stage.model.endless[1]) = (true, true)
+    stage.plan({ words("The blue one.") })
+    expect(try await stage.run("summarize this page") == "The blue one.")
+    // Twice at most. The words of the request go only once.
+    expect(stage.model.inputs.count == 3 && stage.desktop.pictures == 3)
+    expect(stage.model.told(0).contains("Two radios."), stage.model.told(0))
+    for turn in 1...2 {
+      let told = stage.model.told(turn)
+      expect(told.hasPrefix("developer: The screen has changed since that picture."), told)
+      expect(told.contains("(The same as before.)") && !told.contains("summarize"), told)
+    }
+    // What the user says comes first, and brings a new picture anyway.
+    let spoken = Stage()
+    spoken.model.survivesInterrupts = true
+    spoken.model.endless[0] = true
+    spoken.desktop.hasChanged = { [spoken] in
+      if spoken.model.inputs.count == 1 { spoken.inbox.push("say\tno, the red one") }
+      return true
+    }
+    spoken.plan({ words("The red one.") })
+    expect(try await spoken.run("open it") == "The red one.")
+    expect(spoken.model.inputs.count == 2 && !spoken.model.told(1).contains("has changed"))
+    // It would cost this model its conversation.
+    let other = Stage()
+    other.desktop.hasChanged = { true }
+    other.model.drafts[0] = [{ nil }, { nil }]
+    other.plan({ words("Ok.") })
+    expect(try await other.run() == "Ok." && other.model.interrupts == 0)
+    // A plan that is under way changes the screen itself.
+    let moving = Stage()
+    moving.model.survivesInterrupts = true
+    moving.desktop.hasChanged = { !moving.desktop.log.isEmpty }
+    moving.model.drafts[0] = [{ "key A\nkey L" }, { nil }, { nil }]
+    moving.plan({ tool("controls", ["steps": "key A\nkey L\nsay Ok."]) }, { words("Ok.") })
+    expect(try await moving.run() == "Ok.")
+    expect(moving.desktop.log == ["press A", "press L"] && moving.model.interrupts == 0)
+  }
+
+  // What looks different in a frame, whatever macOS drew again.
+  private static func samples() {
+    func sample(_ dark: [CGRect]) -> ScreenSample {
+      var new: CVPixelBuffer?
+      CVPixelBufferCreate(nil, 1478, 956, kCVPixelFormatType_32BGRA, nil, &new)
+      let buffer = new!
+      CVPixelBufferLockBaseAddress(buffer, [])
+      let context = CGContext(
+        data: CVPixelBufferGetBaseAddress(buffer), width: 1478, height: 956, bitsPerComponent: 8,
+        bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+          | CGBitmapInfo.byteOrder32Little.rawValue)!
+      context.setFillColor(.white)
+      context.fill(CGRect(x: 0, y: 0, width: 1478, height: 956))
+      context.setFillColor(.black)
+      for rect in dark {
+        // Pictures count from the top.
+        context.fill(
+          CGRect(x: rect.minX, y: 956 - rect.maxY, width: rect.width, height: rect.height))
+      }
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+      return ScreenSample(buffer)!
+    }
+    let blank = sample([])
+    let size = CGSize(width: 1478, height: 956)
+    expect(blank.changes(since: sample([])).isEmpty)
+    let spinner = sample([CGRect(x: 660, y: 340, width: 18, height: 18)]).changes(since: blank)
+    expect(!spinner.isEmpty && !LiveScreen.matters(spinner, in: size), "\(spinner)")
+    expect(spinner.reduce(.null) { $0.union($1) } == CGRect(x: 656, y: 336, width: 32, height: 32))
+    let list = sample([CGRect(x: 0, y: 0, width: 160, height: 80)]).changes(since: blank)
+    expect(list.count == 5 && list[0] == CGRect(x: 0, y: 0, width: 160, height: 16), "\(list)")
+    expect(
+      LiveScreen.matters(list, in: size)
+        && LiveScreen.matters(
+          blank.changes(since: sample([CGRect(x: 0, y: 0, width: 160, height: 80)])), in: size)
+    )
+    // The last row and column are no exception.
+    expect(!sample([CGRect(x: 1472, y: 950, width: 6, height: 6)]).changes(since: blank).isEmpty)
+    // What keeps moving, like a video, doesn’t make a picture out of date.
+    var motion = ScreenMotion()
+    let video = CGRect(x: 100, y: 100, width: 700, height: 400)
+    for time in stride(from: 9.0, to: 10, by: 0.04) { motion.add([video], in: size, at: time) }
+    expect(motion.area(of: [video], in: size, at: 10) == 0)
+    expect(motion.area(of: [video], in: size, at: 12) > 0.19)
+    expect(motion.area(of: list, in: size, at: 10) > 0.008)
+  }
+
   // A video that was playing before a step doesn’t hold it up.
   private static func motion(in screen: CGSize) {
     let video = CGRect(x: 100, y: 100, width: 700, height: 400)
@@ -2013,10 +2123,12 @@ enum ScreenTests {
     expect(stopped.lastChange(since: 10) == 0)
     play(10.2, 10.5, in: &stopped)
     expect(stopped.lastChange(since: 10) > 10.4)
-    // Without details, the whole display counts.
+    // The first frame is all new. One that looks the same is not.
     var whole = ScreenMotion()
     play(5, 10, in: &whole)
-    whole.add([], in: screen, at: 10.1)
+    whole.add([], in: screen, at: 10.05)
+    expect(whole.lastChange(since: 10) == 0)
+    whole.add(nil, in: screen, at: 10.1)
     expect(whole.lastChange(since: 10) == 10.1)
     // Areas outside or at the edge of the display are harmless.
     whole.add(

@@ -106,6 +106,7 @@ final class SubscriptionModel: ScreenModel {
   }
   // Claude Code can't be stopped halfway. Its reply is dropped when it comes.
   func interrupt() { stopper.stop() }
+  var survivesInterrupts: Bool { provider == .chatgpt }
   func answer(_ question: String, about: String) async throws -> String? {
     stopper = Stopper()
     return try await session.answer(

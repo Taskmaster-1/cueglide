@@ -202,16 +202,40 @@ final class ScreenAgent {
 
   // Empty if the user said something new before the reply was ready.
   private func respond() async throws -> ScreenReply {
+    // A page can fill in after its picture was taken. While the model has only
+    // just started, a new picture costs less than a reply about the old one.
+    for _ in 0..<2 where model.survivesInterrupts {
+      if let reply = try await respond(until: { [desktop] in desktop.isOutdated }) { return reply }
+      let request = steps.isEmpty ? said.joined(separator: "\n") : nil
+      unsent.append(
+        Self.message(
+          "developer", "The screen has changed since that picture. This is how it looks now.",
+          view(try await look(), for: request)))
+    }
+    return try await respond(until: { false }) ?? ScreenReply()
+  }
+
+  // Nil if the picture was out of date before the model had written anything.
+  private func respond(until isOutdated: @escaping () -> Bool) async throws -> ScreenReply? {
+    let start = ProcessInfo.processInfo.systemUptime
+    var isOld = false
+    let check = { [self] in
+      if early == nil, ProcessInfo.processInfo.systemUptime - start < 1.2, isOutdated() {
+        isOld = true
+      }
+      return isOld
+    }
     let input = forgotten ? try await recap() : unsent
     unsent = []
     forgotten = false
     let before = steps.count
     return try await waiting {
       do {
-        do { return try await reply(to: input) } catch let end as ConversationLost {
+        do { return try await reply(to: input, until: check) } catch let end as ConversationLost {
           if !end.notes.isEmpty { notes = end.notes }
         }
-        do { return try await reply(to: try await recap()) } catch is ConversationLost {
+        do { return try await reply(to: try await recap(), until: check) } catch is ConversationLost
+        {
           throw Pause("I lost the connection to OpenAI. Say “continue” to try again.")
         }
       } catch let stop as Interrupted {
@@ -223,20 +247,21 @@ final class ScreenAgent {
           unsent.append(
             Self.message(
               "developer",
-              "The user spoke before your last reply was complete. From its plan, this was done: "
-                + done + "."))
+              "Your last reply was cut short. From its plan, this was done: " + done + "."))
         }
-        return ScreenReply()
+        return isOld && !ears.hasWords ? nil : ScreenReply()
       }
     }
   }
 
   // A plan starts to run while the model is still writing the rest of it.
-  private func reply(to input: [[String: Any]]) async throws -> ScreenReply {
+  private func reply(to input: [[String: Any]], until isOver: @escaping () -> Bool) async throws
+    -> ScreenReply
+  {
     let plan = PlanFeed()
     let reply: ScreenReply
     do {
-      reply = try await listening {
+      reply = try await listening(until: isOver) {
         try await model.respond(input) { [self] lines in
           plan.add(lines)
           guard early == nil, !plan.isOver, !plan.steps.isEmpty else { return }
@@ -269,11 +294,13 @@ final class ScreenAgent {
 
   // Ends the reply when the user says something, because a reply to the old
   // words is no use then.
-  private func listening<T>(_ work: () async throws -> T) async throws -> T {
+  private func listening<T>(
+    until isOver: @escaping () -> Bool = { false }, _ work: () async throws -> T
+  ) async throws -> T {
     let watch = Task { [ears, model] in
       // It must not run once more after this, and take the answer to a question.
       while !Task.isCancelled {
-        if ears.hasWords { model.interrupt() }
+        if ears.hasWords || isOver() { model.interrupt() }
         try? await Task.sleep(for: .milliseconds(20))
       }
     }

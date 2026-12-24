@@ -43,7 +43,7 @@ struct ScreenPicture {
 // How long to give the screen: to react at all, to stop moving, and in total.
 struct ScreenPace {
   var react: TimeInterval
-  let quiet: TimeInterval
+  var quiet: TimeInterval
   let limit: TimeInterval
   // Then also wait while the window's page is loading.
   var loads = false
@@ -56,10 +56,11 @@ struct ScreenPace {
   // The app has already confirmed the change. Only the picture has to catch up.
   static let known = ScreenPace(react: 0.06, quiet: 0.05, limit: 0.3)
 
-  // A page often has to ask its server first. Looking too soon costs a whole turn.
+  // A page often has to ask its server first, and comes in several parts. Looking
+  // too soon costs a whole turn.
   var onPage: ScreenPace {
     var pace = self
-    if loads { pace.react = max(react, 0.8) }
+    if loads { (pace.react, pace.quiet) = (max(react, 0.8), max(quiet, 0.2)) }
     return pace
   }
 
@@ -94,6 +95,76 @@ struct ScreenPace {
   }
 }
 
+// Every fourth pixel of a frame, each way, to find out what looks different.
+// macOS only tells which parts were drawn again, and with a small spinner that
+// can be a whole window.
+struct ScreenSample {
+  private static let step = 4
+  // Blocks of 16 by 16 pixels.
+  private static let side = 4
+  let columns: Int
+  let rows: Int
+  private let values: [UInt8]
+
+  init?(_ frame: CVPixelBuffer) {
+    CVPixelBufferLockBaseAddress(frame, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddress(frame) else { return nil }
+    let columns = CVPixelBufferGetWidth(frame) / Self.step
+    let rows = CVPixelBufferGetHeight(frame) / Self.step
+    let length = CVPixelBufferGetBytesPerRow(frame)
+    values = [UInt8](unsafeUninitializedCapacity: columns * rows) { values, count in
+      for row in 0..<rows {
+        let line = base.advanced(by: row * Self.step * length)
+        // Green says the most about how bright a pixel is.
+        for column in 0..<columns {
+          values[row * columns + column] = line.load(
+            fromByteOffset: column * Self.step * 4 + 1, as: UInt8.self)
+        }
+      }
+      count = columns * rows
+    }
+    (self.columns, self.rows) = (columns, rows)
+  }
+
+  // The blocks that look different, joined along each row, in pixels.
+  func changes(since old: ScreenSample) -> [CGRect] {
+    let size = CGFloat(Self.side * Self.step)
+    guard columns == old.columns, rows == old.rows else {
+      return [CGRect(x: 0, y: 0, width: columns * Self.step, height: rows * Self.step)]
+    }
+    var changes: [CGRect] = []
+    values.withUnsafeBufferPointer { new in
+      old.values.withUnsafeBufferPointer { old in
+        for top in stride(from: 0, to: rows, by: Self.side) {
+          var differs = [Bool](repeating: false, count: (columns + Self.side - 1) / Self.side)
+          for row in top..<min(top + Self.side, rows) {
+            let start = row * columns
+            guard memcmp(new.baseAddress! + start, old.baseAddress! + start, columns) != 0 else {
+              continue
+            }
+            for column in 0..<columns
+            where abs(Int(new[start + column]) - Int(old[start + column])) > 6 {
+              differs[column / Self.side] = true
+            }
+          }
+          var first: Int?
+          for (block, isDifferent) in (differs + [false]).enumerated() {
+            if isDifferent { first = first ?? block }
+            guard !isDifferent, let start = first else { continue }
+            first = nil
+            changes.append(
+              CGRect(
+                x: CGFloat(start) * size, y: CGFloat(top / Self.side) * size,
+                width: CGFloat(block - start) * size, height: size))
+          }
+        }
+      }
+    }
+    return changes
+  }
+}
+
 // Where on the display something changed lately, on a coarse grid.
 struct ScreenMotion {
   private static let columns = 16, rows = 10
@@ -106,9 +177,23 @@ struct ScreenMotion {
   }
   private var frames: [Frame] = []
 
-  mutating func add(_ dirty: [CGRect], in size: CGSize, at time: TimeInterval) {
+  // Nil if all of it is new.
+  mutating func add(_ dirty: [CGRect]?, in size: CGSize, at time: TimeInterval) {
     frames.removeAll { time - $0.time > 4 }
-    guard size.width > 0, size.height > 0 else { return }
+    frames.append(
+      Frame(time: time, cells: Self.cells(of: dirty ?? [], in: size), isWhole: dirty == nil))
+  }
+
+  // How much of the display these are, without the parts that keep moving.
+  func area(of dirty: [CGRect], in size: CGSize, at time: TimeInterval) -> CGFloat {
+    let moving = moving(before: time)
+    return Self.cells(of: dirty, in: size).reduce(0) {
+      $0 + (moving.contains($1.key) ? 0 : $1.value)
+    }
+  }
+
+  private static func cells(of dirty: [CGRect], in size: CGSize) -> [Int: CGFloat] {
+    guard size.width > 0, size.height > 0 else { return [:] }
     let cell = CGSize(
       width: size.width / CGFloat(Self.columns), height: size.height / CGFloat(Self.rows))
     var cells: [Int: CGFloat] = [:]
@@ -127,7 +212,7 @@ struct ScreenMotion {
         }
       }
     }
-    frames.append(Frame(time: time, cells: cells, isWhole: dirty.isEmpty))
+    return cells
   }
 
   // Cells that changed in most of the moments right before, the last one included.
@@ -161,6 +246,9 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   private let queue = DispatchQueue(label: "cueglide.screen", qos: .userInteractive)
   private var stream: SCStream?
   private var frame: CVPixelBuffer?
+  private var sample: ScreenSample?
+  // What the last picture showed.
+  private var taken: (sample: ScreenSample, time: TimeInterval)?
   private var changed: TimeInterval = 0
   private var motion = ScreenMotion()
   private var failure: TaskFailure?
@@ -193,6 +281,8 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       defer {
         stream = nil
         frame = nil
+        sample = nil
+        taken = nil
         changed = 0
         motion = ScreenMotion()
       }
@@ -203,8 +293,7 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
   // A blinking cursor or a small spinner is not the screen reacting.
   static func matters(_ dirty: [CGRect], in size: CGSize) -> Bool {
-    let area = dirty.reduce(0) { $0 + $1.width * $1.height }
-    return dirty.isEmpty || area > size.width * size.height * 0.004
+    dirty.reduce(0) { $0 + $1.width * $1.height } > size.width * size.height * 0.004
   }
 
   func stream(
@@ -216,17 +305,18 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         as? [[SCStreamFrameInfo: Any]])?.first,
       let status = info[.status] as? Int, status == SCFrameStatus.complete.rawValue
     else { return }
-    let dirty = (info[.dirtyRects] as? [CFDictionary] ?? []).compactMap {
-      CGRect(dictionaryRepresentation: $0)
-    }
+    let next = ScreenSample(pixels)
+    // Only this queue adds one.
+    let last = lock.withLock { self.sample }
+    let dirty = last.flatMap { last in next?.changes(since: last) }
     let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
-    let matters = Self.matters(dirty, in: size)
+    let matters = dirty.map { Self.matters($0, in: size) } ?? true
     lock.withLock {
       guard stream === self.stream else { return }
       let now = ProcessInfo.processInfo.systemUptime
-      if frame == nil || matters { changed = now }
-      motion.add(frame == nil ? [] : dirty, in: size, at: now)
-      frame = pixels
+      if matters { changed = now }
+      motion.add(dirty, in: size, at: now)
+      (frame, self.sample) = (pixels, next)
     }
   }
 
@@ -248,6 +338,31 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       if let failure { throw failure }
       return frame
     }
+  }
+
+  // The same, for a picture. `drift` counts from here.
+  func take() throws -> CVPixelBuffer? {
+    try lock.withLock {
+      if let failure { throw failure }
+      taken = sample.map { ($0, ProcessInfo.processInfo.systemUptime) }
+      return frame
+    }
+  }
+
+  // How much of the display looks different since the last picture was taken.
+  // Nothing as long as it goes on changing.
+  var drift: CGFloat {
+    let (sample, taken, motion, size) = lock.withLock {
+      let size = frame.map {
+        CGSize(width: CVPixelBufferGetWidth($0), height: CVPixelBufferGetHeight($0))
+      }
+      return (self.sample, self.taken, self.motion, size ?? .zero)
+    }
+    guard let sample, let taken else { return 0 }
+    let now = ProcessInfo.processInfo.systemUptime
+    let last = motion.lastChange(since: taken.time)
+    guard last > 0, now - last > 0.2 else { return 0 }
+    return motion.area(of: sample.changes(since: taken.sample), in: size, at: now)
   }
 
   func settle(_ pace: ScreenPace, since start: TimeInterval) async throws {
