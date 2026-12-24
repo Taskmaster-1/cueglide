@@ -216,8 +216,12 @@ final class CodexClient {
       let isFast = speeds.contains("priority") && !ScreenOption.standardSpeed.isOn
       speed = isFast ? "priority" : "default"
     }
-    let config = try result(of: settings)?["config"] as? AgentJSON
-    servers = (config?["mcp_servers"] as? AgentJSON).map { Array($0.keys) } ?? []
+    // Those servers can only be left out by name.
+    guard let config = try result(of: settings)?["config"] as? AgentJSON else {
+      throw TaskFailure(
+        "Codex didn’t say which tools of yours it would start here. Update the Codex CLI.")
+    }
+    servers = (config["mcp_servers"] as? AgentJSON).map { Array($0.keys) } ?? []
     try open()
   }
 

@@ -49,14 +49,18 @@ struct SpeechFilter {
   }
 }
 
+// Whether a task is running. The panel says so while Cueglide listens.
+final class Activity: Sendable {
+  let isBusy = Atomic(false)
+}
+
 // Use one instance per listening session. Only the consumer of the audio queue
 // touches the stream. The microphone tap never runs the recognizer.
 final class EnglishStream {
   let model: Int32
   private var stream: Int32
   static let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
-  // A task is running. The panel says so while it listens.
-  let isBusy = Atomic(false)
+  let activity = Activity()
   private var meter: Meter?
   private var filter: SpeechFilter?
   private var commandFrame: AVAudioPCMBuffer?
@@ -135,8 +139,8 @@ final class EnglishStream {
     let wasOpen = phrase.start != nil
     if phrase.isPausing {
       let draft = phrase.draft
-      let words = draft.isEmpty ? "" : await second?.words(in: sound) ?? draft
-      tell(phrase.understand(words, at: now, isBusy: isBusy.load(ordering: .relaxed)))
+      let words = draft.isEmpty ? "" : Phrase.choose(draft, await second?.words(in: sound))
+      tell(phrase.understand(words, at: now, isBusy: activity.isBusy.load(ordering: .relaxed)))
     }
     tell(phrase.wait(until: now))
     let rate = Int(Self.format.sampleRate)

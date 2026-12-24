@@ -38,9 +38,8 @@ def pretend_codex():
             put(id=i, result=dict(data=[] if case == "unlisted" else [terra]))
         elif method == "config/read" and case != "old client":
             put(id=i, result=dict(config=dict(mcp_servers=dict(extra=dict(command="extra")))))
-        elif method in ("config/read", "thread/start") and case == "old client" and (
-                method == "config/read" or "config" in params):
-            put(id=i, error=dict(code=-32600, message="unknown field"))
+        elif method == "config/read":
+            put(id=i, error=dict(code=-32600, message="unknown method"))
         elif method == "thread/start":
             name = "web" if (params.get("config") or {}).get("web_search") == "live" else "screen"
             put(id=i, result=dict(modelProvider="openai", thread=dict(id=f"{name} {i}")))
@@ -151,12 +150,14 @@ def test_codex(tmp):
     assert code == 0 and out.strip() == "Lima." and "outputSchema" not in turns[0], out
     assert question in turns[0]["input"][0]["text"] and len(turns[0]["input"]) == 1
     # Without it, Codex goes by the user's own settings.
-    for code, out, threads, _ in [unlisted, old, refused]:
+    for code, out, threads, _ in [unlisted, refused]:
         assert code == 0 and "Passed" in out, out
         assert not {"model", "serviceTier"} & set(threads[-1]), threads[-1]
         assert "web_search" not in threads[-1].get("config", {}), threads[-1]
-    assert "config" not in old[2][-1], old[2][-1]
-    assert [len(r[2]) for r in (unlisted, old, refused)] == [1, 3, 3]
+    assert [len(r[2]) for r in (unlisted, refused)] == [1, 3]
+    # One that can't say which tools the user added could start any of them.
+    code, out, threads, turns = old
+    assert code == 1 and "Update the Codex CLI." in out and not threads + turns, out
     assert limit[0] == 1 and "reached its limit" in limit[1], limit[1]
     assert blind[1].strip() == "Needs the screen.", blind[1]
     # New words end a reply, and the conversation goes on.

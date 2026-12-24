@@ -105,6 +105,7 @@ func listen(_ recognizer: EnglishStream, dictation: Bool) async throws {
   // Nil stands for a new start. What came before it was said before it.
   let (audio, queue) = AsyncThrowingStream<AVAudioPCMBuffer?, Error>.makeStream(
     bufferingPolicy: .bufferingOldest(96))
+  let activity = recognizer.activity
   DispatchQueue.global().async {
     // EOF means the owner quit. Finish drains already captured speech only
     // when the panel asked for it explicitly.
@@ -112,8 +113,8 @@ func listen(_ recognizer: EnglishStream, dictation: Bool) async throws {
       switch line {
       case "finish" where dictation: queue.finish()
       case "again": queue.yield(nil)
-      case "busy": recognizer.isBusy.store(true, ordering: .relaxed)
-      case "free": recognizer.isBusy.store(false, ordering: .relaxed)
+      case "busy": activity.isBusy.store(true, ordering: .relaxed)
+      case "free": activity.isBusy.store(false, ordering: .relaxed)
       default: break
       }
     }
@@ -298,7 +299,7 @@ struct Voice {
           paths = paths.dropFirst(2)
         }
         if mode == "--command-file" && paths.first == "--busy" {
-          recognizer.isBusy.store(true, ordering: .relaxed)
+          recognizer.activity.isBusy.store(true, ordering: .relaxed)
           paths = paths.dropFirst()
         }
         emit("ready")

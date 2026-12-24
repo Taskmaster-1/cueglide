@@ -313,7 +313,9 @@ impl Panel {
     fn deadline(&self) -> Option<Instant> {
         // Never cut off a reply to something the helper said.
         let replying = match self.agent.state {
-            State::Listening | State::Done => self.caption.is_some(),
+            State::Listening => self.caption.is_some(),
+            // The helper has to take in the words, too.
+            State::Done => self.caption.is_some() || self.agent.unheard > 0,
             State::Answer(_) | State::Review(_) => {
                 self.agent.screen && (self.caption.is_some() || self.agent.unheard > 0)
             }
@@ -880,7 +882,7 @@ mod tests {
         // The check mark stays until the helper has taken in the words.
         s.control_event(Event::Done);
         s.agent.until = Some(Instant::now() - Duration::from_secs(1));
-        assert!(!s.expired() || s.agent.unheard > 0);
+        assert!(s.agent.unheard > 0 && !s.expired());
         s.control_event(Event::Heard);
         s.control_event(Event::Step("Opening YouTube".into()));
         assert!(matches!(s.agent.state, State::Screen(_)));

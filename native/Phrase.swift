@@ -87,6 +87,14 @@ struct Phrase {
     return isUnfinished(text) ? 1.2 : isBusy ? 0.9 : 0
   }
 
+  // The second recognizer is better, but it can miss a word that stands alone. If
+  // it hears nothing, that was a noise, unless it may have been a “stop”.
+  static func choose(_ first: String, _ second: String?) -> String {
+    guard let second, second.isEmpty else { return second ?? first }
+    let text = Risk.words(first).joined(separator: " ")
+    return stops.contains(text) || ["no", "wait", "pause"].contains(text) ? first : ""
+  }
+
   static func isUnfinished(_ text: String) -> Bool {
     let words = Risk.words(text)
     guard let last = words.last else { return false }
@@ -204,11 +212,8 @@ final class SecondEar: Sendable {
       if $1.isFinal { $0 += String($1.text.characters) }
     }
     do {
-      if let end = try await analyzer.analyzeSequence(input) {
-        try await analyzer.finalizeAndFinish(through: end)
-      } else {
-        await analyzer.cancelAndFinishNow()
-      }
+      guard let end = try await analyzer.analyzeSequence(input) else { throw StreamError.input }
+      try await analyzer.finalizeAndFinish(through: end)
     } catch {
       await analyzer.cancelAndFinishNow()
       throw error

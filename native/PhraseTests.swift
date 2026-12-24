@@ -81,6 +81,14 @@ enum PhraseTests {
     precondition(phrase.wait(until: 99) == [])
     precondition(phrase.finish() == [.final("Find me a cat")] && phrase.finish() == [])
 
+    // The second recognizer has the last word, but “stop” counts in any case.
+    for (first, second, words) in [
+      ("Open brief", "Open Brave", "Open Brave"), ("Stop", nil, "Stop"), ("Stop.", "", "Stop."),
+      ("No", "", "No"), ("Yes", "", ""), ("Thank you.", "", ""), ("Stop", "Shop", "Shop"),
+    ] as [(String, String?, String)] {
+      precondition(Phrase.choose(first, second) == words, first)
+    }
+
     for text in [
       "Open", "Find me", "Search for", "Inference",
       "Take a screenshot of this image and just click on",
