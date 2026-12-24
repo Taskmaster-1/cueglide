@@ -169,6 +169,8 @@ private struct Ink {
   let tone: Field
   // The picture itself, from the darkest to the brightest part of the subject.
   let light: Field
+  // Lines follow the light, and the edge of the subject where both sides are as light.
+  let guide: Field
 
   init(_ gray: Field, _ subject: Subject) {
     let (w, h, skin, detail) = (gray.w, gray.h, subject.skin, subject.detail)
@@ -201,6 +203,7 @@ private struct Ink {
       return max(fine[i] * (0.4 + detail[i] + hair), strong[i]) / (contrast[i] + least)
         * ramp(edge[i], 0.2, 0.45)
     }
+    guide = Field(w, h) { light[$0] - 0.1 * edge[$0] }
     // The edge of the subject, where the picture itself has no line.
     let nearby = line.blurred(4)
     sheet = Field(w, h) { i in
@@ -309,7 +312,7 @@ private func trace(_ ink: Ink, _ subject: Subject, slack: Float) -> [Stroke] {
     ink.solid.blurred(1.1), Flow(ink.solid.blurred(1.5), over: 4), over: 0.65,
     room: sheet.map { _ in 1.7 }, least: 3, &clear)
   let lines = cover(
-    sheet.blurred(1), Flow(ink.light, over: 2.2), over: 0.4, room: room, least: 3, isLine: true,
+    sheet.blurred(1), Flow(ink.guide, over: 2.2), over: 0.4, room: room, least: 3, isLine: true,
     &clear)
   // Where light meets dark, like at the hair, a line says more.
   let change = ink.light.surroundings(4).spread

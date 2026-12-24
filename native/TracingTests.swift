@@ -12,15 +12,15 @@ private let box = CGRect(x: 14, y: 200, width: 92, height: 300)
 
 // Black on white, counted from the top like the strokes. It is narrow, because a build
 // without optimization takes its time for every pixel.
-private func picture(_ width: Int, _ draw: (CGContext) -> Void) -> CGImage {
+private func picture(_ width: Int, _ height: Int = 600, _ draw: (CGContext) -> Void) -> CGImage {
   let context = CGContext(
-    data: nil, width: width, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
     space: CGColorSpace(name: CGColorSpace.sRGB)!,
     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-  context.translateBy(x: 0, y: 600)
+  context.translateBy(x: 0, y: CGFloat(height))
   context.scaleBy(x: 1, y: -1)
   context.setFillColor(gray: 1, alpha: 1)
-  context.fill(CGRect(x: 0, y: 0, width: width, height: 600))
+  context.fill(CGRect(x: 0, y: 0, width: width, height: height))
   context.setFillColor(gray: 0, alpha: 1)
   context.setLineWidth(4)
   draw(context)
@@ -43,6 +43,7 @@ enum TracingTests {
     expect((130...160).contains(cost(strokes)), "\(cost(strokes))")
     shapes(strokes)
     expect(try Tracing.strokes(of: image, points: 160) == strokes)
+    try pale()
     blank()
   }
 
@@ -66,6 +67,33 @@ enum TracingTests {
     }
     expect(!isDrawn.contains(false), "\(isDrawn)")
     expect(hatching > 20, "\(hatching)")
+  }
+
+  // A face as bright as it gets, in front of a wall that is brighter still. Its outline
+  // goes all the way around.
+  private static func pale() throws {
+    let face = CGRect(x: 84, y: 47, width: 132, height: 172)
+    let image = picture(300, 390) {
+      $0.setFillColor(gray: 0.9, alpha: 1)
+      $0.fill(CGRect(x: 0, y: 0, width: 300, height: 390))
+      $0.setFillColor(red: 0.8, green: 0.55, blue: 0.4, alpha: 1)
+      $0.fillEllipse(in: face)
+      $0.setFillColor(red: 0.2, green: 0.35, blue: 0.6, alpha: 1)
+      $0.fill(CGRect(x: 48, y: 250, width: 204, height: 101))
+    }
+    var isDrawn = [Bool](repeating: false, count: 12)
+    for stroke in try Tracing.strokes(of: image) {
+      for (a, b) in zip(stroke, stroke.dropFirst()) {
+        for part in stride(from: 0, through: 1, by: 0.1) {
+          let x = ((a.x + (b.x - a.x) * part) * 300 - face.midX) / face.width
+          let y = ((a.y + (b.y - a.y) * part) * 390 - face.midY) / face.height
+          if abs(hypot(x, y) - 0.5) < 0.05 {
+            isDrawn[min(11, Int((atan2(y, x) / .pi + 1) * 6))] = true
+          }
+        }
+      }
+    }
+    expect(!isDrawn.contains(false), "\(isDrawn)")
   }
 
   private static func blank() {
