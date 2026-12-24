@@ -370,7 +370,9 @@ def test_studio():
                        plans=[
                            ["save {photo} as ~/Desktop/Shot.png", "save {photo} as Photo"],
                            ["draw Photo in {paper}"],
-                           ['press "Choose file"', "attach Photo", 'see "Photo.png"'],
+                           # It sees the open file chooser first.
+                           ['press "Choose file"'],
+                           ["attach Photo", 'see "Photo.png"'],
                            ['press "Choose file"', "attach ~/Documents/CV Lima.pdf",
                             'see "CV Lima.pdf"', "say Done."],
                        ])))
@@ -386,7 +388,7 @@ def test_studio():
 
             try:
                 tell("begin")
-                tell(f"Open {name} and draw this photo on the paper")
+                tell(f"Open {name}, draw this photo on the paper and attach it")
                 kind = ""
                 while kind not in ("answer", "error", "done"):
                     event = events.get(timeout=60)
@@ -398,6 +400,8 @@ def test_studio():
                     if kind == "advance":
                         tell("next")
             finally:
+                if os.environ.get("CI"):
+                    subprocess.run(["screencapture", "-x", root / "studio.png"])
                 session.stdin.close()
                 print(log.read_text() if log.exists() else "It never asked for a plan.")
             assert (kind, text) == ("answer", "Done."), event
