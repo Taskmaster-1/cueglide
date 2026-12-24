@@ -144,6 +144,15 @@ enum Applications {
     send("appicon", Icon(index: index, pixels: Data(bytes: bytes, count: side * side * 4)))
   }
 
+  // macOS quits an app that has nothing open, and goes on listing it as running.
+  // Only opening it again brings it back.
+  static func isAsleep(_ app: NSRunningApplication) -> Bool {
+    guard !app.isTerminated, let known = app.executableURL else { return false }
+    var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    guard proc_pidpath(app.processIdentifier, &path, UInt32(path.count)) > 0 else { return true }
+    return String(cString: path) != known.resolvingSymlinksInPath().path
+  }
+
   private static func perform(_ action: String, on entry: Target) async throws
     -> NSRunningApplication
   {
@@ -152,7 +161,9 @@ enum Applications {
     }
     let activated: NSRunningApplication
     let initial = NSWorkspace.shared.frontmostApplication
-    if action == "switch" || entry.running != nil {
+    let isAsleep = entry.running.map(isAsleep) == true
+    let isLaunch = isAsleep || action != "switch" && entry.running == nil
+    if !isLaunch {
       guard let app = entry.running, !app.isTerminated,
         app.bundleIdentifier == entry.label.identifier,
         app.bundleURL?.resolvingSymlinksInPath().path == entry.url.path
@@ -177,7 +188,10 @@ enum Applications {
     PageAccess.shared.open(activated)
     defer { PageAccess.shared.open(activated) }
     var observed = initial == activated
-    return try await observe("macOS didn’t confirm the app came to the front.") {
+    // An app can take a while to start.
+    return try await observe(
+      "macOS didn’t confirm the app came to the front.", timeout: isLaunch ? 5 : 1.2
+    ) {
       guard !activated.isTerminated, activated.bundleIdentifier == entry.label.identifier,
         activated.bundleURL?.resolvingSymlinksInPath().path == entry.url.path
       else { throw TaskFailure("The app changed during launch.") }
@@ -285,6 +299,7 @@ enum Applications {
     precondition(!apps.isEmpty)
     precondition(Set(apps.map { $0.url.path }).count == apps.count)
     precondition(apps.contains { current($0) })
+    precondition(!isAsleep(.current))
   }
 
   static func run() async {
