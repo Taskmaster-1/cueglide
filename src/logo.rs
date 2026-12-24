@@ -91,6 +91,7 @@ fn mark(s: &Panel, scale: f32) -> El {
         State::Thinking | State::Applying => ("#EDDBFF", "Working · Click to stop waiting"),
         State::Screen(_) => ("#EDDBFF", "Working · Speak to change course, click to stop"),
         State::Answer(_) => ("#87F4CF", "Say what’s next · Click to dismiss"),
+        State::Done if s.mic == Mic::Listening => ("#87F4CF", "Done · Say what’s next"),
         State::Done => ("#87F4CF", "Done"),
         State::Notice(_) => ("#F9B8A4", "Click to try again"),
     };

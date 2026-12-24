@@ -128,6 +128,10 @@ impl Panel {
                 self.levels.rotate_left(1);
                 *self.levels.last_mut().unwrap() = n.min(100);
             }
+            // Said before a question was shown, so it can’t be the reply.
+            Event::Onset if self.mic == Mic::Starting => {}
+            // Speech counts if it began in time.
+            Event::Onset if self.agent.compact && self.expired() => self.collapse(),
             Event::Onset => {
                 self.clear_status();
                 self.caption = Some(String::new());

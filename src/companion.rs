@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 // The helper also checks this budget before it starts a task.
 const MAX_STEPS: u8 = 12;
 const FOLLOW_UP_MS: u64 = 12_000;
+// After a quick command there may be more to the sentence.
+const DONE_MS: u64 = 3_000;
 // The helper reports at least every 15 seconds while it works on screen.
 const STEP_MS: u64 = 75_000;
 const LIVE_LIMIT: Duration = Duration::from_secs(120);
@@ -50,6 +52,10 @@ pub struct Companion {
     // An answer or a question that arrived in the middle of a phrase.
     held: Option<Event>,
     cued: bool,
+    // When the task was last told to wait for the end of a phrase.
+    paused: Option<Instant>,
+    // The microphone was told to wait for whole sentences.
+    patient: bool,
     until: Option<Instant>,
     size: Option<(f32, f32)>,
     #[cfg(test)]
@@ -118,6 +124,21 @@ fn opens_with_cue(phrase: &str) -> bool {
     )
 }
 
+// Said to oneself, and no reason to change anything. “Okay” can be a reply.
+fn is_aside(phrase: &str, asked: bool) -> bool {
+    phrase
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
+        .filter(|word| !word.is_empty())
+        .all(|word| match word.to_lowercase().as_str() {
+            "yeah" | "yes" | "yep" | "ok" | "okay" | "alright" | "right" => !asked,
+            "good" | "great" | "nice" | "cool" | "perfect" | "wow" | "thanks" | "thank" | "you"
+            | "so" | "well" | "and" | "hmm" | "hm" | "mm" | "mhm" | "uh" | "um" | "ah" | "oh" => {
+                true
+            }
+            _ => false,
+        })
+}
+
 impl Panel {
     pub fn warm(&mut self) {
         if self.agent.standby.is_none()
@@ -139,7 +160,39 @@ impl Panel {
         helper.write_line("listen").map_err(|_| ())?;
         self.helper = Some(helper);
         self.mic = Mic::Starting;
+        self.agent.patient = false;
         Ok(())
+    }
+
+    // The microphone says when everything before this moment is behind it.
+    fn listen_anew(&mut self) -> Result<(), ()> {
+        if self.agent.screen
+            && self.mic == Mic::Listening
+            && let Some(helper) = &mut self.helper
+            && helper.write_line("again").is_ok()
+        {
+            self.caption = None;
+            self.mic = Mic::Starting;
+            return Ok(());
+        }
+        self.stop();
+        self.listen_once()
+    }
+
+    // New words make a running task think again, so it should get whole
+    // sentences. A new request can start with its first few words.
+    fn set_pace(&mut self) {
+        let patient = self.agent.screen && self.agent.busy();
+        if patient == self.agent.patient || self.mic == Mic::Off {
+            return;
+        }
+        self.agent.patient = patient;
+        let pace = if patient { "busy" } else { "free" };
+        #[cfg(test)]
+        self.agent.commands.push(pace.to_string());
+        if let Some(helper) = &mut self.helper {
+            let _ = helper.write_line(pace);
+        }
     }
 
     pub fn collapse(&mut self) {
@@ -191,6 +244,9 @@ impl Panel {
             self.collapse();
             self.warm();
             return;
+        }
+        if self.agent.control.is_some() {
+            self.park();
         }
         let previous = self.agent.parked.take();
         self.collapse();
@@ -256,29 +312,31 @@ impl Panel {
 
     fn deadline(&self) -> Option<Instant> {
         // Never cut off a reply to something the helper said.
-        let replying = matches!(self.agent.state, State::Answer(_) | State::Review(_))
-            && self.agent.screen
-            && (self.caption.is_some() || self.agent.unheard > 0);
+        let replying = match self.agent.state {
+            State::Listening | State::Done => self.caption.is_some(),
+            State::Answer(_) | State::Review(_) => {
+                self.agent.screen && (self.caption.is_some() || self.agent.unheard > 0)
+            }
+            _ => false,
+        };
         let extra = Duration::from_secs(if replying { 20 } else { 0 });
         self.agent.until.map(|end| end + extra)
     }
 
-    fn expired(&self) -> bool {
+    pub fn expired(&self) -> bool {
         self.deadline().is_some_and(|end| Instant::now() >= end)
     }
 
     pub fn command_onset(&mut self) {
-        // Bind a hands-free follow-up to the app active when speech starts,
-        // which may differ from the app at the end of the preceding task.
-        if self.expired() {
-            return;
-        }
         self.agent.preview = None;
         self.agent.cued = false;
         if self.agent.screen && self.agent.busy() {
             // Pause the task while the user speaks.
             self.tell_control("hold");
+            self.agent.paused = Some(Instant::now());
         }
+        // Bind a hands-free follow-up to the app active when speech starts,
+        // which may differ from the app at the end of the preceding task.
         if self.agent.live() && self.agent.state == State::Listening {
             self.agent.enter(State::Listening, 20_000);
         }
@@ -343,9 +401,17 @@ impl Panel {
         if self.agent.screen {
             // The task is already paused, unless sound is playing. Then a cue
             // word shows who is speaking. Only finished words change anything.
-            if self.agent.busy() && !self.agent.cued && opens_with_cue(raw) {
-                self.agent.cued = true;
-                self.tell_control("wait");
+            if self.agent.busy() {
+                let is_long = (self.agent.paused)
+                    .is_some_and(|start| start.elapsed() > Duration::from_secs(5));
+                if !self.agent.cued && opens_with_cue(raw) {
+                    self.agent.cued = true;
+                    self.tell_control("wait");
+                } else if is_long {
+                    // It goes on by itself if it hears nothing for a while.
+                    self.agent.paused = Some(Instant::now());
+                    self.tell_control(if self.agent.cued { "wait" } else { "hold" });
+                }
             }
             return;
         }
@@ -404,7 +470,13 @@ impl Panel {
         }
         let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
         let words = command(&text).to_lowercase();
-        if words.is_empty() {
+        let is_nothing = match &self.agent.state {
+            _ if words.is_empty() => true,
+            State::Answer(answer) => is_aside(&text, true) && !answer.contains('?'),
+            State::Done => is_aside(&text, false),
+            _ => self.agent.screen && self.agent.busy() && is_aside(&text, false),
+        };
+        if is_nothing {
             if self.agent.screen && self.agent.busy() {
                 self.tell_control("resume");
             }
@@ -418,7 +490,7 @@ impl Panel {
             self.warm();
             return;
         }
-        let answered = matches!(self.agent.state, State::Answer(_));
+        let answered = matches!(self.agent.state, State::Answer(_) | State::Done);
         if self.agent.screen && self.agent.state != State::Listening && !answered {
             let kind = match self.agent.state {
                 State::Review(_) => "reply",
@@ -492,7 +564,8 @@ impl Panel {
             self.pass_on("say", &text);
             return;
         }
-        if !self.agent.live() {
+        // There can be more to the sentence, and a task on screen takes it in.
+        if !self.agent.live() && !self.agent.screen {
             self.stop();
         }
         self.agent.enter(State::Thinking, 15_000);
@@ -507,10 +580,15 @@ impl Panel {
 
     fn ask(&mut self, question: String, millis: u64) {
         self.agent.enter(State::Review(question), millis);
-        self.stop();
         // Only audio captured *after* the proposal can approve it.
-        if self.listen_once().is_err() {
+        if self.listen_anew().is_err() {
             self.feedback("Couldn’t start confirmation. Task stopped.");
+        }
+    }
+
+    fn keep_listening(&mut self) {
+        if self.mic == Mic::Off && self.listen_once().is_err() {
+            self.feedback("Couldn’t resume listening.");
         }
     }
 
@@ -527,9 +605,7 @@ impl Panel {
             }
             Event::Step(step) => {
                 self.agent.enter(State::Screen(step), STEP_MS);
-                if self.mic == Mic::Off && self.listen_once().is_err() {
-                    self.feedback("Couldn’t resume listening.");
-                }
+                self.keep_listening();
             }
             Event::Review(_) | Event::Answer(_) | Event::Done if stale => {}
             Event::Review(question) => self.ask(question, 60_000),
@@ -538,21 +614,14 @@ impl Panel {
                 let end = Instant::now() + Duration::from_millis(window);
                 self.agent.live_until = self.agent.live_until.map(|live| live.max(end));
                 self.agent.advances = 0;
-                // A note added to the same answer. Keep listening.
-                let noted = matches!(self.agent.state, State::Answer(_));
                 self.agent.enter(State::Answer(answer), window);
-                if noted {
-                    return;
-                }
-                self.stop();
-                if self.listen_once().is_err() {
-                    self.feedback("Couldn’t resume listening.");
-                }
+                self.keep_listening();
             }
             Event::Done if self.agent.live() => self.follow_up(),
             Event::Done => {
-                self.park();
-                self.agent.enter(State::Done, 650);
+                self.agent.advances = 0;
+                self.agent.enter(State::Done, DONE_MS);
+                self.keep_listening();
             }
             Event::Advance if self.agent.busy() && self.agent.advances < MAX_STEPS - 1 => {
                 self.agent.advances += 1;
@@ -635,11 +704,11 @@ impl Panel {
                     self.feedback("Timed out. Check the current app.");
                 }
                 State::Screen(_) => self.feedback("Stopped responding. Check the screen."),
-                State::Done => {
+                State::Done if !self.agent.screen => {
                     self.agent.state = State::Idle;
                     self.agent.until = None;
                 }
-                State::Answer(_) if self.agent.unheard == 0 => {
+                State::Done | State::Answer(_) if self.agent.unheard == 0 => {
                     self.park();
                     self.warm();
                 }
@@ -665,6 +734,7 @@ impl Panel {
         if let Some(deadline) = self.deadline() {
             tx.wake_after(deadline.saturating_duration_since(Instant::now()));
         }
+        self.set_pace();
         let size = self.agent.size();
         if self.agent.size != Some(size) {
             self.agent.size = Some(size);
@@ -749,7 +819,6 @@ mod tests {
         let mut s = listener();
         s.control_event(Event::Screen);
         phrase(&mut s, "Move the call to Monday");
-        assert!(s.mic == Mic::Off);
         s.control_event(Event::Step("Looking at your screen".into()));
         assert!(s.mic == Mic::Listening);
         assert_eq!(s.agent.commands, ["Move the call to Monday"]);
@@ -790,6 +859,78 @@ mod tests {
         phrase(&mut s, "Stop.");
         assert_eq!(s.agent.state, State::Idle);
         assert!(s.mic == Mic::Off);
+    }
+
+    #[test]
+    fn the_rest_of_a_sentence_can_follow_a_quick_command() {
+        let mut s = listener();
+        s.control_event(Event::Screen);
+        phrase(&mut s, "Open Brave");
+        assert!(s.mic == Mic::Listening);
+        s.set_pace();
+        s.control_event(Event::Done);
+        s.set_pace();
+        assert!(s.agent.state == State::Done && s.mic == Mic::Listening);
+        phrase(&mut s, "Okay.");
+        phrase(&mut s, "And go to YouTube");
+        assert_eq!(
+            s.agent.commands,
+            ["Open Brave", "busy", "free", "say\tAnd go to YouTube"]
+        );
+        // The check mark stays until the helper has taken in the words.
+        s.control_event(Event::Done);
+        s.agent.until = Some(Instant::now() - Duration::from_secs(1));
+        assert!(!s.expired() || s.agent.unheard > 0);
+        s.control_event(Event::Heard);
+        s.control_event(Event::Step("Opening YouTube".into()));
+        assert!(matches!(s.agent.state, State::Screen(_)));
+
+        // A phrase that began in time counts. Time also runs out in silence.
+        let mut s = listener();
+        s.speech(Event::Onset);
+        s.agent.until = Some(Instant::now() - Duration::from_secs(1));
+        s.speech(Event::Final("Open Calendar".into()));
+        assert_eq!(s.agent.commands, ["Open Calendar"]);
+    }
+
+    #[test]
+    fn words_to_oneself_change_nothing() {
+        let mut s = watching();
+        for aside in ["Yeah.", "Hmm.", "Okay, good.", "So,", "Thank you."] {
+            phrase(&mut s, aside);
+        }
+        assert_eq!(s.agent.commands, ["hold", "resume"].repeat(5));
+        s.agent.commands.clear();
+        phrase(&mut s, "No");
+        phrase(&mut s, "Okay, close it");
+        assert_eq!(
+            s.agent.commands,
+            ["hold", "say\tNo", "hold", "say\tOkay, close it"]
+        );
+        s.agent.commands.clear();
+        // “Yes” can be a reply, and “thanks” is one only to a question.
+        s.agent.unheard = 0;
+        s.control_event(Event::Answer("I can send it too.".into()));
+        phrase(&mut s, "Thanks.");
+        assert!(s.agent.commands.is_empty());
+        phrase(&mut s, "Yes.");
+        assert_eq!(s.agent.commands, ["say\tYes."]);
+        s.agent.unheard = 0;
+        s.control_event(Event::Answer("How does it look?".into()));
+        phrase(&mut s, "Great.");
+        assert_eq!(s.agent.commands[1], "say\tGreat.");
+    }
+
+    #[test]
+    fn a_long_sentence_keeps_the_task_waiting() {
+        let mut s = watching();
+        s.speech(Event::Onset);
+        s.speech(Event::Partial("Now go to the".into()));
+        assert_eq!(s.agent.commands, ["hold"]);
+        s.agent.paused = Some(Instant::now() - Duration::from_secs(6));
+        s.speech(Event::Partial("Now go to the second".into()));
+        s.speech(Event::Partial("Now go to the second one".into()));
+        assert_eq!(s.agent.commands, ["hold", "hold"]);
     }
 
     #[test]
@@ -1006,6 +1147,7 @@ mod tests {
         // A site needs no model. With more to do, the model picks up from there.
         phrase(&mut s, "Open YouTube");
         run(&mut s, &|state| *state == State::Done);
+        s.park();
         let (mut helper, _) = s.agent.parked.take().unwrap();
         helper.write_line("begin").unwrap();
         s.agent.control = Some(helper);
