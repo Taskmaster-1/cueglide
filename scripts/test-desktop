@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the built helper against temporary AppKit windows with no user files."""
+import base64
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -13,6 +15,52 @@ import sys
 import tempfile
 import threading
 import time
+
+
+
+def pretend_codex():
+    """Stands in for Codex and sends one plan after the other. The helper starts this file."""
+    test = json.loads(os.environ["CUEGLIDE_TEST_PLANS"])
+    plans, log = iter(test["plans"]), open(test["log"], "a")
+
+    def put(**message):
+        print(json.dumps(message), flush=True)
+
+    def width(jpeg):
+        at = 2
+        while jpeg[at + 1] not in (0xC0, 0xC2):
+            at += 2 + int.from_bytes(jpeg[at + 2:at + 4], "big")
+        return int.from_bytes(jpeg[at + 7:at + 9], "big")
+
+    for line in sys.stdin:
+        message = json.loads(line)
+        method, params, i = message["method"], message.get("params", {}), message.get("id")
+        if method == "turn/start":
+            words, picture = params["input"]
+            print(words["text"], "\n---", file=log, flush=True)
+            scale = width(base64.b64decode(picture["url"].split(",")[1])) / test["width"]
+            places = {name: "{:.0f},{:.0f} {:.0f},{:.0f}".format(
+                *(at * scale for at in (x, y, x + w, y + h)))
+                for name, (x, y, w, h) in test["places"].items()}
+            plan = "\n".join(next(plans)).format(**places)
+            text = json.dumps(dict(steps=[dict(action="controls", x=0, y=0, dy=0, text=plan)]))
+            thread, turn = params["threadId"], f"turn {i}"
+            put(id=i, result=dict(turn=dict(id=turn)))
+            put(method="item/completed", params=dict(
+                threadId=thread, turnId=turn, item=dict(type="agentMessage", text=text)))
+            put(method="turn/completed", params=dict(
+                threadId=thread, turn=dict(id=turn, status="completed")))
+        elif i is not None:
+            put(id=i, result={
+                "account/read": dict(account=dict(type="chatgpt")), "model/list": dict(data=[]),
+                "config/read": dict(config={}),
+                "thread/start": dict(modelProvider="openai", thread=dict(id="thread")),
+            }.get(method, {}))
+
+
+if sys.argv[1:2] == ["app-server"]:
+    pretend_codex()
+    sys.exit()
 
 os.chdir(Path(__file__).resolve().parents[1])
 live = sys.argv[1:] == ["--screen"]
@@ -26,7 +74,7 @@ root = Path("target/desktop-tests")
 root.mkdir(parents=True, exist_ok=True)
 source = root / "fixture"
 subprocess.run(["xcrun", "swiftc", "-parse-as-library", "tests/desktop/Fixture.swift",
-                "-o", source], check=True)
+                "tests/desktop/Studio.swift", "-o", source], check=True)
 
 
 def exchange(proc, msg, timeout=15):
@@ -36,8 +84,16 @@ def exchange(proc, msg, timeout=15):
     return json.loads(proc.stdout.readline())
 
 
+def listen(helper):
+    """Everything the helper says. Several lines can come at once."""
+    events = queue.Queue()
+    threading.Thread(target=lambda: [events.put(json.loads(line)) for line in helper.stdout],
+                     daemon=True).start()
+    return events
+
+
 @contextmanager
-def window(*args):
+def window(*args, identifier=None):
     with tempfile.TemporaryDirectory(prefix="CueglideLab", suffix=".app", dir=root) as bundle:
         name = Path(bundle).stem
         app = Path(bundle) / "Contents"
@@ -45,7 +101,7 @@ def window(*args):
         executable.parent.mkdir(parents=True)
         shutil.copy(source, executable)
         (app / "Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleName": name, "CFBundleIdentifier": "local.test." + name,
+            "CFBundleName": name, "CFBundleIdentifier": identifier or "local.test." + name,
             "CFBundlePackageType": "APPL", "CFBundleExecutable": name,
         }))
         with subprocess.Popen([executable, *args], text=True, stdin=subprocess.PIPE,
@@ -237,9 +293,7 @@ def test_screen():
     agreed = consent.read_bytes() if consent.exists() else None
     with window() as (name, fixture), subprocess.Popen(
             [binary, "--session"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
-        events = queue.Queue()
-        threading.Thread(target=lambda: [events.put(json.loads(line)) for line in helper.stdout],
-                         daemon=True).start()
+        events = listen(helper)
 
         def tell(line):
             print(line, file=helper.stdin, flush=True)
@@ -289,8 +343,114 @@ def test_screen():
                 consent.write_bytes(agreed)
 
 
+def test_studio():
+    """Real pictures of the screen, a real mouse and a real file chooser. Codex is pretend,
+    and so is the home folder."""
+    helper = Path(os.environ.get("CUEGLIDE_TEST_HELPER", "target/debug/cueglide-helper")).resolve()
+    with tempfile.TemporaryDirectory(prefix="cue-home-") as folder, \
+            window("--studio") as (name, fixture):
+        home = Path(folder).resolve()
+        settings = home / "Library/Application Support/Cueglide"
+        for place in (settings, home / "Desktop", home / "Documents"):
+            place.mkdir(parents=True)
+        (settings / "Screen provider").write_text("chatgpt")
+        (settings / "Screen control allowed - chatgpt").write_text("2")
+        (home / "Documents/CV Lima.pdf").write_text("%PDF-1.4")
+        state = exchange(fixture, "state")
+        photo, paper = state["photo"], state["paper"]
+        # Where Cueglide's panel often is: over a part of both.
+        cover = [photo[0] + photo[2] - 90, photo[1] + photo[3] - 70, 190, 50]
+        # A model is off by a few points.
+        near = [photo[0] + 4, photo[1] - 3, photo[2] - 7, photo[3] + 5]
+        log = home / "log"
+        env = dict(os.environ, CUEGLIDE_TEST_CODEX=str(Path(__file__).resolve()),
+                   CFFIXED_USER_HOME=str(home), CUEGLIDE_ASK="0",
+                   CUEGLIDE_TEST_PLANS=json.dumps(dict(
+                       log=str(log), width=state["screen"][0], places=dict(photo=near, paper=paper),
+                       plans=[
+                           ["save {photo} as ~/Desktop/Shot.png", "save {photo} as Photo"],
+                           ["draw Photo in {paper}"],
+                           ['press "Choose file"', "attach Photo", 'see "Photo.png"'],
+                           ['press "Choose file"', "attach ~/Documents/CV Lima.pdf",
+                            'see "CV Lima.pdf"', "say Done."],
+                       ])))
+        env.pop("OPENAI_API_KEY", None)
+        with window("--cover", ",".join(map(str, cover)),
+                    identifier="io.github.taskmaster-1.cueglide"), \
+                subprocess.Popen([helper, "--session"], text=True, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, env=env) as session:
+            events, reviews, start = listen(session), [], time.perf_counter()
+
+            def tell(line):
+                print(line, file=session.stdin, flush=True)
+
+            try:
+                tell("begin")
+                tell(f"Open {name} and draw this photo on the paper")
+                kind = ""
+                while kind not in ("answer", "error", "done"):
+                    event = events.get(timeout=60)
+                    kind, text = event["type"], event.get("text", "")
+                    print(f"  {time.perf_counter() - start:5.1f} s", kind, text, flush=True)
+                    if kind == "review":
+                        reviews.append(text)
+                        tell("confirm")
+                    if kind == "advance":
+                        tell("next")
+            finally:
+                session.stdin.close()
+                print(log.read_text() if log.exists() else "It never asked for a plan.")
+            assert (kind, text) == ("answer", "Done."), event
+            assert reviews == [f"Give the file “CV Lima.pdf” to {name}?"], reviews
+            state = exchange(fixture, "state")
+            assert state["file"].endswith("/Documents/CV Lima.pdf"), state["file"]
+            check_drawing(state, [cover[0] - paper[0], cover[1] - paper[1], *cover[2:]])
+            shot = exchange(fixture, f"compare {home}/Desktop/Shot.png")
+            print("Screenshot", shot)
+            # The very edges of the photo, as sharp as the screen, and without the cover.
+            assert [shot["width"], shot["height"]] == [
+                round(side * state["scale"]) for side in photo[2:]], shot
+            assert shot["difference"] < 0.02, shot
+
+
+def check_drawing(state, cover):
+    """Do the lines on the paper follow the shapes of the photo?"""
+    strokes, paper, photo = state["strokes"], state["paper"], state["photo"]
+    points = [point for stroke in strokes for point in stroke]
+    (left, top), (right, bottom) = [[pick(axis) for axis in zip(*points)] for pick in (min, max)]
+    print(len(strokes), "lines,", len(points), "points, between", left, top, "and", right, bottom)
+    assert 0 <= left and 0 <= top and right <= paper[2] and bottom <= paper[3]
+    assert not any(cover[0] <= x <= cover[0] + cover[2] and cover[1] <= y <= cover[1] + cover[3]
+                   for x, y in points), "It drew on the cover."
+    # The outlines of the photo, in the same place as the lines.
+    head, body = state["shapes"]
+    outline = [(head[0] + head[2] * (1 + math.cos(a / 30 * math.pi)) / 2,
+                head[1] + head[3] * (1 + math.sin(a / 30 * math.pi)) / 2) for a in range(60)]
+    outline += [(body[0] + body[2] * part / 20, body[1] + body[3] * end)
+                for part in range(21) for end in (0, 1)]
+    outline = [(x * photo[2], y * photo[3]) for x, y in outline]
+    (x0, y0), (x1, y1) = [[pick(axis) for axis in zip(*outline)] for pick in (min, max)]
+    scale = (right - left) / (x1 - x0)
+    assert abs((bottom - top) / (y1 - y0) / scale - 1) < .06, "The drawing is out of shape."
+
+    def distance(x, y):
+        best = math.inf
+        for stroke in strokes:
+            for (ax, ay), (bx, by) in zip(stroke, stroke[1:]):
+                dx, dy = bx - ax, by - ay
+                part = max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy or 1)))
+                best = min(best, math.hypot(ax + part * dx - x, ay + part * dy - y))
+        return best
+
+    near = [distance(left + (x - x0) * scale, top + (y - y0) * scale) < 6 for x, y in outline]
+    print(f"{sum(near) / len(near):.0%} of the photo’s outlines are on the paper")
+    assert sum(near) > .85 * len(near)
+
+
 if live:
     test_screen()
+elif sys.argv[1:] == ["--studio"]:
+    test_studio()
 elif sys.argv[1:] == ["--phrasing"]:
     test_phrasing()
 elif sys.argv[1:] == ["--preview"]:

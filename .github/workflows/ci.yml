@@ -18,4 +18,6 @@ jobs:
           persist-credentials: false
       - run: rustup show active-toolchain
       - run: scripts/check
+      # The screen, the mouse and the file chooser are real there.
+      - run: scripts/test-desktop --studio
       - run: scripts/build-app

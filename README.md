@@ -7,7 +7,7 @@
 
 Cueglide lets you control your Mac by voice. Open apps, fill fields and edit text locally, or connect ChatGPT or Claude for tasks that need a view of your screen.
 
-Click the floating logo or press **Control + Option + Space**. When the bars turn mint, say your request in English and pause. Dots mean Cueglide is working. A check means the action finished.
+Click the floating logo or press **Control + Option + Space**. When the bars turn mint, say your request in English and pause. You can stop to think in the middle of a sentence. Dots mean Cueglide is working. A check means the action finished.
 
 <p align="center">
   <img src="docs/listening.png" width="54" alt="Mint bars show microphone activity">
@@ -52,8 +52,9 @@ Simple commands run locally first. With screen control enabled, more complex req
 - **A whole job at once.** The model sees the controls of the front window by name and number, and can plan a complete form or several pages in one reply. [How it works a window](docs/screen.md#how-it-works-a-window).
 - **It asks before risky steps.** Cueglide clicks and types by itself, and [asks before](docs/screen.md#what-it-asks-first) it sends, pays, deletes, installs or runs anything. To approve every step, turn on **Ask me before every click and text entry** under **Screen control**.
 - **[Reuse browser tabs](docs/screen.md#browser-tabs).** A site opens in the Brave, Chrome or Edge window where you have it open already, so you stay signed in. macOS asks once whether Cueglide may control that browser. Without it, pages open in your default browser.
-- **[Draw on the web](docs/screen.md#browser-drawing).** Try **“Find a real photo of Albert Einstein and draw a portrait using an ink pen.”** In subscription mode Cueglide searches for a reference, selects the tool in a fresh Sketchpad window, draws continuous strokes and saves the result to `~/Pictures/Cueglide`. It stops if it cannot verify a suitable reference. This is for requests that name a website or ask for a photo of someone. Other drawings are made in the app you are using.
-- **[Draw a sketch](docs/screen.md#draw-or-drag).** Select a pencil on a blank canvas and say **“Make a sketch of the Mona Lisa.”** ChatGPT and Claude can drag the mouse along a continuous path.
+- **[Draw on the web](docs/screen.md#browser-drawing).** Try **“Find a real photo of Albert Einstein and draw a portrait using an ink pen.”** In subscription mode Cueglide searches for a reference, selects the tool in a fresh Sketchpad window, draws the lines of that photo and saves the result to `~/Pictures/Cueglide`. It stops if it cannot verify a suitable reference. This is for requests that name a website or ask for a photo of someone. Other drawings are made in the app you are using.
+- **[Draw what is on your screen](docs/screen.md#draw-or-drag).** With a photo open, say **“Draw this in Excalidraw.”** Cueglide keeps a sharp picture of it and draws its real lines with the mouse. It draws from imagination too, as in **“Draw a house with a tree.”**
+- **[Keep or attach a picture](docs/screen.md#pictures-and-files).** Say **“Take a screenshot of this photo and put it on my desktop”** or **“Attach it here.”** Cueglide itself is never in the picture.
 - **Change your mind.** Say **“Actually, make it Saturday”** to stop the remaining steps and start on the new request, or **“Stop”** to end the task. Completed actions stay in place.
 - **Stay nearby.** The checks can miss something. Avoid tasks you couldn’t undo.
 
@@ -66,6 +67,7 @@ These need no model and no account, so they start as soon as you stop speaking. 
 | “Open YouTube and search for lofi beats” | Opens the results in your browser. Works for about 80 sites, from Gmail and Google Maps to GitHub and Amazon. |
 | “Search Google for flights to Goa” | Searches the web. |
 | “New tab”, “Go back”, “Copy that”, “Undo” | Presses the shortcut for it in the app in front. |
+| “Close the tabs you opened” | Closes the browser tabs that Cueglide opened, and leaves yours. |
 | “Turn the volume down a bit”, “Mute”, “Pause the music” | Changes the sound. |
 | “Put this window on the left”, “Full screen”, “Hide this app” | Arranges windows. |
 | “Open Wi-Fi settings”, “Open Downloads” | Opens that page of System Settings, or that folder. |
@@ -180,11 +182,11 @@ Cueglide searches the system, local and user Applications folders, including nes
 
 ## Processing and privacy
 
-[Rune](https://github.com/anomalyco/rune) draws the floating control. A Swift helper streams audio through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). Command audio passes through a high-pass filter for rumble and a soft gate for quiet background noise. Other voices can still be recognized. Only a completed phrase can trigger a task. The language model can propose a supported action, and the native helper resolves the target.
+[Rune](https://github.com/anomalyco/rune) draws the floating control. A Swift helper streams audio through [Moonshine Medium Streaming](https://github.com/moonshine-ai/moonshine/releases/tag/v0.1.6). If macOS has its own English speech model, that one hears each sentence again as a whole, which gets more words right. Cueglide doesn’t download it. Command audio passes through a high-pass filter for rumble and a soft gate for quiet background noise. Other voices can still be recognized. Only a completed phrase can trigger a task. The language model can propose a supported action, and the native helper resolves the target.
 
 - **Local only** keeps speech, planning and visual lookup on your Mac. Only an explicit visual lookup captures the active window. Selecting this mode clears saved screen sharing approvals.
 - **Screen control** can send your transcribed request, display images, the names of controls and the text of the front window, active app name, local time and region, pointer position and short failure notes to the selected provider. The provider can search the web for an answer. Audio stays on your Mac. The connected client may retain transcripts and images.
-- **Local storage** includes workflows you save. Cueglide keeps no audio recordings or automatic transcript files. Browser drawings save a PNG of the paper. Other screen images are transient. For follow-ups, a helper can stay idle for up to a minute with the microphone off. It keeps a field and window reference, range, character count, text digest and last rewrite instruction.
+- **Local storage** includes workflows you save. Cueglide keeps no audio recordings or automatic transcript files. Browser drawings save a PNG of the paper, and a screenshot you ask for goes where you say. A picture to attach is written to a temporary folder, which Cueglide empties the next time. Other screen images are transient. For follow-ups, a helper can stay idle for up to a minute with the microphone off. It keeps a field and window reference, range, character count, text digest and last rewrite instruction.
 - **Text edits** use Accessibility directly. A fresh editing session can warm up while you speak. **Copy** writes to the clipboard. **Open in TextEdit** passes plain text through `open -e -f`, which may create a temporary file.
 
 ## Check the build
@@ -214,6 +216,7 @@ Build the app first and allow Accessibility. These opt-in tests bring temporary 
 | `scripts/test-desktop --preview` | Times the first model proposal with and without a stable partial transcript. |
 | `scripts/test-desktop --vision` | Checks text recognition and coordinates on a generated image. Tries a temporary window only if Screen Recording access is already available. |
 | `scripts/test-desktop --typing` | Measures verified native field edits at 15 and 60 seconds. |
+| `scripts/test-desktop --studio` | Takes a sharp picture of a photo in a test window, draws its lines there with the mouse and picks two files in the file chooser. Needs `scripts/check` first, and Screen Recording access for your terminal. A stand-in answers for ChatGPT. It also runs on GitHub. |
 
 The browser test uses Node.js and Playwright Core only to host and inspect a local page in an isolated offline Chromium window. The built Cueglide helper sends the characters. The timed run measures accepted characters in the first 15 seconds and verifies the full passage.
 
