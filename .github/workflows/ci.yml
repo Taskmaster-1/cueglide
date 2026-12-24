@@ -20,6 +20,7 @@ jobs:
       - run: scripts/check
       # The screen, the mouse and the file chooser are real there.
       - run: scripts/test-desktop --studio
+        if: ${{ !cancelled() }}
       # What it drew, or what was in the way.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
