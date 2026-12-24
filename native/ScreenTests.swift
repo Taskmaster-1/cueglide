@@ -1605,6 +1605,23 @@ enum ScreenTests {
       }, { words("Ok.") })
     _ = try await twice.run()
     expect(twice.reviews == [question, question] && twice.desktop.log == ["choose CV Lima.pdf"])
+    // The next request starts over, in the first app too.
+    twice.desktop.focused = try stage().desktop.focused
+    twice.answers = ["reply\tno"]
+    twice.plan({ plan([file]) }, { words("Ok.") })
+    _ = try await twice.run()
+    expect(twice.reviews.count == 3 && twice.desktop.log.count == 1)
+    // An approval is for the app that was in front.
+    let moved = try stage()
+    moved.answers = ["confirm", "reply\tno"]
+    moved.plan(
+      { plan("confirm Upload CV Lima.pdf to jobs.example") },
+      {
+        moved.desktop.focused.bundle = "com.example.other"
+        return plan([file])
+      }, { words("Ok.") })
+    _ = try await moved.run()
+    expect(moved.reviews.last == question && moved.desktop.log.isEmpty, "\(moved.reviews)")
 
     // Its own tabs.
     let tabs = try stage()
