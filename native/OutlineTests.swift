@@ -278,10 +278,32 @@ enum OutlineTests {
     ]
     expect(later == named, "\(later)")
     expect(later[1].name == "Subject" && later[8].name == nil && later[9].target == nil)
+    let pictures = try ControlStep.parse(
+      """
+      save 412,180 760,610 as Photo
+      save 760,610 412,180 as "~/Desktop/My photo.png"
+      draw Photo in 300,200 900,800
+      draw My photo in the sun in 0,0 40,40
+      attach ~/Documents/CV Lima.pdf
+      close tabs
+      """)
+    let area = CGRect(x: 412, y: 180, width: 348, height: 430)
+    expect(
+      pictures == [
+        .save(area, "Photo"), .save(area, "~/Desktop/My photo.png"),
+        .draw("Photo", CGRect(x: 300, y: 200, width: 600, height: 600)),
+        .draw("My photo in the sun", CGRect(x: 0, y: 0, width: 40, height: 40)),
+        .attach("~/Documents/CV Lima.pdf"), .closeTabs,
+      ], "\(pictures)")
+    expect(pictures.map(\.changesView) == [false, false, false, false, true, true])
     for bad in [
       "", "\n", "tap 3", "fill Ana", "fill 3x Ana", "press", "press 3 now", "choose 4", "add 2",
       "key A+B+C+D+E+F", "menu File", "menu File > ", "say Done\npress 3", "say", "open", "see",
-      "read\npress 3", "fill \"Street Main", "press \"\"", "press \"Save\" now", "add \"Note\"",
+      "save", "save Photo", "save 10,10 as Photo", "save 10,10 300,300",
+      "save 10,10 20,300 as Photo",
+      "draw Photo", "draw in 10,10 300,300", "draw Photo in 10,10 300", "attach", "close",
+      "close window", "close tabs now", "read\npress 3", "fill \"Street Main", "press \"\"",
+      "press \"Save\" now", "add \"Note\"",
       String(repeating: "press 1\n", count: ControlStep.most + 1),
     ] {
       do {
@@ -367,7 +389,8 @@ enum OutlineTests {
       Node(kAXRadioGroupRole, "Do you smoke?", [yes]), nameless, caption, labelled, long,
       Node(kAXScrollAreaRole, "", [page]),
     ])
-    let reader = OutlineReader(access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let reader = OutlineReader(
+      access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600), budget: 9)
     let window = OutlineReader.front(app)!
     let (found, complete, _) = reader.read(window)
     let list = Outline(app: "Sample", window: window, found: found) { $0 }
@@ -434,7 +457,7 @@ enum OutlineTests {
       let app = SampleForm([page])
       app.window.frame = CGRect(x: 0, y: 0, width: 900, height: 578)
       (app.page, app.isChromium) = (page, true)
-      let reader = OutlineReader(access: app, bounds: .infinite)
+      let reader = OutlineReader(access: app, bounds: .infinite, budget: 9)
       let text = reader.text(app.window.element)
       let table = "Taxi 12 34\nHotel Lux 210 95"
       expect(
@@ -505,7 +528,8 @@ enum OutlineTests {
     press: @escaping ([String]) -> Void = { _ in }
   ) async throws {
     let window = OutlineReader.front(app)!
-    let reader = OutlineReader(access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let reader = OutlineReader(
+      access: app, bounds: CGRect(x: 0, y: 0, width: 800, height: 600), budget: 9)
     let list = Outline(app: "Sample", window: window, found: reader.read(window).found) { $0 }
     let hands = ControlHands(
       access: app, window: window, keepGoing: keepGoing,

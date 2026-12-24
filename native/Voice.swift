@@ -102,13 +102,21 @@ func listen(_ recognizer: EnglishStream, dictation: Bool) async throws {
   guard source.sampleRate > 0, source.channelCount > 0,
     let converter = Resampler(from: source, to: EnglishStream.format)
   else { throw StreamError.input }
-  let (audio, queue) = AsyncThrowingStream<AVAudioPCMBuffer, Error>.makeStream(
-    bufferingPolicy: .bufferingOldest(24))
+  // Nil stands for a new start. What came before it was said before it.
+  let (audio, queue) = AsyncThrowingStream<AVAudioPCMBuffer?, Error>.makeStream(
+    bufferingPolicy: .bufferingOldest(96))
+  let activity = recognizer.activity
   DispatchQueue.global().async {
     // EOF means the owner quit. Finish drains already captured speech only
     // when the panel asked for it explicitly.
     while let line = readLine() {
-      if dictation && line == "finish" { queue.finish() }
+      switch line {
+      case "finish" where dictation: queue.finish()
+      case "again": queue.yield(nil)
+      case "busy": activity.isBusy.store(true, ordering: .relaxed)
+      case "free": activity.isBusy.store(false, ordering: .relaxed)
+      default: break
+      }
     }
     exit(0)
   }
@@ -126,10 +134,15 @@ func listen(_ recognizer: EnglishStream, dictation: Bool) async throws {
   try engine.start()
   emit("ready")
   for try await buffer in audio {
-    try recognizer.feed(buffer)
+    if let buffer {
+      try await recognizer.feed(buffer)
+    } else {
+      try recognizer.restart()
+      emit("ready")
+    }
   }
   engine.stop()
-  try recognizer.finish()
+  try await recognizer.finish()
   emit("done")
 }
 
@@ -224,13 +237,19 @@ struct Voice {
       Applications.check()
       Computer.check()
       #if COMPUTER_TESTS
+        // They don’t depend on each other. With names, only those run.
+        let parts: [(name: String, run: @MainActor () async throws -> Void)] = [
+          ("phrase", PhraseTests.run), ("computer", ComputerTests.run),
+          ("instant", InstantTests.run), ("outline", OutlineTests.run), ("page", PageTests.run),
+          ("watch", WatchTests.run), ("screen", ScreenTests.run), ("tabs", TabTests.run),
+          ("pictures", PictureTests.run), ("drawing", DrawingTests.run),
+          ("tracing", TracingTests.run),
+        ]
+        let names = args.dropFirst(2)
         do {
-          try await ComputerTests.run()
-          try await InstantTests.run()
-          try await OutlineTests.run()
-          try await PageTests.run()
-          try await WatchTests.run()
-          try await ScreenTests.run()
+          for part in parts where names.isEmpty || names.contains(part.name) {
+            try await part.run()
+          }
         } catch {
           fatalError("Computer task checks failed: \(error)")
         }
@@ -254,9 +273,12 @@ struct Voice {
       ? base.deletingLastPathComponent().appendingPathComponent("Resources/English")
       : base.deletingLastPathComponent().appendingPathComponent("moon/medium")
     do {
+      let isCommand = mode == "--standby" || mode == "--command-file"
+      let second = isCommand ? await SecondEar() : nil
       let recognizer = try EnglishStream(
-        directory: resource, studio: mode == "--listen" || mode == "--file",
-        command: mode == "--standby" || mode == "--command-file")
+        directory: resource, studio: mode == "--listen" || mode == "--file", command: isCommand,
+        second: second)
+      Task { await second?.warm() }
       switch mode {
       case "--probe": emit("installed")
       case "--standby":
@@ -276,11 +298,20 @@ struct Voice {
           frames = size
           paths = paths.dropFirst(2)
         }
+        if mode == "--command-file" && paths.first == "--busy" {
+          recognizer.activity.isBusy.store(true, ordering: .relaxed)
+          paths = paths.dropFirst()
+        }
         emit("ready")
         for path in paths {
-          try playFixture(path, into: recognizer, frames: frames)
+          if path == "--again" {
+            try recognizer.restart()
+            emit("ready")
+          } else {
+            try await playFixture(path, into: recognizer, frames: frames)
+          }
         }
-        try recognizer.finish()
+        try await recognizer.finish()
         if mode != "--file" { emit("done") }
       case "--listen", "--dictate": try await listen(recognizer, dictation: mode == "--dictate")
       default: exit(2)

@@ -302,6 +302,44 @@ final class Hands: @unchecked Sendable {
     try post(Self.mouse(.left, .up, at: last, flags: flags))
   }
 
+  // One stroke of a pen. A page looks at the pointer once for every frame it
+  // draws, so a point that comes sooner would be lost. So would one that comes
+  // before the app has `taken` the last one. Lifting the pen takes almost no time.
+  // Returns how many points it got to.
+  @MainActor
+  func stroke(
+    _ path: [CGPoint], frame: Duration, taken: (CGPoint) async -> Void = { _ in },
+    keepGoing: () -> Bool
+  ) async throws -> Int {
+    guard let first = path.first, keepGoing() else { return 0 }
+    let clock = ContinuousClock()
+    let lift = Duration.milliseconds(4)
+    try move(to: first)
+    try await Task.sleep(for: lift, tolerance: .zero)
+    try post(Self.mouse(.left, .down, at: first), holding: (.left, first))
+    var next = clock.now + lift
+    var (count, current) = (1, first)
+    do {
+      for point in path.dropFirst() {
+        try await Task.sleep(until: next, tolerance: .zero, clock: clock)
+        await taken(current)
+        guard keepGoing() else { break }
+        current = point
+        try post(Self.mouse(.left, .drag, at: point), holding: (.left, point))
+        count += 1
+        // After a hold-up, it goes on at the same pace.
+        next = max(next + frame, clock.now + frame / 2)
+      }
+      try await Task.sleep(for: lift, tolerance: .zero)
+    } catch {
+      try post(Self.mouse(.left, .up, at: current))
+      throw error
+    }
+    try post(Self.mouse(.left, .up, at: current))
+    try await Task.sleep(for: lift, tolerance: .zero)
+    return count
+  }
+
   @MainActor
   func scroll(at point: CGPoint, dx: CGFloat, dy: CGFloat, flags: CGEventFlags = []) async throws {
     try move(to: point)
@@ -399,6 +437,9 @@ struct UserInput {
   // Moving the pointer changes nothing on screen. A click, key or scroll might.
   enum Activity { case none, pointer, input }
   private typealias Counts = (moves: UInt32, inputs: UInt32)
+  private static let inputs: [CGEventType] = [
+    .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
+  ]
   private var mark = Self.read()
 
   private static func read() -> Counts {
@@ -406,12 +447,16 @@ struct UserInput {
       types.reduce(0) { $0 &+ CGEventSource.counterForEventType(.hidSystemState, eventType: $1) }
     }
     return (
-      total([.mouseMoved, .leftMouseDragged, .rightMouseDragged]),
-      total([.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel])
+      total([.mouseMoved, .leftMouseDragged, .rightMouseDragged]), total(inputs)
     )
   }
 
   mutating func reset() { mark = Self.read() }
+
+  // How long ago the user last clicked, typed or scrolled.
+  static var quiet: TimeInterval {
+    inputs.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min()!
+  }
 
   // A bumped desk makes a few moves. Taking the mouse makes dozens.
   var activity: Activity {

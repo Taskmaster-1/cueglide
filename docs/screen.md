@@ -10,6 +10,8 @@ With screen control on, Cueglide can do things that need eyes. It watches the di
 | “Reply to Sam that I’m ten minutes late” | Writes the message, shows you the text and asks before sending it. |
 | “Actually, make it fifteen” | Pauses as soon as you speak, then changes what it was doing. |
 | “What does this error mean?” | Looks at the screen and answers. |
+| “Draw this photo in Excalidraw” | Opens the page and draws the lines of the photo with the mouse. |
+| “Attach my CV here” | Picks the file in the file chooser. It asks if you didn’t name the file. |
 | “Where do I change the page size?” | Moves the pointer there and explains. |
 | “Stop” | Ends the task at once and lets go of the mouse and keyboard. |
 
@@ -29,6 +31,8 @@ say Sent.
 
 So a whole form, or a job over several pages, can take one reply. The first lines start while the model is still writing the rest. Cueglide waits for each control to turn up and for a page to load, checks the text it filled in, and stops at the first line that doesn’t work. Then the model gets a new picture. Where an app doesn’t describe its controls, the model points at places in the picture instead.
 
+Many pages fill in bit by bit. Cueglide takes the picture once the page has settled and the app responds. If a good part of it still changes before the model has written anything, the model gets a new picture instead of answering about the old one.
+
 If you say something new, Cueglide stops the plan and drops the reply that is being written. Claude Code can’t be interrupted, so there it waits for the reply and ignores it.
 
 Chrome, Brave, Edge and other Chromium browsers, and apps built on Electron, describe their pages only on request. Cueglide asks for that when you start speaking and takes it back when it closes, up to a minute after the last task. The browser may use a little more memory meanwhile.
@@ -39,9 +43,11 @@ When a screen task opens a web address, Cueglide checks normal windows in runnin
 
 Cueglide asks the browser itself, which takes a few hundredths of a second. After the first task that opens a page, macOS asks you whether Cueglide may control that browser. Your answer counts from then on. Tab matching skips private windows and does not read cookies, passwords or history. The addresses and titles of your tabs stay on your Mac. Ordinary screen tasks can still share the resulting display with the provider. A page opens without a question, unless you chose to approve every step. Cueglide always asks before it opens someone’s LinkedIn profile, unless your request mentions LinkedIn. The person may see your visit.
 
+Cueglide remembers which tabs came up through its own steps. Say **“Close the tabs you opened”** and it closes those. A tab that you opened, or that came up while you were clicking or typing, counts as yours. So does everything a browser brings back when it starts.
+
 ## Browser drawing
 
-With ChatGPT via Codex or Claude Code connected, try **“Draw mountains with a pencil on a website”** or **“Find a real photo of Albert Einstein and draw his portrait with an ink pen.”** You need Brave, Chrome or Edge. Your request has to name a website or ask for a photo of a person. “Draw a cat in Freeform” is an ordinary screen task, and so is a drawing from a photo of anything else. The dedicated drawing task works in a temporary browser profile. It opens [Sketchpad](https://wavespeed.ai/free-tools/sketchpad), selects Pencil or Ink pen, then draws by holding and moving the mouse on the paper. It checks the canvas between strokes and plans up to four strokes per picture. These strokes run without individual approval. Noise, or a click of yours in that window, only pauses it. Say something like **“make the moon bigger”** or **“use a pen”** to change the rest, or **“stop”** to end it. The paper is saved as a PNG file under `~/Pictures/Cueglide` after each round of strokes, so a drawing that ends early isn’t lost. The temporary window closes when the task ends, and its profile is deleted.
+With ChatGPT via Codex or Claude Code connected, try **“Draw mountains with a pencil on a website”** or **“Find a real photo of Albert Einstein and draw his portrait with an ink pen.”** You need Brave, Chrome or Edge. Your request has to name a website or ask for a photo of a person. “Draw a cat in Freeform” is an ordinary screen task, and so is a drawing from a photo of anything else. The dedicated drawing task works in a temporary browser profile. It opens [Sketchpad](https://wavespeed.ai/free-tools/sketchpad), selects Pencil or Ink pen, then draws by holding and moving the mouse on the paper. With a photo, it draws the photo’s own lines, which are worked out on your Mac. The model only plans strokes if there is no photo or you ask for a change, up to four per picture. These strokes run without individual approval. Noise, or a click of yours in that window, only pauses it. Say something like **“make the moon bigger”** or **“use a pen”** to change the rest, or **“stop”** to end it. The paper is saved as a PNG file under `~/Pictures/Cueglide` after each round of strokes, so a drawing that ends early isn’t lost. The temporary window closes when the task ends, and its profile is deleted.
 
 For a photo lookup, include a full name and, if relevant, an employer. Cueglide searches Bing and checks the first matching profile immediately. It searches the GitHub user directory only if the web results contain no matching profile. For a name without an employer it may also check Wikipedia.
 
@@ -49,7 +55,7 @@ Cueglide asks before it opens a LinkedIn profile in your own browser. The person
 
 If you agree, and with Accessibility and Automation access, Cueglide checks the exact LinkedIn profile tab first, then a LinkedIn window. If LinkedIn is closed, it can open the profile in a new tab in a normal browser window that was already running. Cueglide checks for signed-in controls and a matching headline. If verification fails, it tries other eligible windows, up to five attempts. If none works, it stops. A visit can appear in your account activity. On a match it checks the profile picture, labeled activity images and direct GitHub profile links in About or Featured. Photos may come from LinkedIn’s media host. After finding LinkedIn it skips general image searches. It never attaches the drawing debugger to your personal profile.
 
-The provider receives the request, candidate photo crops with source context and pictures of the drawing area. A single detected face, a matching caption and a model review reduce mistakes. They cannot prove identity or rule out every synthetic image. When no candidate passes, Cueglide stops before drawing. Sign-in walls, site changes and missing image labels can prevent a match.
+The provider receives the request, candidate photo crops with source context and pictures of the drawing area. A single detected face, a matching caption and a model review reduce mistakes. They cannot prove identity or rule out every synthetic image. Photos with one large face come first, and those of picture agencies last, because they have a name printed across them. When no candidate passes, Cueglide stops before drawing. Sign-in walls, site changes and missing image labels can prevent a match.
 
 After building the app, you can run the same live task directly. This command starts provider sharing and web access immediately. It asks in the terminal before it opens LinkedIn. Use `claude` with a waiting MCP session, or `chatgpt` with a signed-in Codex CLI.
 
@@ -59,11 +65,19 @@ target/Cueglide.app/Contents/MacOS/cueglide-helper --draw chatgpt 'Draw mountain
 
 ## Draw or drag
 
-With **ChatGPT via Codex** or **Claude Code via MCP**, open a blank canvas, select the pencil and say **“Make a sketch of the Mona Lisa on this blank canvas.”** For a single drag, try **“Drag the slider to halfway.”**
+Open a photo and say **“Draw this in Excalidraw.”** The model marks the photo in its picture of the screen. Cueglide takes a sharp picture of just that part and turns it into about 150 strokes on your Mac, the face first and the shading last. Then it opens the page, and the model picks the pen and the free space. Cueglide draws all strokes with the mouse without asking the model again. That works best with one person or thing in the photo. Small faces, white hair and several people come out rough.
 
-Cueglide keeps the left mouse button down along the path, releases it and looks at the result before planning another stroke. Say **“stop”** to interrupt. The drawing app can keep partial strokes. It asks before it drops something on the Trash or a similar target. If you chose to approve every step, each review shows the app, the number of points and the start and end of one drag, so a detailed sketch takes many confirmations.
+The pen waits while the app is busy, and whatever still didn’t come out is drawn again. If you use the mouse, or say something else, it waits and then goes on where it was. If you cleared the page or undid some lines meanwhile, it draws those again. It stops if another window comes in the way or if nothing shows up on the canvas, for example because no pen is selected.
+
+For anything else, select the pencil on a blank canvas and say **“Draw a house with a tree.”** Then the model makes up the lines itself. For a single drag, try **“Drag the slider to halfway.”** Cueglide keeps the left mouse button down along the path, releases it and looks at the result before planning another stroke. Say **“stop”** to interrupt. The drawing app can keep partial strokes. It asks before it drops something on the Trash or a similar target. If you chose to approve every step, each review shows the app, the number of points and the start and end of one drag, so a detailed sketch takes many confirmations.
 
 Keep the drawing area clear, including the space between the start and end points. Move the floating logo aside before starting. When it asks about a drag, Cueglide also checks that the whole path fits inside one unobstructed window. Each gesture is limited to 128 points and 4,096 pixels of travel in the screen image.
+
+## Pictures and files
+
+**“Take a screenshot of this photo and put it on my desktop”** saves only the photo, as sharp as your display shows it and without Cueglide’s own panel. Files can go to your Desktop, Documents, Downloads or Pictures folder. Cueglide never replaces an existing file. If the name is taken, it adds a number.
+
+**“Attach it here”** picks that picture in the file chooser of the app or page. It works with your own files too, as in **“Upload CV Lima.pdf.”** It asks first unless your words are about just that: a picture, as in **“Add the photo here”**, or a file by its name. It never picks hidden files or anything in your Library folder. Many sites upload a file as soon as it is picked.
 
 ## Choose a provider
 
@@ -77,7 +91,7 @@ Right-click the Cueglide logo, click the gear next to **Apps**, choose a provide
 | Claude Code via MCP | Connects to a tool in the official, interactive Claude Code client. Follow the steps below. |
 | OpenAI API key | Uses the Responses API with `gpt-6.1-terra`. OpenAI bills API usage separately. |
 
-**ChatGPT** requires a recent Codex CLI in `~/.local/bin`, Homebrew, the standalone installation or Codex.app. Check `codex login status`. Cueglide uses `gpt-6.1-terra` with ChatGPT’s Fast speed when your account offers them. Fast replies sooner and [uses more of your plan](https://learn.chatgpt.com/docs/agent-configuration/speed). To avoid that, turn on **Save plan usage with slower ChatGPT replies** under **Screen control**. Otherwise the installed client’s own settings choose the model. It runs ephemeral read-only threads. Codex and Claude Code are subject to plan limits and workspace policies. Neither requires pasting a subscription token into Cueglide.
+**ChatGPT** requires a recent Codex CLI in `~/.local/bin`, Homebrew, the standalone installation or Codex.app. Check `codex login status`. Cueglide uses `gpt-6.1-terra` with ChatGPT’s Fast speed when your account offers them. Fast replies sooner and [uses more of your plan](https://learn.chatgpt.com/docs/agent-configuration/speed). To avoid that, turn on **Save plan usage with slower ChatGPT replies** under **Screen control**. Otherwise the installed client’s own settings choose the model. It runs ephemeral read-only threads. Your own MCP servers, plugins, hooks and notifications for Codex stay out of them. Every picture stays in a conversation and counts again with each reply. So once one gets long, the model writes short notes and Cueglide goes on in a new one. Codex and Claude Code are subject to plan limits and workspace policies. Neither requires pasting a subscription token into Cueglide.
 
 **Claude Code** works through [MCP](https://code.claude.com/docs/en/mcp). Sign in directly in the unmodified Claude Code client. The launcher checks for Claude account sign-in with `claude auth status`. Check your workspace’s usage and billing limits before continuing.
 
@@ -102,7 +116,7 @@ During a task, your selected provider can receive the following information.
 
 Audio stays on your Mac. Cueglide asks for permission separately for each provider. API and ChatGPT approvals persist until you switch modes. Claude Code connects through a local, same-user socket.
 
-Cueglide saves the finished paper from a browser drawing. It keeps no other pictures or transcript files. The connected client may keep a transcript, including screen images. Its settings and workspace retention policies apply. API mode sets `store: false`. OpenAI’s own [data policy](https://developers.openai.com/api/docs/guides/your-data) still applies.
+Cueglide saves the finished paper from a browser drawing, and a screenshot where you asked for one. It holds up to four pictures for drawing or attaching in memory, and writes one to a temporary folder when it attaches it. It deletes that file the next time it attaches one, if a day has passed. It keeps no other pictures or transcript files. The connected client may keep a transcript, including screen images. Its settings and workspace retention policies apply. API mode sets `store: false`. OpenAI’s own [data policy](https://developers.openai.com/api/docs/guides/your-data) still applies.
 
 Password managers are left out of every picture and are never clicked. Anything else on that display can be seen, so close what you don’t want to share. macOS shows its recording indicator the whole time.
 
@@ -115,16 +129,20 @@ The model is told to ask before it sends, posts, buys, deletes, installs, runs a
 - buttons such as Send, Pay, Delete, Install or Allow, and dropping something on the Trash
 - Return in a chat, a terminal, or a code editor that might have its terminal selected
 - typing a card number or a Social Security number
+- picking a file that you haven’t named, or that you haven’t agreed to
 
 It never types into a password field. You sign in and solve CAPTCHAs yourself.
 
-Say **“confirm”** or click **Confirm**. An approval covers one step of the kind it described, in the same window. Saying anything else changes the plan. If the button changed while you were deciding, Cueglide looks again.
+It doesn’t ask about what you have just told it to do if that can be undone, such as saving a screenshot, closing its own tabs or clearing a drawing it made.
+
+Say **“confirm”** or click **Confirm**. An approval covers one step of the kind it described, in the same window. If something you agreed to delete is still there, Cueglide can try another way within a minute without a second question. Saying anything else changes the plan. If the button changed while you were deciding, Cueglide looks again.
 
 These checks can miss something. A web page can also try to trick the model with text of its own. Stay close, and don’t use screen control for things you couldn’t undo.
 
 ## While it works
 
-- **The microphone stays on** during a task and for 12 to 30 seconds after an answer, so you can just go on talking. Click the logo to end it sooner.
+- **The microphone stays on** during a task and for 12 to 30 seconds after an answer, so you can just go on talking. Click the logo to end it sooner. After a quick command it listens for about three more seconds, in case the sentence goes on.
+- **Take your time to speak.** If a sentence sounds unfinished, Cueglide waits a little for the rest. “Um” or “okay” on its own changes nothing.
 - **While your Mac plays sound**, a video could be mistaken for you. Start with “actually”, “no”, “wait”, “stop” or “hey”, and approve with the button. Headphones don’t change this.
 - **Use the mouse or keyboard** whenever you like. Cueglide waits until you have finished, then looks again.
 - **A task stops** after 15 minutes or 80 turns. Say “continue” to go on.
@@ -134,5 +152,7 @@ These checks can miss something. A web page can also try to trick the model with
 `scripts/check` runs these rules against a pretend desktop, a scripted model and a local server, and rehearses a whole session between the panel and the helper. It also tests the local Claude MCP interface and a stand-in for Codex. No provider account is used.
 
 To test a real subscription after `scripts/check`, run `target/debug/cueglide-helper --test-subscription chatgpt`. For Claude Code, launch `target/debug/cueglide-helper --claude`, ask it to call `cueglide_listen`, then run `target/debug/cueglide-helper --test-subscription claude` from another terminal. Both probes consume plan usage, use a generated image and check a proposed action and a follow-up. They never capture the display or post input.
+
+`scripts/test-desktop --studio` uses the real screen, mouse and file chooser with a small test window. A stand-in for Codex sends the plans, and nothing leaves your Mac. The checks on GitHub run it for every pull request and keep a picture of the result, so you don’t have to give up your screen for it.
 
 `scripts/test-desktop --screen` tests the API-key version only. It sends display images to OpenAI and controls a temporary Mac window. Run only with a configured API key on a display safe to share.

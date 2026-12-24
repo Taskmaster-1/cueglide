@@ -45,7 +45,10 @@ private final class PretendDesktop: ScreenDesktop {
       jpeg: Data("picture \(pictures)".utf8), size: CGSize(width: 1000, height: 600),
       display: CGRect(x: 0, y: 0, width: 2000, height: 1200), outline: outline)
   }
-  func settle(_ pace: ScreenPace, since: TimeInterval) async throws {}
+  var settles: [ScreenPace] = []
+  func settle(_ pace: ScreenPace, since: TimeInterval) async throws { settles.append(pace) }
+  var hasChanged: () -> Bool = { false }
+  var isOutdated: Bool { hasChanged() }
   func shifted(_ pixel: CGPoint) -> Bool {
     shifts -= 1
     return shifts >= 0
@@ -123,6 +126,46 @@ private final class PretendDesktop: ScreenDesktop {
     reuses.append(reusing)
     return reusing && isOpen
   }
+  // Tabs of its own, and one that asks something first.
+  var tabs = (closed: 0, left: 0)
+  func closeTabs() async -> (closed: Int, left: Int) {
+    log.append("close tabs")
+    return tabs
+  }
+  var photo: CGImage?
+  func capture(_ area: CGRect, in picture: ScreenPicture) async throws -> CGImage {
+    guard let photo else {
+      throw TaskFailure("Couldn’t take a picture of that part of the screen.")
+    }
+    log.append("capture \(Int(area.minX)),\(Int(area.minY)) \(Int(area.width))x\(Int(area.height))")
+    return photo
+  }
+  var free: (CGRect) -> CGRect? = { $0 }
+  func space(in area: CGRect, of picture: ScreenPicture, ratio: CGFloat) -> CGRect? { free(area) }
+  // Every line that was drawn, and what gets in the way of one.
+  var drawn: [[CGPoint]] = []
+  var draws: (Int) throws -> Int? = { _ in nil }
+  var isPen: (Int) -> Bool = { _ in true }
+  func draw(_ line: [CGPoint], in picture: ScreenPicture, keepGoing: @escaping () -> Bool)
+    async throws -> Int
+  {
+    // As many of its points as the test says, or all of them.
+    let part = try draws(drawn.count)
+    guard part != nil || keepGoing() else { return 0 }
+    drawn.append(Array(line.prefix(part ?? line.count)))
+    return part ?? line.count
+  }
+  func shows(_ line: [CGPoint]) async throws -> Bool { isPen(drawn.count) }
+  // How many lines are left after the user cleared the page or undid some.
+  var left = Int.max
+  func kept(_ lines: [[CGPoint]]) -> Int { min(left, lines.count) }
+  // What a busy app has left out.
+  var gaps: [[CGPoint]] = []
+  func gaps(in lines: [[CGPoint]]) async throws -> [[CGPoint]] { gaps }
+  func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {
+    if let problem { throw TaskFailure(problem) }
+    log.append("choose \(file.lastPathComponent)")
+  }
   func close() async { closed += 1 }
 }
 
@@ -148,7 +191,12 @@ private final class PretendModel: ScreenModel {
   // conversation survives that.
   var endless: [Int: Bool] = [:]
   private var stopped = false
-  func interrupt() { stopped = true }
+  var interrupts = 0
+  func interrupt() {
+    stopped = true
+    interrupts += 1
+  }
+  var survivesInterrupts = false
   // What it has written so far, a moment apart, before a turn is complete.
   var drafts: [Int: [() -> String?]] = [:]
   func respond(_ input: [[String: Any]], drafting: @escaping @MainActor (String) -> Void)
@@ -189,9 +237,10 @@ private final class Stage {
   var answers: [String] = []
   private(set) lazy var ears = Ears(
     inbox: inbox, emit: { [unowned self] in heard($0, $1) }, playing: { [unowned self] in playing })
+  var pictures: Pictures?
   private(set) lazy var agent = ScreenAgent(
     desktop: desktop, model: model, ears: ears, emit: { [unowned self] in heard($0, $1) },
-    limits: .init(turns: 6, seconds: 30))
+    limits: .init(turns: 6, seconds: 30), pictures: pictures)
 
   private func heard(_ type: String, _ text: String) {
     events.append(text.isEmpty ? type : "\(type) \(text)")
@@ -300,6 +349,16 @@ enum ScreenTests {
     } else if !second.calls.isEmpty || second.text != "LIME 472" {
       throw TaskFailure("Unexpected follow-up.")
     }
+    if ProcessInfo.processInfo.environment["CUEGLIDE_TEST_CASE"] == "long" {
+      let more = [["role": "user", "content": "Simulation goes on."]]
+      do {
+        _ = try await model.respond(more)
+        throw TaskFailure("The conversation did not end.")
+      } catch let end as ConversationLost where end.notes == "Blue costs 4." {}
+      guard try await model.respond(more).text == "LIME 472" else {
+        throw TaskFailure("The new conversation did not go on.")
+      }
+    }
     print("Passed synthetic image, action and follow-up for " + provider.title)
   }
 
@@ -334,6 +393,7 @@ enum ScreenTests {
     try await recovery()
     try await listening()
     try await interruptions()
+    try await secondLooks()
     try await readings()
     try await controls()
     questions()
@@ -342,9 +402,8 @@ enum ScreenTests {
     try await subscriptions()
     try await batches()
     try await strokes()
-    TabTests.check()
+    try await sketches()
     try await browserDrawing()
-    try await DrawingTests.check()
     try await connection()
   }
 
@@ -500,6 +559,7 @@ enum ScreenTests {
     expect(!LiveScreen.matters([CGRect(x: 5, y: 5, width: 2, height: 20)], in: screen))
     expect(LiveScreen.matters([CGRect(x: 0, y: 0, width: 300, height: 200)], in: screen))
     motion(in: screen)
+    samples()
 
     func drawn(_ text: String) -> CGImage {
       let context = CGContext(
@@ -969,6 +1029,32 @@ enum ScreenTests {
       s.model.told(6).contains("user: and invite Ana")
         && s.model.told(6).hasSuffix("user: continue"))
 
+    // A long conversation ends on purpose. The next one gets its notes and hears
+    // what came of the last step.
+    let full = Stage()
+    full.plan(
+      { steps(button) }, { tool("controls", ["steps": "press 9"]) },
+      { throw ConversationLost(notes: "Blue costs 4.") }, { words("Blue.") }, { words("Red.") })
+    expect(try await full.run("which one is cheaper") == "Blue.")
+    let record = """
+      assistant: Steps so far: clicking “Options”.
+      What came of the last one: Stopped at line 1 of 1:
+      """
+    expect(full.model.told(3).contains(record), full.model.told(3))
+    expect(full.model.told(3).contains("\nMy notes: Blue costs 4.\nuser: which one is cheaper"))
+    expect(try await full.run("and the other") == "Red.")
+    expect(!full.model.told(4).contains("came of") && !full.model.told(4).contains("notes"))
+    // Only the newest result counts, and none from the request before.
+    full.plan(
+      { tool("controls", ["steps": "press 9"]) }, { steps(button) }, { throw ConversationLost() },
+      { tool("controls", ["steps": "say Green."]) })
+    expect(try await full.run("open the green one") == "Green.")
+    expect(!full.model.told(8).contains("came of"), full.model.told(8))
+    expect(!full.model.told(8).contains("notes"), full.model.told(8))
+    full.plan({ throw ConversationLost() }, { words("Closed.") })
+    expect(try await full.run("close it") == "Closed.")
+    expect(!full.model.told(10).contains("came of"), full.model.told(10))
+
     let long = Stage()
     long.model.turns = Array(repeating: { steps(.wait) }, count: 6)
     expect(try await long.run().contains("taking a while"))
@@ -1320,6 +1406,368 @@ enum ScreenTests {
     }
   }
 
+  // Pictures from the screen, drawn by hand, given to an app or kept as a file.
+  private static func sketches() async throws {
+    let home = URL.temporaryDirectory.appending(path: "cueglide-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    for name in ["Desktop", "Documents"] {
+      try FileManager.default.createDirectory(
+        at: home.appending(path: name), withIntermediateDirectories: true)
+    }
+    try Data("text".utf8).write(to: home.appending(path: "Documents/CV Lima.pdf"))
+    // Sixty lines of three points.
+    let lines = (0..<60).map { line in
+      [0, 0.5, 1].map { CGPoint(x: $0, y: CGFloat(line) / 59) }
+    }
+    func plan(_ lines: [String]) -> ScreenReply {
+      tool("controls", ["steps": lines.joined(separator: "\n")])
+    }
+    func plan(_ lines: String...) -> ScreenReply { plan(lines) }
+    func stage(saved: Bool = true) throws -> Stage {
+      let s = Stage()
+      s.desktop.photo = PictureTests.sketch()
+      let pictures = Pictures(
+        home: home, folder: home.appending(path: "Private"), trace: { _ in lines })
+      if saved { _ = try pictures.add(PictureTests.sketch(), as: "Photo") }
+      s.pictures = pictures
+      return s
+    }
+
+    // The photo on one page, then drawn on another. Nothing here needs a question.
+    let whole = try stage(saved: false)
+    whole.plan(
+      { plan("save 100,100 400,400 as Photo", "open https://draw.example") },
+      { plan("key P", "draw Photo in 200,100 800,500", "say There you go.") })
+    expect(try await whole.run() == "There you go." && whole.desktop.pictures == 2)
+    expect(
+      whole.desktop.log == ["capture 100,100 300x300", "open https://draw.example", "press P"],
+      "\(whole.desktop.log)")
+    // Square, as large as it fits, and in the middle.
+    expect(whole.desktop.drawn.count == 60 && whole.reviews.isEmpty)
+    expect(
+      whole.desktop.drawn[0] == [300, 500, 700].map { CGPoint(x: $0, y: 100) }
+        && whole.desktop.drawn[59][0] == CGPoint(x: 300, y: 500))
+    expect(whole.events.contains("step Drawing “Photo”, 50%"))
+
+    // Speaking stops it between two points. The same line goes on from there.
+    let spoken = try stage()
+    spoken.desktop.draws = { line in
+      guard line == 20, spoken.desktop.log.isEmpty else { return nil }
+      spoken.desktop.log.append("spoke")
+      spoken.inbox.push("hold")
+      Task { spoken.inbox.push("say\tactually wait") }
+      return 2
+    }
+    let draw = "draw Photo in 200,100 800,500"
+    spoken.plan({ plan(draw) }, { words("Waiting.") })
+    expect(try await spoken.run() == "Waiting." && spoken.desktop.drawn.count == 21)
+    let told = spoken.model.told(1)
+    expect(told.contains("the user started speaking. 20 of 60 lines are drawn."), told)
+    spoken.plan({ plan(draw, "say Done.") })
+    expect(try await spoken.run("go on") == "Done.")
+    let marks = spoken.desktop.drawn
+    // The line it was in goes on where it ended.
+    expect(
+      marks.count == 61 && marks[20].map(\.x) == [300, 500] && marks[21].map(\.x) == [500, 700])
+    expect(marks[21][0].y == marks[20][0].y && marks[60][0].y == 500)
+    // Then it starts over, and so it does in another place.
+    spoken.plan({ plan(draw, "say Again.") })
+    _ = try await spoken.run("once more")
+    expect(spoken.desktop.drawn.count == marks.count + 60)
+
+    // The page was cleared before it goes on, or some of it undone.
+    for (left, first) in [(0, 0), (12, 12), (30, 30), (31, 30)] {
+      let s = try stage()
+      s.desktop.draws = { line in
+        guard line == 30, s.desktop.log.isEmpty else { return nil }
+        s.desktop.log.append("spoke")
+        s.inbox.push("say\tstart over")
+        return 2
+      }
+      s.plan({ plan(draw) }, { plan(draw, "say Done.") })
+      let next = s.model.turns[1]
+      s.model.turns[1] = {
+        s.desktop.left = left
+        return try next()
+      }
+      expect(try await s.run() == "Done.")
+      // Thirty lines and the first half of another one were there.
+      let again = Array(s.desktop.drawn.dropFirst(31))
+      expect(again.count == 60 - first && again[0][0].y == s.desktop.drawn[first][0].y, "\(left)")
+      expect(again[0].map(\.x) == (left == 31 ? [500, 700] : [300, 500, 700]), "\(again[0])")
+    }
+
+    // A noise or a bumped desk makes it wait, and it goes on by itself. The
+    // user working there stops it.
+    for (cause, isStopped) in [("noise", false), ("pointer", false), ("click", true)] {
+      let s = try stage()
+      s.desktop.acted = cause == "click"
+      s.desktop.draws = { line in
+        guard line == 30, s.desktop.log.isEmpty else { return nil }
+        s.desktop.log.append(cause)
+        if cause == "noise" {
+          s.inbox.push("hold")
+          Task {
+            try? await Task.sleep(for: .milliseconds(30))
+            s.inbox.push("resume")
+          }
+        } else {
+          s.desktop.activity = cause == "click" ? .input : .pointer
+        }
+        return 2
+      }
+      s.plan({ plan(draw, "say Done.") }, { words("Stopped.") })
+      expect(try await s.run() == (isStopped ? "Stopped." : "Done."), cause)
+      if isStopped {
+        expect(s.model.told(1).contains("the user used the mouse or keyboard. 30 of 60 lines"))
+      } else {
+        let ends = s.desktop.drawn.filter { $0.last?.x == 700 }
+        expect(ends.count == 60 && s.desktop.drawn.count == 61, cause)
+      }
+    }
+
+    // What a busy app has left out is drawn again, unless something is in the way
+    // by then or the user is speaking.
+    let gaps = (0..<3).map { [CGPoint(x: 300, y: 200 + $0), CGPoint(x: 400, y: 200 + $0)] }
+    for (cause, count) in [("", 3), ("covered", 0), ("spoke", 1), ("window", 1)] {
+      let s = try stage()
+      s.desktop.gaps = gaps
+      s.desktop.draws = { line in
+        if line == 59, cause == "covered" { s.desktop.free = { $0.insetBy(dx: 30, dy: 0) } }
+        guard line == 61 else { return nil }
+        if cause == "window" { throw TaskFailure("another window came in the way.") }
+        if cause == "spoke" { s.inbox.push("say\tthank you") }
+        return cause == "spoke" ? 1 : nil
+      }
+      s.plan({ plan(draw, "say Done.") }, { words("You’re welcome.") })
+      expect(try await s.run() == (cause == "spoke" ? "You’re welcome." : "Done."), cause)
+      let last = s.desktop.drawn.dropFirst(60).filter { $0.count == 2 }
+      expect(Array(last) == Array(gaps.prefix(count)), "\(cause) \(last)")
+    }
+
+    // With the wrong tool nothing shows up, and it says so after one line.
+    let wrong = try stage()
+    wrong.desktop.isPen = { _ in false }
+    wrong.plan({ plan(draw, "say Done.") }, { words("No pen.") })
+    expect(try await wrong.run() == "No pen." && wrong.desktop.drawn.count == 1)
+    expect(wrong.model.told(1).contains("Select a pen or pencil first."))
+    wrong.desktop.isPen = { _ in true }
+    wrong.plan({ plan(draw, "say Done.") })
+    expect(try await wrong.run() == "Done." && wrong.desktop.drawn.count == 61)
+    // Something came up in between. It goes back to the last line it is sure of.
+    let covered = try stage()
+    covered.desktop.isPen = { $0 < 50 }
+    covered.plan({ plan(draw) }, { plan(draw, "say Done.") })
+    let last = covered.model.turns[1]
+    covered.model.turns[1] = {
+      covered.desktop.isPen = { _ in true }
+      return try last()
+    }
+    expect(try await covered.run() == "Done.")
+    expect(covered.model.told(1).contains("don’t show up any more. 25 of 60 lines are drawn."))
+    expect(covered.desktop.drawn.count == 50 + 35, "\(covered.desktop.drawn.count)")
+    let blocked = try stage()
+    blocked.desktop.draws = { line in
+      if line == 3 { throw TaskFailure("another window came in the way.") }
+      return nil
+    }
+    blocked.plan({ plan(draw) }, { words("Ok.") })
+    _ = try await blocked.run()
+    expect(blocked.model.told(1).contains("another window came in the way. 3 of 60 lines"))
+
+    // No picture of that name, no room, and corners from another picture.
+    let refused: [(String, [String])] = [
+      ("there is no picture called “Mona”.", ["draw Mona in 200,100 800,500"]),
+      ("a point is outside the picture, which is 1000 by 600", ["draw Photo in 200,100 1200,500"]),
+      ("a point is outside the picture, which is 1000 by 600", ["save 200,100 300,700 as A"]),
+      ("too little free space", ["draw Photo in 200,100 260,500"]),
+      ("the corners were for the window before", ["open https://a.example", draw]),
+      ("the corners were for the picture before", ["key P", "save 100,100 400,400 as A"]),
+      ("a file can go to ~/Desktop", ["save 100,100 400,400 as ~/Library/A.png"]),
+      ("there is no file “~/Documents/None.pdf”", ["attach ~/Documents/None.pdf"]),
+      ("no tab that you opened is still there.", ["close tabs"]),
+    ]
+    for (reason, lines) in refused {
+      let s = try stage()
+      s.plan({ plan(lines.joined(separator: "\n")) }, { words("Ok.") })
+      _ = try await s.run()
+      expect(s.model.told(1).contains(reason), s.model.told(1))
+      expect(s.desktop.drawn.isEmpty && s.reviews.isEmpty, reason)
+    }
+    // The page moved on since the picture. A video never stops, so it counts later.
+    let moving = try stage()
+    moving.desktop.shifts = 2
+    let save = "save 100,100 400,400 as ~/Desktop/Face.png"
+    moving.plan({ plan(save) }, { plan(save) }, { plan(save, "say Saved.") })
+    expect(try await moving.run() == "Saved." && moving.desktop.log.count == 1)
+    // A name that is taken. The model should not tell the user the wrong one.
+    moving.plan({ plan(save, "say Saved.") }, { words("It’s Face 2.") })
+    expect(try await moving.run() == "It’s Face 2.")
+    expect(moving.model.told(moving.model.inputs.count - 1).contains("as “Face 2.png”"))
+
+    // The picture the user pointed at goes in without a question. Another file
+    // of theirs doesn’t, and an approval has to name it.
+    let own = try stage()
+    own.desktop.later = [control(.button, "Choose file")]
+    own.plan({ plan("press \"Choose file\"", "attach Photo", "say Added.") })
+    expect(try await own.run("add the photo here") == "Added." && own.reviews.isEmpty)
+    // It waits for the chooser by itself.
+    expect(own.desktop.log.count == 2 && own.desktop.log[1] == "choose Photo.png")
+    expect(own.desktop.settles.allSatisfy { $0.react != ScreenPace.between.react })
+    // A page could ask for a picture of the screen, too. It can be the one from
+    // the request before.
+    for (said, before, isAsked) in [
+      ("fill in this form", nil, true), ("look at this photo", nil, true),
+      ("don’t add a photo", nil, true), ("put the picture in my story", nil, false),
+      ("upload it here", "take a screenshot of the chart", false),
+      ("upload it here", "open the chart", true),
+    ] as [(String, String?, Bool)] {
+      let s = try stage()
+      s.answers = ["reply\tno"]
+      s.plan({ plan("say Ok.") }, { plan("attach Photo", "say Added.") }, { words("Ok.") })
+      if let before { _ = try await s.run(before) } else { s.model.turns.removeFirst() }
+      _ = try await s.run(said)
+      expect(
+        s.reviews == (isAsked ? ["Give the file “Photo.png” to Sample?"] : [])
+          && s.desktop.log == (isAsked ? [] : ["choose Photo.png"]), "\(said) \(s.reviews)")
+    }
+    // “It” isn’t one that a page asked for only now.
+    let sly = try stage()
+    sly.answers = ["reply\tno"]
+    sly.plan(
+      { plan("say Ok.") }, { plan("save 100,100 400,400 as Mail", "attach Mail", "say Added.") },
+      { words("Ok.") })
+    _ = try await sly.run("take a screenshot of the chart")
+    _ = try await sly.run("upload it here")
+    expect(sly.reviews == ["Give the file “Mail.png” to Sample?"], "\(sly.reviews)")
+    expect(sly.desktop.log == ["capture 100,100 300x300"], "\(sly.desktop.log)")
+    let file = "attach ~/Documents/CV Lima.pdf"
+    let question = "Give the file “CV Lima.pdf” to Sample?"
+    let asked: [(said: String, step: String, answers: [String], isGiven: Bool)] = [
+      ("Fill in this form", "", ["confirm"], true),
+      ("Fill in this form", "", ["reply\tno"], false),
+      ("Upload my CV Lima here", "", [], true),
+      ("Don’t upload CV Lima yet", "", ["reply\tno"], false),
+      ("Open CV Lima", "", ["reply\tno"], false),
+      ("Send Ana my CV Lima", "", [], true),
+      ("Email Ana about the CV Lima", "", ["reply\tno"], false),
+      ("Message Ana that the CV Lima is late", "", ["reply\tno"], false),
+      ("Message Ana the CV Lima is late", "", ["reply\tno"], false),
+      ("Open my CV Lima and send Ana a message", "", ["reply\tno"], false),
+      ("The CV Lima is done, so send the CV Lima to Ana", "", [], true),
+      ("Fill in this form", "Upload CV Lima.pdf to jobs.example", ["confirm"], true),
+      ("Fill in this form", "Submit the form with CV Lima.pdf", ["confirm"], true),
+      ("Fill in this form", "Upload your photo to jobs.example", ["confirm", "reply\tno"], false),
+      ("Fill in this form", "Delete CV Lima.pdf", ["confirm", "reply\tno"], false),
+      ("Summarize the attached CV Lima", "", ["reply\tno"], false),
+      ("Download the attachment about CV Lima", "", ["reply\tno"], false),
+      ("Attach my cover letter instead of CV Lima", "", ["reply\tno"], false),
+    ]
+    for (said, step, answers, isGiven) in asked {
+      let s = try stage()
+      s.answers = answers
+      s.plan({ plan((step.isEmpty ? [] : ["confirm " + step]) + [file]) }, { words("Ok.") })
+      _ = try await s.run(said)
+      let reviews = (step.isEmpty ? [] : [step + "?"]) + [question]
+      expect(s.reviews == Array(reviews.prefix(answers.count)), "\(said) \(s.reviews)")
+      expect(s.desktop.log == (isGiven ? ["choose CV Lima.pdf"] : []), said + " " + step)
+    }
+    // The first try didn’t work. That takes no second question, unless it goes
+    // to another app.
+    let twice = try stage()
+    twice.answers = ["confirm", "reply\tno"]
+    twice.desktop.problem = "no file chooser is open."
+    twice.plan(
+      { plan([file]) },
+      {
+        twice.desktop.problem = nil
+        return plan([file])
+      },
+      {
+        twice.desktop.focused.bundle = "com.example.other"
+        return plan([file])
+      }, { words("Ok.") })
+    _ = try await twice.run()
+    expect(twice.reviews == [question, question] && twice.desktop.log == ["choose CV Lima.pdf"])
+    // The next request starts over, in the first app too.
+    twice.desktop.focused = try stage().desktop.focused
+    twice.answers = ["reply\tno"]
+    twice.plan({ plan([file]) }, { words("Ok.") })
+    _ = try await twice.run()
+    expect(twice.reviews.count == 3 && twice.desktop.log.count == 1)
+    // An approval is for the app that was in front.
+    let moved = try stage()
+    moved.answers = ["confirm", "reply\tno"]
+    moved.plan(
+      { plan("confirm Upload CV Lima.pdf to jobs.example") },
+      {
+        moved.desktop.focused.bundle = "com.example.other"
+        return plan([file])
+      }, { words("Ok.") })
+    _ = try await moved.run()
+    expect(moved.reviews.last == question && moved.desktop.log.isEmpty, "\(moved.reviews)")
+
+    // Its own tabs.
+    let tabs = try stage()
+    tabs.desktop.tabs = (3, 0)
+    tabs.plan({ plan("close tabs", "say Closed.") })
+    expect(try await tabs.run() == "Closed." && tabs.reviews.isEmpty)
+    tabs.desktop.tabs = (2, 1)
+    tabs.plan({ plan("close tabs", "say Closed.") }, { words("One is left.") })
+    expect(try await tabs.run() == "One is left.")
+    expect(tabs.model.told(2).contains("1 of your tabs didn’t close."))
+
+    // Someone who wants a question before every step gets one for each of these.
+    let careful = try stage()
+    careful.model.reviewsActions = true
+    careful.desktop.tabs = (1, 0)
+    careful.answers = ["confirm", "confirm", "confirm", "reply\tno"]
+    careful.plan(
+      {
+        plan(
+          "save 100,100 400,400 as Face", "save 100,100 400,400 as ~/Desktop/B.png", draw,
+          "attach Photo", "close tabs")
+      }, { words("Ok.") })
+    _ = try await careful.run()
+    expect(
+      careful.reviews == [
+        "Save a picture of the screen as “~/Desktop/B.png”?",
+        "Draw “Photo” with the mouse in Sample?", "Give the file “Photo.png” to Sample?",
+        "Close the browser tabs I opened?",
+      ], "\(careful.reviews)")
+    expect(!careful.desktop.log.contains("close tabs") && careful.desktop.drawn.count == 60)
+
+    // It agreed to a deletion, the first way had no effect, and it tries another.
+    let portrait = "Delete the freehand portrait from the whiteboard"
+    for (second, count) in [
+      ("Delete the selected freehand portrait from the whiteboard?", 1),
+      ("Delete all portraits from the whiteboard", 2), ("Send the freehand portrait", 2),
+    ] {
+      let s = try stage()
+      s.answers = ["confirm", "confirm"]
+      s.plan(
+        { plan("confirm " + portrait, "key BACKSPACE") }, { plan("confirm " + second, "key P") },
+        { words("Ok.") })
+      _ = try await s.run()
+      expect(s.reviews.count == count && s.desktop.log.count == 2, "\(s.reviews)")
+    }
+    // Not in another window, and not once it is used up.
+    for change in ["window", "used"] {
+      let s = try stage()
+      s.answers = ["confirm", "confirm"]
+      let click = ScreenTarget(label: "Delete", role: "AXButton", app: "Sample")
+      s.desktop.target = click
+      s.plan(
+        { plan("confirm " + portrait, "key BACKSPACE") },
+        {
+          if change == "window" { s.desktop.focused.window = "Another board" }
+          return change == "used" ? steps(button) : plan("confirm " + portrait)
+        }, { change == "used" ? plan("confirm " + portrait) : words("Ok.") }, { words("Ok.") })
+      _ = try await s.run()
+      expect(s.reviews.count == 2, change + " \(s.reviews)")
+    }
+  }
+
   private static func controls() async throws {
     let names: [(Outline.Kind, String)] = [
       (.field, "Email"), (.field, "City"), (.checkbox, "Keep a copy"), (.choice, "Country"),
@@ -1450,15 +1898,16 @@ enum ScreenTests {
     expect(blank.model.told(2).contains("no list of controls"))
   }
 
+  private static func control(_ kind: Outline.Kind, _ label: String) -> Outline.Control {
+    Outline.Control(
+      element: AXUIElementCreateApplication(10092), role: "", kind: kind, label: label)
+  }
+
   // A whole job in one reply: other pages, controls that turn up later, and a
   // check of the result.
   private static func plans(_ form: () -> Stage, _ plan: @escaping (String) -> ScreenReply)
     async throws
   {
-    func control(_ kind: Outline.Kind, _ label: String) -> Outline.Control {
-      Outline.Control(
-        element: AXUIElementCreateApplication(10092), role: "", kind: kind, label: label)
-    }
     let mail = form()
     mail.desktop.later = [control(.field, "Subject"), control(.button, "Send")]
     mail.desktop.shown = ["Message sent"]
@@ -1964,6 +2413,98 @@ enum ScreenTests {
     }
   }
 
+  // A page that fills in while the model has only just started.
+  private static func secondLooks() async throws {
+    let stage = Stage()
+    stage.model.survivesInterrupts = true
+    stage.desktop.hasChanged = { true }
+    stage.desktop.outline = nil
+    stage.desktop.words = "Two radios."
+    (stage.model.endless[0], stage.model.endless[1]) = (true, true)
+    stage.plan({ words("The blue one.") })
+    expect(try await stage.run("summarize this page") == "The blue one.")
+    // Twice at most. The words of the request go only once.
+    expect(stage.model.inputs.count == 3 && stage.desktop.pictures == 3)
+    expect(stage.model.told(0).contains("Two radios."), stage.model.told(0))
+    for turn in 1...2 {
+      let told = stage.model.told(turn)
+      expect(told.hasPrefix("developer: The screen has changed since that picture."), told)
+      expect(told.contains("(The same as before.)") && !told.contains("summarize"), told)
+    }
+    // What the user says comes first, and brings a new picture anyway.
+    let spoken = Stage()
+    spoken.model.survivesInterrupts = true
+    spoken.model.endless[0] = true
+    spoken.desktop.hasChanged = { [spoken] in
+      if spoken.model.inputs.count == 1 { spoken.inbox.push("say\tno, the red one") }
+      return true
+    }
+    spoken.plan({ words("The red one.") })
+    expect(try await spoken.run("open it") == "The red one.")
+    expect(spoken.model.inputs.count == 2 && !spoken.model.told(1).contains("has changed"))
+    // It would cost this model its conversation.
+    let other = Stage()
+    other.desktop.hasChanged = { true }
+    other.model.drafts[0] = [{ nil }, { nil }]
+    other.plan({ words("Ok.") })
+    expect(try await other.run() == "Ok." && other.model.interrupts == 0)
+    // A plan that is under way changes the screen itself.
+    let moving = Stage()
+    moving.model.survivesInterrupts = true
+    moving.desktop.hasChanged = { !moving.desktop.log.isEmpty }
+    moving.model.drafts[0] = [{ "key A\nkey L" }, { nil }, { nil }]
+    moving.plan({ tool("controls", ["steps": "key A\nkey L\nsay Ok."]) }, { words("Ok.") })
+    expect(try await moving.run() == "Ok.")
+    expect(moving.desktop.log == ["press A", "press L"] && moving.model.interrupts == 0)
+  }
+
+  // What looks different in a frame, whatever macOS drew again.
+  private static func samples() {
+    func sample(_ dark: [CGRect]) -> ScreenSample {
+      var new: CVPixelBuffer?
+      CVPixelBufferCreate(nil, 1478, 956, kCVPixelFormatType_32BGRA, nil, &new)
+      let buffer = new!
+      CVPixelBufferLockBaseAddress(buffer, [])
+      let context = CGContext(
+        data: CVPixelBufferGetBaseAddress(buffer), width: 1478, height: 956, bitsPerComponent: 8,
+        bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+          | CGBitmapInfo.byteOrder32Little.rawValue)!
+      context.setFillColor(.white)
+      context.fill(CGRect(x: 0, y: 0, width: 1478, height: 956))
+      context.setFillColor(.black)
+      for rect in dark {
+        // Pictures count from the top.
+        context.fill(
+          CGRect(x: rect.minX, y: 956 - rect.maxY, width: rect.width, height: rect.height))
+      }
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+      return ScreenSample(buffer)!
+    }
+    let blank = sample([])
+    let size = CGSize(width: 1478, height: 956)
+    expect(blank.changes(since: sample([])).isEmpty)
+    let spinner = sample([CGRect(x: 660, y: 340, width: 18, height: 18)]).changes(since: blank)
+    expect(!spinner.isEmpty && !LiveScreen.matters(spinner, in: size), "\(spinner)")
+    expect(spinner.reduce(.null) { $0.union($1) } == CGRect(x: 656, y: 336, width: 32, height: 32))
+    let list = sample([CGRect(x: 0, y: 0, width: 160, height: 80)]).changes(since: blank)
+    expect(list.count == 5 && list[0] == CGRect(x: 0, y: 0, width: 160, height: 16), "\(list)")
+    expect(
+      LiveScreen.matters(list, in: size)
+        && LiveScreen.matters(
+          blank.changes(since: sample([CGRect(x: 0, y: 0, width: 160, height: 80)])), in: size)
+    )
+    // The last row and column are no exception.
+    expect(!sample([CGRect(x: 1472, y: 950, width: 6, height: 6)]).changes(since: blank).isEmpty)
+    // What keeps moving, like a video, doesn’t make a picture out of date.
+    var motion = ScreenMotion()
+    let video = CGRect(x: 100, y: 100, width: 700, height: 400)
+    for time in stride(from: 9.0, to: 10, by: 0.04) { motion.add([video], in: size, at: time) }
+    expect(motion.area(of: [video], in: size, at: 10) == 0)
+    expect(motion.area(of: [video], in: size, at: 12) > 0.19)
+    expect(motion.area(of: list, in: size, at: 10) > 0.008)
+  }
+
   // A video that was playing before a step doesn’t hold it up.
   private static func motion(in screen: CGSize) {
     let video = CGRect(x: 100, y: 100, width: 700, height: 400)
@@ -1987,10 +2528,12 @@ enum ScreenTests {
     expect(stopped.lastChange(since: 10) == 0)
     play(10.2, 10.5, in: &stopped)
     expect(stopped.lastChange(since: 10) > 10.4)
-    // Without details, the whole display counts.
+    // The first frame is all new. One that looks the same is not.
     var whole = ScreenMotion()
     play(5, 10, in: &whole)
-    whole.add([], in: screen, at: 10.1)
+    whole.add([], in: screen, at: 10.05)
+    expect(whole.lastChange(since: 10) == 0)
+    whole.add(nil, in: screen, at: 10.1)
     expect(whole.lastChange(since: 10) == 10.1)
     // Areas outside or at the edge of the display are harmless.
     whole.add(

@@ -259,5 +259,19 @@ private final class HiddenDesktop: ScreenDesktop {
   func openPage(_ url: URL?, reusing: Bool) async throws -> Bool {
     throw TaskFailure("There is only this page.")
   }
+  func closeTabs() async -> (closed: Int, left: Int) { (0, 0) }
+  func capture(_ area: CGRect, in picture: ScreenPicture) async throws -> CGImage {
+    throw TaskFailure("Only controls can be used here.")
+  }
+  func space(in area: CGRect, of picture: ScreenPicture, ratio: CGFloat) -> CGRect? { nil }
+  func draw(_ line: [CGPoint], in picture: ScreenPicture, keepGoing: @escaping () -> Bool)
+    async throws -> Int
+  { 0 }
+  func shows(_ line: [CGPoint]) async throws -> Bool { false }
+  func kept(_ lines: [[CGPoint]]) -> Int { 0 }
+  func gaps(in lines: [[CGPoint]]) async throws -> [[CGPoint]] { [] }
+  func choose(_ file: URL, keepGoing: @escaping () -> Bool) async throws {
+    throw TaskFailure("Only controls can be used here.")
+  }
   func close() async {}
 }

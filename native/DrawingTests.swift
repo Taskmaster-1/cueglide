@@ -22,12 +22,15 @@ private final class PretendPage: DrawingPage {
   // Runs while a stroke is under way.
   var midway: ((Int) -> Void)?
   var results: [AgentJSON] = []
+  var photos: [AgentJSON] = []
 
   var interrupted: Bool { touched > 0 }
   func settled() { touched = max(0, touched - 1) }
   func show() {}
   func close() { isClosed = true }
   func pause(_ milliseconds: Int) async throws { await Task.yield() }
+  func prepare(_ url: URL) { prepared.append(url) }
+  var prepared: [URL] = []
   func navigate(_ url: URL) async throws {
     expect(BrowserSession.allowed(url), url.absoluteString)
     visited.append(url)
@@ -36,7 +39,7 @@ private final class PretendPage: DrawingPage {
 
   func read(_ expression: String) throws -> AgentJSON {
     if expression.contains("b_algo") { return ["rows": results] }
-    if expression.contains("items") { return ["items": [AgentJSON]()] }
+    if expression.contains("items") { return ["items": photos] }
     if expression.contains("scrollIntoView") { return ["ok": true] }
     if expression.contains("aria-checked=true") {
       guard expression.contains("title=\"\(tool)\"") else { return [:] }
@@ -51,14 +54,14 @@ private final class PretendPage: DrawingPage {
     log.append("select \(tool)")
   }
 
-  func drag(_ path: [CGPoint], keepGoing: () -> Bool) async throws -> Bool {
+  func drag(_ path: [CGPoint], step: CGFloat, keepGoing: () -> Bool) async throws -> Bool {
     marks.append(path.map { CGPoint(x: $0.x - origin.x, y: $0.y - origin.y) })
     log.append("stroke")
     midway?(marks.count)
     return keepGoing()
   }
 
-  func snapshot(_ area: CGRect, png: Bool) throws -> Data {
+  func snapshot(_ area: CGRect, png: Bool, isPhoto: Bool) throws -> Data {
     let image = NSBitmapImageRep(
       bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height),
       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -94,6 +97,9 @@ private final class Easel {
   var visits: [URL] = []
   var header: BrowserTabs.Header?
   var thinking: ((Int) -> Void)?
+  // What the photo consists of, and how large the face in it is.
+  var lines: [[CGPoint]] = []
+  var face: () -> CGFloat? = { 0.4 }
   let folder = FileManager.default.temporaryDirectory.appending(
     path: "cueglide-drawing-\(UUID().uuidString)")
   private(set) lazy var ears = Ears(
@@ -124,7 +130,8 @@ private final class Easel {
         visits.append(url)
         return header
       },
-      emit: { [unowned self] in heard($0, $1) }, folder: folder, rounds: rounds)
+      emit: { [unowned self] in heard($0, $1) }, face: { [unowned self] _ in face() },
+      trace: { [lines] _ in lines }, folder: folder, rounds: rounds)
     defer { expect(page.isClosed || page.log.isEmpty) }
     return try await BrowserDrawing(setting, ears: ears).run(request)
   }
@@ -156,12 +163,13 @@ private final class Easel {
 
 @MainActor
 enum DrawingTests {
-  static func check() async throws {
+  static func run() async throws {
     routing()
     try subjects()
     try await interruptions()
     try await endings()
     try await changes()
+    try await photos()
     try await visits()
     try await handingOver()
     try await cleaning()
@@ -199,7 +207,8 @@ enum DrawingTests {
       "Draw a circle in the browser window", "Draw a cat in Safari", "Draw a cat with Notes",
       "Search the web for a picture of the prize draw", "Find images of sunsets and draw up a list",
       "Draw a diagram of the way from the browser to the server", "Draw this on a website",
-      "How do I sketch online?", "Don't draw on a website", "Type draw a cat on a website", "",
+      "How do I sketch online?", "Don't draw on a website", "Type draw a cat on a website",
+      "Open Sample, draw this photo on the paper and attach it", "",
     ] {
       expect(!matches(text), text)
     }
@@ -354,6 +363,105 @@ enum DrawingTests {
     guard case .elsewhere(let words, nil) = try await cat.run("Find a photo of a cat and draw it")
     else { return expect(false) }
     expect(words == ["Find a photo of a cat and draw it"] && cat.page.visited.isEmpty)
+  }
+
+  // A photo has its lines already, so nobody has to think them up.
+  private static func photos() async throws {
+    let request = "Find a photo of Ada Lovelace and draw it with a pencil"
+    func easel(_ count: Int = 150) -> Easel {
+      let easel = Easel()
+      easel.plans = [
+        [Easel.step("subject", "Ada Lovelace|")], [Easel.step("photo", "Named there")],
+      ]
+      easel.page.photos = [
+        [
+          "caption": "Ada Lovelace, photograph", "source": "https://example.org/ada",
+          "x": CGFloat(10), "y": CGFloat(10), "w": CGFloat(200), "h": CGFloat(100),
+        ]
+      ]
+      easel.lines = (0..<count).map { line in
+        [0, 1].map { CGPoint(x: $0, y: CGFloat(line) / CGFloat(count - 1)) }
+      }
+      return easel
+    }
+    let whole = easel()
+    let answer = try await whole.answer(request)
+    expect(answer.hasPrefix("Drew 150 strokes with Pencil. Reference from example.org."), answer)
+    // Two questions about the photo and none about the drawing.
+    expect(whole.asked.count == 2 && whole.files.count == 1 && whole.page.marks.count == 150)
+    // As large as it fits on the paper of 400 by 300, in the shape of the photo.
+    expect(whole.page.marks[0] == [CGPoint(x: 8, y: 6), CGPoint(x: 392, y: 6)])
+    expect(whole.page.marks[149] == [CGPoint(x: 8, y: 294), CGPoint(x: 392, y: 294)])
+    expect(whole.events.contains("step Drawing with Pencil · line 61 of 150"))
+
+    // Words in the middle go to the model, which can let the rest be drawn.
+    for last in [60, 70] {
+      let changed = easel()
+      changed.page.midway = { [unowned changed] count in
+        if count == last { changed.inbox.push("say\tUse the pen for the rest") }
+      }
+      changed.plans += [[Easel.step("photo")]]
+      let mixed = try await changed.answer(request)
+      expect(mixed.hasPrefix("Drew 150 strokes with Ink pen.") && changed.asked.count == 3, mixed)
+      expect(changed.asked[2].contains("\(150 - last) of 150 lines are left"), changed.asked[2])
+      let pencil = changed.page.log.prefix { $0 != "select Ink pen" }
+      expect(pencil.filter { $0 == "stroke" }.count == last)
+    }
+    // Or go on by itself, or stop there.
+    let own = easel()
+    own.page.midway = { [unowned own] count in
+      if count == 20 { own.inbox.push("say\tThat’s enough, just add a hat") }
+    }
+    own.plans += [[Easel.stroke(40)], Easel.done]
+    expect(try await own.answer(request).hasPrefix("Drew 21 strokes") && own.asked.count == 4)
+
+    // The best photo comes first: one face, not a small one, and no name of an
+    // agency across it. The page to draw on loads meanwhile.
+    let several = easel()
+    several.page.photos = ["www.alamy.com", "small.example", "group.example", "good.example"].map {
+      host in
+      var photo = several.page.photos[0]
+      photo["source"] = "https://\(host)/ada"
+      return photo
+    }
+    var faces: [CGFloat?] = [0.4, 0.1, nil, 0.4]
+    several.face = { faces.removeFirst() }
+    several.plans = [several.plans[0], [Easel.step("skip")], several.plans[1]]
+    let chosen = try await several.answer(request)
+    expect(chosen.contains("Reference from www.alamy.com."), chosen)
+    expect(several.asked[1].contains("good.example") && several.asked[2].contains("alamy"))
+    expect(several.page.prepared == several.page.visited.suffix(1), "\(several.page.prepared)")
+    let plain = Easel()
+    plain.plans = [[Easel.stroke(40)], Easel.done]
+    _ = try await plain.answer("Draw hills on a website")
+    expect(plain.page.prepared.isEmpty)
+
+    // The user touches the window while the very first line is drawn.
+    let early = easel()
+    early.page.midway = { [unowned early] count in
+      if count == 1 { early.page.touched = 2 }
+    }
+    let begun = try await early.answer(request)
+    expect(begun.hasPrefix("Drew 150 strokes") && early.page.marks.count == 151, begun)
+
+    // A cough costs nothing. A line that was cut short is drawn again.
+    let shared = easel()
+    shared.page.midway = { [unowned shared] count in
+      if count == 30 {
+        shared.inbox.push("hold")
+        Task { shared.inbox.push("resume") }
+      }
+      if count == 65 { shared.page.touched = 2 }
+    }
+    let after = try await shared.answer(request)
+    expect(after.hasPrefix("Drew 150 strokes") && shared.page.marks.count == 151, after)
+    expect(shared.asked.count == 2 && shared.page.marks[64] == shared.page.marks[65])
+
+    // Without any lines the model draws it, as before.
+    let none = easel()
+    none.lines = []
+    none.plans += [[Easel.stroke(40)], Easel.done]
+    expect(try await none.answer(request).hasPrefix("Drew 1 stroke with") && none.asked.count == 4)
   }
 
   private static func visits() async throws {

@@ -36,8 +36,10 @@ def pretend_codex():
         elif method == "model/list":
             terra = dict(model="gpt-6.1-terra", serviceTiers=[dict(id="priority")])
             put(id=i, result=dict(data=[] if case == "unlisted" else [terra]))
-        elif method == "thread/start" and case == "old client" and "config" in params:
-            put(id=i, error=dict(code=-32600, message="unknown field"))
+        elif method == "config/read" and case != "old client":
+            put(id=i, result=dict(config=dict(mcp_servers=dict(extra=dict(command="extra")))))
+        elif method == "config/read":
+            put(id=i, error=dict(code=-32600, message="unknown method"))
         elif method == "thread/start":
             name = "web" if (params.get("config") or {}).get("web_search") == "live" else "screen"
             put(id=i, result=dict(modelProvider="openai", thread=dict(id=f"{name} {i}")))
@@ -84,10 +86,17 @@ def pretend_codex():
                 plan = step("photo", "")
             elif asks == "Draw it.":
                 plan = step("drag", "9,9 90,90")
-            text = "Lima." if thread.startswith("web") else json.dumps(dict(steps=[plan]))
+            reply = dict(steps=[plan])
+            if "summary" in params.get("outputSchema", {}).get("required", []):
+                assert "a new one takes over" in asks
+                reply["summary"] = "Blue costs 4."
+            text = "Lima." if thread.startswith("web") else json.dumps(reply)
             for owner, words in [(thread, "Checking."), ("other", "Wrong."), (thread, text)]:
                 put(method="item/completed", params=dict(
                     threadId=owner, turnId=turn, item=dict(type="agentMessage", text=words)))
+            size = 60_000 if case == "long" and turns == 1 else 9_000
+            put(method="thread/tokenUsage/updated", params=dict(
+                threadId=thread, turnId=turn, tokenUsage=dict(last=dict(totalTokens=size))))
             put(method="turn/completed", params=dict(
                 threadId=thread, turn=dict(id=turn, status="completed")))
 
@@ -107,7 +116,7 @@ def test_codex(tmp):
     question = "What is the capital of Peru?"
     with ThreadPoolExecutor(4) as pool:
         (fine, slow, asked, unlisted, old, refused, limit, blind, interrupted, drafts, drawing,
-         redrawn, lost) = [
+         redrawn, lost, older, long) = [
             job.result() for job in [
                 pool.submit(codex, tmp, "fine"),
                 pool.submit(codex, tmp, "fine", standard="1"),
@@ -122,6 +131,8 @@ def test_codex(tmp):
                 pool.submit(codex, tmp, "fine", "drawing"),
                 pool.submit(codex, tmp, "refused", "drawing"),
                 pool.submit(codex, tmp, "full", "drawing"),
+                pool.submit(codex, tmp, "older"),
+                pool.submit(codex, tmp, "long"),
             ]]
     # The quick model, with a conversation for the screen and one for the web.
     code, out, threads, turns = fine
@@ -129,16 +140,24 @@ def test_codex(tmp):
     assert [(t["model"], t["serviceTier"], t["config"]["web_search"]) for t in threads] == [
         ("gpt-6.1-terra", "priority", "indexed"), ("gpt-6.1-terra", "priority", "live")]
     assert all(t["ephemeral"] and t["sandbox"] == "read-only" for t in threads)
+    # The user's own tools stay out, since nothing here could check what they do.
+    assert all(t["config"]["mcp_servers"] == dict(extra=dict(enabled=False)) for t in threads)
+    # An older version won't start with a switch that it doesn't know.
+    assert older[0] == 0 and "Passed" in older[1] and len(older[2]) == 2, older[1]
     assert len(turns) == 2 and all("outputSchema" in t and t["effort"] == "low" for t in turns)
     assert slow[0] == 0 and {t["serviceTier"] for t in slow[2]} == {"default"}
     code, out, _, turns = asked
     assert code == 0 and out.strip() == "Lima." and "outputSchema" not in turns[0], out
     assert question in turns[0]["input"][0]["text"] and len(turns[0]["input"]) == 1
     # Without it, Codex goes by the user's own settings.
-    for code, out, threads, _ in [unlisted, old, refused]:
+    for code, out, threads, _ in [unlisted, refused]:
         assert code == 0 and "Passed" in out, out
-        assert not {"model", "serviceTier", "config"} & set(threads[-1]), threads[-1]
-    assert [len(r[2]) for r in (unlisted, old, refused)] == [1, 3, 3]
+        assert not {"model", "serviceTier"} & set(threads[-1]), threads[-1]
+        assert "web_search" not in threads[-1].get("config", {}), threads[-1]
+    assert [len(r[2]) for r in (unlisted, refused)] == [1, 3]
+    # One that can't say which tools the user added could start any of them.
+    code, out, threads, turns = old
+    assert code == 1 and "Update the Codex CLI." in out and not threads + turns, out
     assert limit[0] == 1 and "reached its limit" in limit[1], limit[1]
     assert blind[1].strip() == "Needs the screen.", blind[1]
     # New words end a reply, and the conversation goes on.
@@ -157,6 +176,12 @@ def test_codex(tmp):
         assert code == 0 and out.split() == ["photo", "drag"] and len(threads) == 2, out
         assert [len(t["input"]) - 1 for t in turns] == pictures, turns
         assert turns[-1]["threadId"] != turns[0]["threadId"]
+    # One that has become long writes notes with its last reply. A new one goes on.
+    code, out, threads, turns = long
+    assert code == 0 and "Passed" in out and len(threads) == 3, out
+    assert ["summary" in t["outputSchema"]["properties"] for t in turns] == [False, True, False]
+    assert turns[0]["threadId"] == turns[1]["threadId"] != turns[2]["threadId"]
+    assert "Blue" not in str(turns), "The agent passes the notes on, not the provider."
     # The lines of a plan come through while the rest is being written.
     assert drafts[0] == 0 and "Passed" in drafts[1], drafts[1]
 
@@ -223,6 +248,10 @@ def test_claude(tmp):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["app-server"]:
+        # Codex would run this program after every reply.
+        assert "notify=[]" in sys.argv
+        if os.environ["CUEGLIDE_TEST_CASE"] == "older" and "shell_snapshot" in sys.argv:
+            sys.exit("Unknown feature flag: shell_snapshot")
         pretend_codex()
         sys.exit()
     os.chdir(Path(__file__).resolve().parents[1])

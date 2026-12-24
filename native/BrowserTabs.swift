@@ -10,6 +10,8 @@ enum BrowserTabs {
     let id: String
     let reused: Bool
     let window: String
+    // The number of the tab, if this opened a new one.
+    var tab: String?
   }
 
   struct Window {
@@ -27,6 +29,9 @@ enum BrowserTabs {
     func select(_ tab: Int, in window: String) throws
     func add(_ address: String, to window: String) throws
     func raise(_ window: String) throws
+    // The numbers of the tabs in each window.
+    func tabs() throws -> [[String]]
+    func close(_ tab: String, inWindowAt index: Int) throws
   }
 
   // MARK: Choosing a tab
@@ -68,7 +73,8 @@ enum BrowserTabs {
   ) -> Match? {
     let wanted = key(url.absoluteString, isProfile: isProfile)
     let site = site(url.absoluteString).lowercased()
-    var best: (score: Int, browser: any Browser, tabs: [[String]], window: String, tab: Int?)?
+    var best:
+      (score: Int, browser: any Browser, tabs: [[String]], index: Int, window: String, tab: Int?)?
     for browser in browsers {
       guard let tabs = try? browser.addresses() else { continue }
       let hits = tabs.map { list in
@@ -103,22 +109,39 @@ enum BrowserTabs {
           isOpen
           ? (exact == nil ? 0 : 4) + (isPersonal ? 2 : 0) + (browser.isInFront ? 1 : 0) : -1
         if best == nil || score > best!.score {
-          best = (score, browser, tabs, window.id, exact)
+          best = (score, browser, tabs, index, window.id, exact)
         }
       }
     }
     // The windows must not have changed places since the first question.
     guard let best, (try? best.browser.addresses()) == best.tabs else { return nil }
+    var match = Match(
+      id: best.browser.id, reused: best.tab != nil, window: best.browser.id + "/" + best.window)
     do {
       if let tab = best.tab {
         try best.browser.select(tab, in: best.window)
       } else {
         try best.browser.add(url.absoluteString, to: best.window)
+        // It goes to the end, and the window has not moved yet.
+        if let now = try? best.browser.tabs(), now.count == best.tabs.count,
+          now[best.index].count == best.tabs[best.index].count + 1
+        {
+          match.tab = now[best.index].last
+        }
       }
     } catch { return nil }
     try? best.browser.raise(best.window)
-    return Match(
-      id: best.browser.id, reused: best.tab != nil, window: best.browser.id + "/" + best.window)
+    return match
+  }
+
+  // From the back, because a window is gone with its last tab.
+  static func close(_ tabs: Set<String>, in browser: any Browser) {
+    guard let windows = try? browser.tabs() else { return }
+    for (index, window) in windows.enumerated().reversed() {
+      for tab in window where tabs.contains(tab) {
+        try? browser.close(tab, inWindowAt: index)
+      }
+    }
   }
 
   // MARK: Asking the browser
@@ -215,8 +238,19 @@ enum BrowserTabs {
         ], within: 2)
     }
 
+    func tabs() throws -> [[String]] {
+      try get(.property("ID  ", of: .every("CrTb", of: .every("cwin")))).items.map {
+        $0.items.compactMap(\.stringValue)
+      }
+    }
+
+    func close(_ tab: String, inWindowAt index: Int) throws {
+      let window = Item.object("cwin", "indx", Item(int32: Int32(index + 1)))
+      try send("clos", ["----": .object("CrTb", "ID  ", Item(string: tab), of: window)], within: 2)
+    }
+
     func raise(_ window: String) throws {
-      try? send(
+      _ = try? send(
         "setd",
         ["----": .property("pmnd", of: .window(window)), "data": Item(boolean: false)], within: 1)
       try set("pidx", of: window, to: 1)
@@ -247,6 +281,48 @@ enum BrowserTabs {
     unasked = [:]
   }
 
+  // The window for a web drawing is a second copy of the browser. The user's
+  // own was there first.
+  @MainActor
+  private static func running(_ browsers: [String]) -> [(id: String, pid: pid_t)] {
+    browsers.compactMap { id in
+      NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        .min { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
+        .map { (id: id, pid: $0.processIdentifier) }
+    }
+  }
+
+  private static func name(_ app: (id: String, pid: pid_t)) -> String { "\(app.id) \(app.pid)" }
+
+  @MainActor
+  static func all() async -> [String: OwnTabs.Browser] {
+    let apps = running(ids)
+    guard !apps.isEmpty else { return [:] }
+    let starting = apps.map(\.pid).filter {
+      let launch = NSRunningApplication(processIdentifier: $0)?.launchDate
+      return launch.map { -$0.timeIntervalSinceNow < 15 } ?? false
+    }
+    return await Task.detached(priority: .userInitiated) {
+      apps.reduce(into: [:]) { all, app in
+        let tabs = try? Remote(app, front: nil, patience: 0.5).tabs()
+        all[name(app)] = OwnTabs.Browser(
+          tabs: tabs.map { Set($0.joined()) }, isStarting: starting.contains(app.pid))
+      }
+    }.value
+  }
+
+  @MainActor
+  static func close(_ tabs: OwnTabs.Tabs) async {
+    let apps = running(ids)
+    await Task.detached(priority: .userInitiated) {
+      for app in apps {
+        if let ids = tabs[name(app)] {
+          close(ids, in: Remote(app, front: nil, patience: 0.5))
+        }
+      }
+    }.value
+  }
+
   // Nil means that no window fits, so the page has to open the usual way.
   @MainActor
   static func open(
@@ -256,13 +332,7 @@ enum BrowserTabs {
     guard ["https", "http"].contains(url.scheme), url.host?.isEmpty == false,
       url.user == nil, url.password == nil, !isProfile || BrowserSearch.profile(url) == url
     else { return nil }
-    // The window for a web drawing is a second copy of the browser. The user's
-    // own was there first.
-    let apps = browsers.compactMap { id in
-      NSRunningApplication.runningApplications(withBundleIdentifier: id)
-        .min { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
-        .map { (id: id, pid: $0.processIdentifier) }
-    }
+    let apps = running(browsers)
     guard !apps.isEmpty else { return nil }
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
     let (match, missing) = await Task.detached(priority: .userInitiated) {
@@ -278,6 +348,7 @@ enum BrowserTabs {
     guard let match, let pid = apps.first(where: { $0.id == match.id })?.pid,
       let app = NSRunningApplication(processIdentifier: pid)
     else { return nil }
+    if let tab = match.tab { OwnTabs.shared.add(tab, in: name((match.id, pid))) }
     _ = app.activate(options: [])
     await Applications.follow(app)
     return match

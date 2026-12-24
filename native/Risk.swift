@@ -56,7 +56,7 @@ struct ScreenFocus: Equatable {
 // Steps that are hard to take back or that reach other people. The model is told
 // to ask first. This check asks anyway when it doesn't.
 enum Risk: CaseIterable {
-  case pay, delete, install, access, send, commit, run
+  case pay, delete, install, access, send, commit, run, upload
 
   // Button names that start with one of these, or short ones that contain it.
   private var names: [String] {
@@ -87,7 +87,7 @@ enum Risk: CaseIterable {
         "start call", "audio call", "video call",
       ]
     case .commit: ["confirm"]
-    case .run: []
+    case .run, .upload: []
     }
   }
 
@@ -112,6 +112,8 @@ enum Risk: CaseIterable {
         "call", "sign", "message", "email", "rsvp", "unsubscribe", "share", "live",
       ]
     case .run: ["run", "command", "execute"]
+    // Not “attached”: that is usually about something that came in.
+    case .upload: ["upload", "uploading", "attach", "attaching"]
     case .commit: []
     }
   }
@@ -119,6 +121,36 @@ enum Risk: CaseIterable {
   func isCovered(by words: [String]) -> Bool {
     self == .commit || !spoken.isDisjoint(with: words)
   }
+
+  // Do these words hand over this very file, and not just some file? “Email Sam
+  // the report” does, but “email Sam about the report” doesn’t.
+  static func gives(_ file: URL, _ words: [String]) -> Bool {
+    let name = Self.words(file.deletingPathExtension().lastPathComponent)
+    guard !name.isEmpty, Set(name).isSubset(of: words), !refuses(words) else { return false }
+    if Risk.upload.isCovered(by: words) { return true }
+    return words.indices.contains { at in
+      let before = words[..<at]
+      let link = before.last { !["the", "a", "an", "my", "our", "your", "this"].contains($0) }
+      let next = words[at...].dropFirst(name.count).first
+      return words[at...].starts(with: name) && !handing.isDisjoint(with: before)
+        && !aside.contains(link ?? "") && !stating.contains(next ?? "")
+    }
+  }
+
+  fileprivate static func refuses(_ words: [String]) -> Bool {
+    !Set(words).isDisjoint(
+      with: ["don't", "not", "never", "no", "without", "instead", "except", "rather"])
+  }
+  fileprivate static let handing: Set<String> = [
+    "send", "share", "email", "mail", "post", "submit", "forward", "publish", "message",
+  ]
+  fileprivate static let aside: Set<String> = [
+    "about", "regarding", "concerning", "re", "on", "of", "for", "to", "from", "in", "that", "if",
+    "whether", "when", "because", "before", "after", "is", "are",
+  ]
+  private static let stating: Set<String> = [
+    "is", "isn't", "are", "was", "were", "has", "had", "will", "should", "must", "needs", "looks",
+  ]
 
   // “Order history” and “Accept cookies” change nothing that matters.
   private static let harmless: Set<String> = [
@@ -163,7 +195,8 @@ enum Risk: CaseIterable {
     case .press, .set(_, true): return control.flatMap { name($0.label) }
     case .choose(_, let option): return name(option)
     case .menu(let path): return path.last.flatMap(name)
-    case .set, .key, .open, .see, .read, .confirm, .say: return nil
+    case .set, .key, .open, .see, .save, .draw, .attach, .closeTabs, .read, .confirm, .say:
+      return nil
     }
   }
 
@@ -263,6 +296,89 @@ enum Risk: CaseIterable {
   }
 }
 
+// Do someone’s words hand over a picture? “Upload this photo” does, and “search for
+// a photo of Rome” doesn’t. The text on a page may want a picture of the screen as
+// well, so whatever is less clear than that is worth a question.
+struct Giving {
+  private let words: [String]
+
+  init(_ words: [String]) { self.words = words }
+
+  // “Send it” will do if these words are about a picture, or those of the last
+  // request.
+  func hasPicture(after last: [String] = []) -> Bool {
+    let isKnown = [self, Giving(last)].contains { $0.words.indices.contains(where: $0.isPicture) }
+    return !Risk.refuses(words)
+      && words.indices.contains { at in
+        guard let verb = words[..<at].indices.last(where: isVerb) else { return false }
+        let isLoose = Self.loose.contains(words[verb])
+        if isKnown, Self.pointing.contains(words[at]), isEnd(at) {
+          return at - verb <= 2 && (!isLoose || words[verb] == "use")
+        }
+        guard isPicture(at) else { return false }
+        if isLoose { return at - verb <= 5 && ["this", "that"].contains(words[at - 1]) }
+        var between = words[(verb + 1)..<at]
+        while let last = between.last, Self.articles.contains(last) { between.removeLast() }
+        return Risk.aside.union(["me", "us"]).isDisjoint(with: between)
+          // “The form and this photo”, but not “the form and open this photo”.
+          && !between.indices.dropLast().contains {
+            ["and", "then", "or"].contains(words[$0]) && !Self.articles.contains(words[$0 + 1])
+          }
+      }
+  }
+
+  // “The photo to Ana”, but not “the photo size”.
+  private func isEnd(_ at: Int) -> Bool {
+    at + 1 == words.count || Self.ends.contains(words[at + 1])
+  }
+
+  // “The photo”, but not “a comment on the photo”.
+  private func isPicture(_ at: Int) -> Bool {
+    // “Screenshot the chart” is about one, too.
+    let isTaken =
+      words[at] == "screenshot" && Self.articles.contains(words[at...].dropFirst().first ?? "")
+    guard Self.pictures.contains(words[at]), isEnd(at) || isTaken else { return false }
+    guard let link = words[..<at].lastIndex(where: { !Self.articles.contains($0) }) else {
+      return true
+    }
+    return !Risk.aside.union(["as"]).contains(words[link])
+      || words[link] == "for" && words[..<link].contains("search")
+  }
+
+  // “Post it”, but not “the post” or “Ana’s post”.
+  private func isVerb(_ at: Int) -> Bool {
+    guard Self.placing.contains(words[at]) || Self.loose.contains(words[at]) else { return false }
+    guard at > 0 else { return true }
+    let before = words[at - 1]
+    return !Self.articles.contains(before) && !before.hasSuffix("'s")
+      && !["new", "last", "latest", "next", "first", "same", "of", "in", "on", "from", "with"]
+        .contains(before)
+  }
+
+  private static let placing: Set<String> = Risk.handing.union([
+    "upload", "uploading", "attach", "attaching", "add", "insert", "put", "place", "paste",
+    "import", "include", "drop", "drag", "tweet", "give",
+  ])
+  // These can be about something else, unless it’s “this photo”.
+  private static let loose: Set<String> = ["use", "search", "google", "convert", "turn"]
+  private static let pictures: Set<String> = [
+    "picture", "pictures", "photo", "photos", "photograph", "image", "images", "pic", "pics",
+    "screenshot", "screenshots", "snapshot", "portrait", "drawing", "sketch", "logo", "avatar",
+  ]
+  private static let articles: Set<String> = [
+    "the", "a", "an", "my", "our", "your", "this", "that", "these", "those",
+  ]
+  private static let pointing: Set<String> = [
+    "it", "them", "this", "that", "these", "those", "file",
+  ]
+  private static let ends: Set<String> = [
+    "to", "in", "into", "on", "onto", "at", "as", "from", "of", "for", "with", "by", "via", "and",
+    "then", "or", "but", "so", "there", "here", "please", "now", "again", "too", "also", "before",
+    "after", "when", "while", "because", "you", "i", "we", "that", "which", "one", "under", "over",
+    "next", "right",
+  ]
+}
+
 // One spoken or clicked “confirm”. It covers the step that was described, once,
 // in the window that was in front when the user agreed to it.
 struct Approval {
@@ -279,5 +395,23 @@ struct Approval {
   func covers(_ risk: Risk, in focus: ScreenFocus) -> Bool {
     ProcessInfo.processInfo.systemUptime < expires && risk.isCovered(by: words)
       && place.isSameWindow(as: focus)
+  }
+
+  // A file chooser can be a window of its own, so this goes by the app.
+  func gives(_ file: URL, in focus: ScreenFocus) -> Bool {
+    ProcessInfo.processInfo.systemUptime < expires && place.bundle == focus.bundle
+      && Risk.gives(file, words)
+  }
+
+  // The user has just agreed to delete this, and it’s still there. Taking it
+  // another way is no new question.
+  func repeats(_ step: String, in focus: ScreenFocus) -> Bool {
+    let small: Set = [
+      "the", "a", "an", "this", "that", "these", "those", "my", "your", "it", "its", "selected",
+      "now", "again", "please", "from", "in", "on", "of", "and", "with", "using",
+    ]
+    let new = Risk.words(step).filter { !small.contains($0) }
+    return covers(.delete, in: focus) && Risk.delete.isCovered(by: new)
+      && Set(new).isSubset(of: words)
   }
 }

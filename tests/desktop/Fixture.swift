@@ -1,7 +1,13 @@
 import AppKit
 
+// A test window, and what it tells the test about itself.
 @MainActor
-final class Workspace: NSObject {
+protocol Scene: AnyObject {
+  func report(_ command: String) -> [String: Any]
+}
+
+@MainActor
+final class Workspace: NSObject, Scene {
   let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: 420, height: 310),
     styleMask: [.titled], backing: .buffered, defer: false)
@@ -52,7 +58,7 @@ final class Workspace: NSObject {
     editor.string = ""
     window.makeFirstResponder(editor)
   }
-  func report(_ command: String) {
+  func report(_ command: String) -> [String: Any] {
     if command == "swap" {
       let original = create
       create = NSButton(title: original.title, target: self, action: #selector(newCard))
@@ -63,39 +69,41 @@ final class Workspace: NSObject {
       window.makeFirstResponder(search)
       search.selectAll(nil)
     }
-    var state = snapshot()
-    state["active"] = NSApp.isActive
-    print(String(decoding: try! JSONSerialization.data(withJSONObject: state), as: UTF8.self))
-    fflush(stdout)
-  }
-
-  func snapshot() -> [String: Any] {
-    [
+    return [
       "cards": created, "body": editor.string, "search": search.string,
       "checked": check.state == .on, "scrolled": scroller.contentView.bounds.origin.y > 0,
     ]
-  }
-
-  func finish() {
-    print(String(decoding: try! JSONSerialization.data(withJSONObject: snapshot()), as: UTF8.self))
-    fflush(stdout)
-    NSApp.terminate(nil)
   }
 }
 
 @main struct Demo {
   @MainActor static func main() {
     let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
-    let workspace = Workspace()
-    DispatchQueue.main.asyncAfter(deadline: .now() + 80) { workspace.finish() }
+    let arguments = CommandLine.arguments
+    // The cover never takes the focus. Its place comes as x,y,width,height.
+    let cover = arguments.firstIndex(of: "--cover").map { arguments[$0 + 1] }
+    app.setActivationPolicy(cover == nil ? .regular : .accessory)
+    let scene: any Scene =
+      if let cover { Cover(over: cover) } else if arguments.contains("--studio") { Studio() } else {
+        Workspace()
+      }
+    @MainActor func answer(_ command: String) {
+      var state = scene.report(command)
+      state["active"] = NSApp.isActive
+      print(String(decoding: try! JSONSerialization.data(withJSONObject: state), as: UTF8.self))
+      fflush(stdout)
+    }
+    @MainActor func finish() {
+      answer("done")
+      NSApp.terminate(nil)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + (scene is Workspace ? 80 : 150)) { finish() }
     DispatchQueue.global().async {
       while let command = readLine(), command != "done" {
-        DispatchQueue.main.async { workspace.report(command) }
+        DispatchQueue.main.async { answer(command) }
       }
-      DispatchQueue.main.async { workspace.finish() }
+      DispatchQueue.main.async { finish() }
     }
     app.run()
-
   }
 }

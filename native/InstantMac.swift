@@ -68,6 +68,12 @@ extension Instant {
       if carefully { try await review("Quit \(title)?") }
       // The app itself asks about work that isn’t saved.
       guard app.terminate() else { throw TaskFailure("Couldn’t quit \(title).") }
+    case .closeTabs:
+      if carefully { try await review("Close the browser tabs I opened?") }
+      let left = await OwnTabs.shared.close().left
+      guard left == 0 else {
+        throw TaskFailure("\(left == 1 ? "One page asks" : "\(left) pages ask") something first.")
+      }
     }
   }
 

@@ -93,6 +93,14 @@ enum BrowserSearch {
     }
   }
 
+  // Photo agencies print their name across their pictures.
+  nonisolated static func isAgency(_ host: String) -> Bool {
+    [
+      "123rf", "agefotostock", "alamy", "bridgeman", "depositphotos", "dreamstime", "gettyimages",
+      "granger", "istockphoto", "mediastorehouse", "shutterstock", "stock.adobe",
+    ].contains { host.contains($0) }
+  }
+
   nonisolated static func profile(_ url: URL) -> URL? {
     guard url.scheme == "https", url.port == nil, url.user == nil, url.password == nil,
       let host = url.host

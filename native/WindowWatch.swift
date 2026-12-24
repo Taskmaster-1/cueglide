@@ -155,7 +155,15 @@ final class WindowWatch {
     }
     let isHere = mark.visit == .none || isThere(page, mark)
     if mark.visit.isCertain, !isHere { return true }
-    return (!isHere || !page.isLoaded) && !isStill(since: start)
+    if !isHere || !page.isLoaded, !isStill(since: start) { return true }
+    return mark.visit != .none && isHere && time < patience.total && isBare(page, front.access)
+  }
+
+  // A new page is there for a moment before there is anything on it.
+  private func isBare(_ page: Outline.Page, _ access: any DesktopAccess) -> Bool {
+    [.texts, .controls].allSatisfy {
+      access.search(page.element, for: PageQuery(kind: $0, limit: 1))?.isEmpty == true
+    }
   }
 
   // Did the page come that a step asked for?

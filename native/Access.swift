@@ -63,6 +63,16 @@ struct MacAccess: DesktopAccess {
     AXUIElementSetMessagingTimeout(root, 0.25)
   }
 
+  // False if the app can’t be asked, or is busy for longer than that.
+  static func answers(_ app: pid_t, within seconds: Float) async -> Bool {
+    await Task.detached(priority: .userInitiated) {
+      let app = AXUIElementCreateApplication(app)
+      AXUIElementSetMessagingTimeout(app, seconds)
+      var role: CFTypeRef?
+      return AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) == .success
+    }.value
+  }
+
   func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else {
@@ -143,8 +153,11 @@ struct MacAccess: DesktopAccess {
 
   var isChromium: Bool { PageAccess.engine(of: owner) != nil }
 
+  // An app that is busy, or that opens a dialog first, answers too late. It has got
+  // the request all the same, and a second one would press the button again.
   func perform(_ action: String, on item: AXUIElement) -> Bool {
-    AXUIElementPerformAction(item, action as CFString) == .success
+    let result = AXUIElementPerformAction(item, action as CFString)
+    return result == .success || result == .cannotComplete
   }
 
   func search(_ page: AXUIElement, for wanted: PageQuery) -> [AXUIElement]? {

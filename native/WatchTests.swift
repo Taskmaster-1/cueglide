@@ -185,6 +185,21 @@ enum WatchTests {
     let slow = try await stage.find(.press("Save"))
     expect(slow.element == next.element && (0.14..<0.4).contains(slow.time), "\(slow)")
 
+    // It is there and loaded, but nothing is on it yet.
+    let frame = Node(kAXGroupRole)
+    let empty = page("https://www.example.com/new", [frame])
+    stage.app.window.children = [old]
+    stage.after(0.03) { stage.app.window.children = [empty] }
+    stage.after(0.2) { frame.children = [next] }
+    result = try await visit(wanted)
+    expect(result.came && (0.2..<0.3).contains(result.time), "\(result)")
+    // Some pages stay that way.
+    frame.children = []
+    stage.app.window.children = [old]
+    stage.after(0.03) { stage.app.window.children = [empty] }
+    result = try await visit(wanted)
+    expect(result.came && (0.48..<0.6).contains(result.time), "\(result)")
+
     // It never comes, or an error does.
     new.about["AXLoaded"] = true as NSNumber
     result = try await visit(wanted)
@@ -224,7 +239,7 @@ enum WatchTests {
     let settings = page("chrome://settings/", [Node(kAXButtonRole, "Reset")])
     for (shown, wanted) in [([bar, tab], tab), ([bar, settings], settings), ([bar], bar)] {
       let browser = SampleForm(shown)
-      let reader = OutlineReader(access: browser, bounds: .infinite)
+      let reader = OutlineReader(access: browser, bounds: .infinite, budget: 9)
       let window = OutlineReader.front(browser)!
       expect(reader.page(in: window)?.element == wanted.element)
       expect(reader.read(window).page?.element == wanted.element)

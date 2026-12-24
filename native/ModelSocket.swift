@@ -24,12 +24,15 @@ protocol ScreenModel: AnyObject {
   // The user said something new. If the model can stop the reply it is writing,
   // `respond` and `answer` then throw `Interrupted`.
   func interrupt()
+  // The conversation goes on after that, so it costs next to nothing.
+  var survivesInterrupts: Bool { get }
   // The request is done and needs no further reply.
   func finish()
   func close()
 }
 
 extension ScreenModel {
+  var survivesInterrupts: Bool { false }
   func respond(_ input: [[String: Any]]) async throws -> ScreenReply {
     try await respond(input) { _ in }
   }
@@ -38,7 +41,10 @@ extension ScreenModel {
 }
 
 // The service holds a conversation only for as long as its connection lives.
-struct ConversationLost: Error {}
+struct ConversationLost: Error {
+  // What the model wrote down for the next one, if it knew that this one ends.
+  var notes = ""
+}
 
 struct Interrupted: Error {
   // The conversation goes on, and it holds what the model was told last.
