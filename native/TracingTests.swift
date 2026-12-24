@@ -44,6 +44,7 @@ enum TracingTests {
     shapes(strokes)
     expect(try Tracing.strokes(of: image, points: 160) == strokes)
     try pale()
+    try jacket()
     blank()
   }
 
@@ -94,6 +95,31 @@ enum TracingTests {
       }
     }
     expect(!isDrawn.contains(false), "\(isDrawn)")
+  }
+
+  // Too much to hatch in the time that is left. All of it or nothing is hatched, not
+  // the upper half.
+  private static func jacket() throws {
+    let jacket = CGRect(x: 20, y: 60, width: 260, height: 300)
+    let image = picture(300, 390) { $0.fill(jacket) }
+    var counts: [Int] = []
+    for time in [30, 60, 120, 1000] {
+      let strokes = try Tracing.strokes(of: image, points: time)
+      expect(cost(strokes) <= time)
+      var isHatched = [Bool](repeating: false, count: 9)
+      for stroke in strokes {
+        for (a, b) in zip(stroke, stroke.dropFirst()) {
+          for part in stride(from: 0, through: 1, by: 0.02) {
+            let x = ((a.x + (b.x - a.x) * part) * 300 - jacket.minX) / jacket.width
+            let y = ((a.y + (b.y - a.y) * part) * 390 - jacket.minY) / jacket.height
+            guard (0.1..<0.9).contains(x), (0.1..<0.9).contains(y) else { continue }
+            isHatched[Int((x - 0.1) / 0.8 * 3) + 3 * Int((y - 0.1) / 0.8 * 3)] = true
+          }
+        }
+      }
+      counts.append(isHatched.count { $0 })
+    }
+    expect(counts.allSatisfy { $0 == 0 || $0 == 9 } && counts.last == 9, "\(counts)")
   }
 
   private static func blank() {

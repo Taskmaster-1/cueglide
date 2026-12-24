@@ -58,6 +58,9 @@ private struct Stroke {
   let value: Float
 }
 
+// 1 halfway between inside and outside, and 0 on both sides.
+private func halfway(_ share: Float) -> Float { 4 * share * (1 - share) }
+
 // From 0 at the first value to 1 at the second.
 private func ramp(_ value: Float, _ low: Float, _ high: Float) -> Float {
   min(1, max(0, (value - low) / (high - low)))
@@ -126,7 +129,7 @@ private struct Subject {
     let thing = front.results?.first.flatMap {
       try? $0.generateScaledMaskForImage(forInstances: $0.allInstances, from: handler)
     }
-    mask = body ?? Field(thing, w, h)?.filled() ?? Field(w, h) { _ in 1 }
+    mask = body?.withoutCrumbs() ?? Field(thing, w, h)?.filled() ?? Field(w, h) { _ in 1 }
 
     // Vision counts from the bottom, like CoreGraphics.
     func spot(_ p: CGPoint) -> Spot { Spot(Float(p.x), Float(h) - Float(p.y)) }
@@ -151,9 +154,7 @@ private struct Subject {
       }
     }
     let (outer, inner) = (mask.blurred(3), skin.blurred(3))
-    rim = Field(w, h) {
-      4 * max(outer[$0] * (1 - outer[$0]), inner[$0] * (1 - inner[$0]))
-    }
+    rim = Field(w, h) { max(halfway(outer[$0]), halfway(inner[$0])) }
   }
 }
 
@@ -198,17 +199,20 @@ private struct Ink {
     let (fine, strong) = (light.lines(0.9), light.lines(1.8))
     let (contrast, edge) = (light.surroundings(20).spread, subject.mask.blurred(1.5))
     let line = Field(w, h) { i in
-      let hair = 2 * subject.head[i] * mask[i] * (1 - skin[i]) * (1 - tone[i])
-      let least = 0.06 - 0.045 * min(1, hair)
-      return max(fine[i] * (0.4 + detail[i] + hair), strong[i]) / (contrast[i] + least)
-        * ramp(edge[i], 0.2, 0.45)
+      let bare: Float = (1 - skin[i]) * (1 - tone[i])
+      let hair: Float = 2 * subject.head[i] * mask[i] * bare
+      let least: Float = 0.06 - 0.045 * min(1, hair)
+      let dark: Float = max(fine[i] * (0.4 + detail[i] + hair), strong[i])
+      return dark / (contrast[i] + least) * ramp(edge[i], 0.2, 0.45)
     }
     guide = Field(w, h) { light[$0] - 0.1 * edge[$0] }
     // The edge of the subject, where the picture itself has no line.
     let nearby = line.blurred(4)
     sheet = Field(w, h) { i in
-      let bare = 0.3 * pow(4 * edge[i] * (1 - edge[i]), 3) * max(0, 1 - nearby[i] * 5)
-      return max(solid[i], ramp(max(line[i], bare), 0.03, 0.12) * subject.frame[i])
+      let missing: Float = max(0, 1 - nearby[i] * 5)
+      let bare: Float = 0.3 * pow(halfway(edge[i]), 3) * missing
+      let lines: Float = ramp(max(line[i], bare), 0.03, 0.12)
+      return max(solid[i], lines * subject.frame[i])
     }
   }
 }
@@ -297,7 +301,10 @@ private func pupil(_ eye: (center: Spot, size: Float), _ ink: Ink, _ subject: Su
   }
   guard isInside else { return nil }
   let size = min(3.6, max(2.2, eye.size * 0.8))
-  return (0...14).map { center + way($0) * size * min(1, 0.2 + Float($0) / 11) }
+  return (0...14).map { i in
+    let reach: Float = min(1, 0.2 + Float(i) / 11)
+    return center + way(i) * size * reach
+  }
 }
 
 // The pupils, the black parts and the lines. Most of the points go to the face.
@@ -358,18 +365,29 @@ private func shade(
       ? Flow(ink.light, over: max(3, subject.gap * 0.08)) : Flow(ink.light, over: 14, slant: 2.4e-3)
     // Hair takes more points than clothes, where the lines are long and straight.
     let apart = tone.sum * (inHead ? 0.09 : 0.04) / Float(max(1, left))
-    let room = min(max(apart, inHead ? 4.2 : 6), inHead ? 10 : subject.isPerson ? 11 : 15)
-    let paths = cover(
-      tone, flow, over: 0.15, room: tone.map { room / (0.4 + 0.6 * $0) },
-      least: inHead ? 9 : 14, &clear)
-    // When time runs out, the darkest parts near the face are done.
-    let strokes = paths.map { path in
-      let far = path.reduce(0) { $0 + simd_distance($1, subject.middle) } / Float(path.count)
-      return Stroke(
-        path: path, points: simplify(smooth(path, 16), 0.9), turn: inHead ? 4 : 5,
-        value: -far - 3 * subject.gap * (1 - tone.mean(path)))
+    var room = min(max(apart, inHead ? 4.2 : 6), inHead ? 10 : subject.isPerson ? 11 : 15)
+    // A jacket hatched halfway looks torn. Its lines get further apart until there
+    // is time for all of them, or it stays white.
+    while room < 22 {
+      var next = clear
+      let paths = cover(
+        tone, flow, over: 0.15, room: tone.map { room / (0.4 + 0.6 * $0) },
+        least: inHead ? 9 : 14, &next)
+      // When time runs out in the hair, the darkest parts near the face are done.
+      let strokes = paths.map { path in
+        let far = path.reduce(0) { $0 + simd_distance($1, subject.middle) } / Float(path.count)
+        return Stroke(
+          path: path, points: simplify(smooth(path, 16), 0.9), turn: inHead ? 4 : 5,
+          value: -far - 3 * subject.gap * (1 - tone.mean(path)))
+      }
+      let time = strokes.reduce(0) { $0 + $1.points.count + 1 }
+      if inHead || time <= left {
+        clear = next
+        result += fit(strokes, in: &left)
+        break
+      }
+      room *= max(1.2, Float(time) / Float(max(1, left)))
     }
-    result += fit(strokes, in: &left)
   }
   return result
 }
@@ -387,11 +405,15 @@ private func fit(_ strokes: [Stroke], in left: inout Int) -> [Stroke] {
 
 // A steady hand. The ends stay where they are.
 private func smooth(_ path: [Spot], _ times: Int) -> [Spot] {
-  (0..<times).reduce(path) { path, _ in
-    let inner = path.indices.dropFirst().dropLast()
-    return path[..<1] + inner.map { (path[$0 - 1] + 2 * path[$0] + path[$0 + 1]) / 4 }
-      + path[(path.count - 1)...]
+  var path = path
+  for _ in 0..<times {
+    let last = path
+    for i in path.indices.dropFirst().dropLast() {
+      let sides: Spot = last[i - 1] + last[i + 1]
+      path[i] = (sides + 2 * last[i]) / 4
+    }
   }
+  return path
 }
 
 // Leaves out points that the line would nearly go through anyway.
@@ -533,6 +555,29 @@ private struct Field {
   func filled() -> Field {
     let isOutside = reach(from: border(0)) { data[$0] < 0.5 }
     return Field(w, h) { isOutside[$0] ? data[$0] : 1 }
+  }
+  // Leaves out what is tiny next to the largest part, like a cup on the table.
+  func withoutCrumbs() -> Field {
+    var parts: [[Int]] = []
+    var isSeen = data.map { $0 <= 0.5 }
+    for start in data.indices where !isSeen[start] {
+      var part: [Int] = []
+      var next = [start]
+      isSeen[start] = true
+      while let i = next.popLast() {
+        part.append(i)
+        for j in [i - 1, i + 1, i - w, i + w]
+        where data.indices.contains(j) && abs(j % w - i % w) < 2 && !isSeen[j] {
+          isSeen[j] = true
+          next.append(j)
+        }
+      }
+      parts.append(part)
+    }
+    let largest = parts.map(\.count).max() ?? 0
+    var result = self
+    for i in parts.filter({ $0.count * 20 < largest }).joined() { result.data[i] = 0 }
+    return result
   }
   // A web page has one colour around a photo, which is a circle or a square with an
   // edge that isn’t worth drawing. In front of a plain wall a person has another shape.
